@@ -12,19 +12,22 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
+  - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
+  - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
+  - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
   - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/gate.js`: the one Pi extension, checking every tool call with the app and signalling readiness.
+- `assets/gate.js`: the Pi extension that checks every tool call with the app and signals readiness. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules, workspace confinement, confirmations and engine files; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries and engine files; run in CI.
 
 ## Build
 
@@ -60,7 +63,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 ## Gotchas
 
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start`. Change both, or the test keeps passing against the old ones.
-- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`.
+- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
 
 ## Git
