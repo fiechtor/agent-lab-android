@@ -12,6 +12,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `EngineFiles.java`: pure-Java engine `models.json` and `settings.json` generation.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
+  - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
+  - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SecretStore.java`: Keystore encryption of provider keys.
 - `assets/dummy.js`: the one Pi extension, exposing the `lab_receipt` tool.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
@@ -37,7 +39,7 @@ python3 tests/test_rpc.py "$(which pi)"
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. The Java tests cover the pure-Java store, validation, legacy upgrade and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. The Java tests cover the pure-Java store, validation, legacy upgrade, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
