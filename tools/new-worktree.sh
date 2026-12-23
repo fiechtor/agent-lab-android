@@ -23,6 +23,7 @@ clone() {
   echo "copied $1"
 }
 clone build/upstream.apk
+clone build/pi-bolt-linux-arm64-1.6.0.tar.gz
 clone build/engine-pack
 
 echo "$dir"
