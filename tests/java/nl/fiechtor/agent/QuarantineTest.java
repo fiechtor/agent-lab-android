@@ -36,6 +36,7 @@ public class QuarantineTest {
         sizeDoesNotFollowSymlinks();
         retentionPurgesOnlyOldItems();
         restoreRefusesExistingTarget();
+        missingSourceStillQuarantines();
         formatSize();
         System.out.println("PASS: " + checks + " checks");
     }
@@ -62,6 +63,7 @@ public class QuarantineTest {
         equal("Work", listed.extra("name"), "extra reloads");
         equal("line one\nline two", listed.extra("prompt"), "multi-line extra reloads");
         equal(source.getAbsolutePath(), listed.originalPath, "original path reloads");
+        equal("Work", listed.extras().get("name"), "extras map reloads");
         check(listed.time > 0, "time reloads");
 
         quarantine.restore(listed);
@@ -132,6 +134,20 @@ public class QuarantineTest {
         check(refused, "restore refuses to overwrite");
         equal("other", read(source), "existing target untouched");
         equal("one", read(item.payload()), "payload still quarantined");
+    }
+
+    static void missingSourceStillQuarantines() throws Exception {
+        File base = temp("quarantine");
+        File root = new File(base, "quarantine");
+        File missing = new File(base, "profiles/never-opened");
+        Quarantine quarantine = new Quarantine(root);
+        Quarantine.Item item = quarantine.put(missing, Quarantine.KIND_PROFILE, "Never opened", null);
+        check(!missing.exists(), "nothing was created at the original path");
+        check(item.payload().isDirectory(), "entry has an empty payload");
+        equal(0, item.payload().listFiles().length, "payload is empty");
+        equal(1, quarantine.list().size(), "the entry is listed");
+        quarantine.restore(quarantine.list().get(0));
+        check(missing.isDirectory(), "restore recreates the profile directory");
     }
 
     static void formatSize() {

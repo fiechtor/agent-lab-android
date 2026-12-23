@@ -31,6 +31,13 @@ final class Quarantine {
             this.time = t;
         }
         String extra(String name) { return manifest.getProperty(EXTRA + name, ""); }
+        // Every extra field, to quarantine the same item again after a failed restore.
+        Map<String,String> extras() {
+            LinkedHashMap<String,String> all = new LinkedHashMap<>();
+            for (String key : manifest.stringPropertyNames())
+                if (key.startsWith(EXTRA)) all.put(key.substring(EXTRA.length()), manifest.getProperty(key));
+            return all;
+        }
         File payload() { return new File(dir, PAYLOAD); }
     }
 
@@ -41,8 +48,6 @@ final class Quarantine {
         return put(source, kind, label, extra, System.currentTimeMillis());
     }
     Item put(File source, String kind, String label, Map<String,String> extra, long now) throws IOException {
-        if (!source.exists() && !Files.isSymbolicLink(source.toPath()))
-            throw new IOException("Nothing to quarantine: " + source.getName());
         String id = now + "-" + Long.toHexString(UUID.randomUUID().getMostSignificantBits() & 0xffffffffL);
         File dir = new File(root, id);
         if (!dir.mkdirs()) throw new IOException("Could not create quarantine entry.");
@@ -56,7 +61,9 @@ final class Quarantine {
         try {
             // The manifest goes first: a crash then leaves a listed entry, not an unreadable orphan.
             writeManifest(dir, manifest);
-            move(source.toPath(), new File(dir, PAYLOAD).toPath());
+            // A missing source (a profile never opened) still gets a restorable, empty entry.
+            if (source.exists() || Files.isSymbolicLink(source.toPath())) move(source.toPath(), new File(dir, PAYLOAD).toPath());
+            else if (!new File(dir, PAYLOAD).mkdirs()) throw new IOException("Could not create the quarantine entry.");
         } catch (IOException | RuntimeException e) {
             deleteTree(dir);
             throw e instanceof IOException ? (IOException) e : new IOException(e);

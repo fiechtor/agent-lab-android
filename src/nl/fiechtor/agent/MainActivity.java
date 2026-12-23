@@ -113,6 +113,8 @@ public class MainActivity extends Activity {
         Store.Provider provider=store.providerFor(p);
         if(provider==null||provider.keyError||p.model==null||p.model.isEmpty())return null;
         String resume=openSessionPath;
+        if(resume==null&&!startNewSession&&currentSessionFile!=null&&!currentSessionFile.isEmpty()
+            &&new File(currentSessionFile).isFile())resume=currentSessionFile;
         boolean last=false;
         if(resume==null&&!startNewSession)last=!indexFor(p).scan(sessionDir(p)).isEmpty();
         return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking,
@@ -132,7 +134,7 @@ public class MainActivity extends Activity {
         Store.Profile active=store.activeProfile();
         modelLabel=text(active==null?"Pi-Bolt · No profile":"Pi-Bolt · "+active.name+" · "+active.model,12,MUTED,false);modelLabel.setMaxLines(1);modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);name.addView(modelLabel);
         expand(header,name);
-        marginLeft(header,button("New",false,()->{if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
+        marginLeft(header,button("New",false,()->{if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
         marginLeft(header,button("Sessions",false,()->{if(busy){toast("Stop the current response first");return;}showSessions();}),8);
         marginLeft(header,button("Settings",false,()->{if(busy){toast("Stop the current response first");return;}showSettings();}),8);
         root.addView(header);
@@ -260,7 +262,7 @@ public class MainActivity extends Activity {
             }else{
                 TextView use=button("Use",false,()->{
                     try{
-                        store.setActiveProfile(p.id);config=configFor(store.activeProfile());
+                        store.setActiveProfile(p.id);currentSessionFile="";config=configFor(store.activeProfile());
                         entries.clear();selectedMessage=-1;showChat();restart();
                     }catch(Exception ex){toast(ex.getMessage());}
                 });
@@ -474,7 +476,7 @@ public class MainActivity extends Activity {
         form.addView(text(active.name,24,WHITE,true));space(form,5);
         form.addView(text("All sessions are saved. A resumed session uses the profile's current settings.",14,MUTED,false));space(form,16);
         form.addView(button("New session",true,()->{
-            startNewSession=true;openSessionPath=null;entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+            startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
         }));space(form,16);
         List<SessionIndex.Session> sessions=indexFor(active).scan(sessionDir(active));
         if(sessions.isEmpty()){form.addView(text("No saved sessions yet.",14,MUTED,false));space(form,10);return;}
@@ -485,7 +487,7 @@ public class MainActivity extends Activity {
             r.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));space(r,8);
             LinearLayout actions=row();
             actions.addView(button("Open",false,()->{
-                openSessionPath=session.file.getPath();startNewSession=false;entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+                openSessionPath=session.file.getPath();startNewSession=false;currentSessionFile=session.file.getPath();entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
             }));
             marginLeft(actions,button("Delete",false,()->deleteSession(active,session,current)),6);
             r.addView(actions);
@@ -493,41 +495,57 @@ public class MainActivity extends Activity {
         }
     }
     private void deleteSession(Store.Profile profile,SessionIndex.Session session,boolean current){
+        if(starting){toast("Wait for the engine to start");return;}
         confirm("Delete session?","\""+session.displayTitle()+"\" moves to quarantine. No agent can read it.",()->{
-            if(current&&engine!=null){engine.close();engine=null;ready=false;busy=false;currentSessionFile="";}
-            try{
-                Map<String,String> extra=new LinkedHashMap<>();
-                extra.put("profileId",profile.id);extra.put("title",session.title);
-                quarantine.put(session.file,Quarantine.KIND_SESSION,session.displayTitle(),extra);
-                SessionIndex index=indexFor(profile);index.forget(session.file.getName());saveIndex(profile,index);
-            }catch(IOException ex){alert("Delete error",ex.getMessage());return;}
-            if(current){startNewSession=true;config=configFor(profile);restart();}
-            showSessions();
+            Runnable work=()->{
+                try{
+                    Map<String,String> extra=new LinkedHashMap<>();
+                    extra.put("profileId",profile.id);extra.put("title",session.title);
+                    extra.put("lastUsed",Long.toString(session.lastUsed));
+                    quarantine.put(session.file,Quarantine.KIND_SESSION,session.displayTitle(),extra);
+                    SessionIndex index=indexFor(profile);index.forget(session.file.getName());saveIndex(profile,index);
+                }catch(IOException ex){
+                    alert("Delete error",ex.getMessage());
+                    // The engine was closed for the move; bring it back rather than leaving it dead.
+                    if(current){currentSessionFile="";config=configFor(profile);restart();}
+                    showSessions();
+                    return;
+                }
+                if(current){entries.clear();selectedMessage=-1;currentSessionFile="";startNewSession=true;config=configFor(profile);restart();}
+                showSessions();
+            };
+            if(current)closeEngineThen(work);else work.run();
         });
     }
     private void deleteProfile(Store.Profile profile){
         confirm("Delete profile?","\""+profile.name+"\" and its sessions move to quarantine. No agent can read it.",()->{
             boolean active=profile.id.equals(store.activeProfileId);
-            if(active&&engine!=null){engine.close();engine=null;ready=false;busy=false;}
-            Quarantine.Item item=null;
-            try{
-                File dir=profileDir(profile);
-                if(dir.exists()||Files.isSymbolicLink(dir.toPath())){
+            Runnable work=()->{
+                Quarantine.Item item=null;
+                try{
                     Map<String,String> extra=new LinkedHashMap<>();
                     extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
                     extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);
-                    item=quarantine.put(dir,Quarantine.KIND_PROFILE,profile.name,extra);
+                    // A profile that was never opened has no directory yet; the entry must still be restorable.
+                    item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
+                    store.removeProfile(profile.id);
+                }catch(Exception ex){
+                    if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
+                    alert("Delete error",ex.getMessage());
+                    if(active){config=configFor(profile);restart();}
+                    return;
                 }
-                store.removeProfile(profile.id);
-            }catch(Exception ex){
-                if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
-                alert("Delete error",ex.getMessage());
-                if(active){config=configFor(profile);restart();}
-                return;
-            }
-            if(active){entries.clear();selectedMessage=-1;currentSessionFile="";config=store.activeProfile()==null?null:configFor(store.activeProfile());restart();}
-            showSettings();
+                if(active){entries.clear();selectedMessage=-1;currentSessionFile="";config=store.activeProfile()==null?null:configFor(store.activeProfile());restart();}
+                showSettings();
+            };
+            if(active)closeEngineThen(work);else work.run();
         });
+    }
+    // Closing waits for the engine process, so the files are moved only after it has exited, off the UI thread.
+    private void closeEngineThen(Runnable next){
+        final Engine old=engine;engine=null;ready=false;busy=false;starting=false;
+        if(old==null){next.run();return;}
+        new Thread(()->{old.close();runOnUiThread(next);},"close-engine").start();
     }
     private void quarantineSection(LinearLayout form){
         form.addView(heading("Quarantine"));
@@ -575,9 +593,19 @@ public class MainActivity extends Activity {
         if(store.findProvider(provider)==null){alert("Restore error","Its provider no longer exists. Add the provider first.");return;}
         try{
             quarantine.restore(item);
-            store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"));
+            try{
+                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"));
+            }catch(Exception ex){
+                // Put the files back so a failed record write does not orphan them.
+                try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
+                alert("Restore error",ex.getMessage());showSettings();return;
+            }
+            Store.Profile active=store.activeProfile();
+            if(active!=null&&active.id.equals(id)&&(config==null||engine==null)){
+                currentSessionFile="";config=configFor(active);restart();
+            }
             showSettings();
-        }catch(Exception ex){alert("Restore error",ex.getMessage());}
+        }catch(IOException ex){alert("Restore error",ex.getMessage());}
     }
     private void restoreSession(Quarantine.Item item){
         Store.Profile profile=store.findProfile(item.extra("profileId"));
@@ -585,7 +613,9 @@ public class MainActivity extends Activity {
         try{
             quarantine.restore(item);
             SessionIndex index=indexFor(profile);
-            index.touch(new File(item.originalPath).getName(),item.extra("title"),item.time);
+            long lastUsed=item.time;
+            try{lastUsed=Long.parseLong(item.extra("lastUsed"));}catch(NumberFormatException ignored){}
+            index.restoreAt(new File(item.originalPath).getName(),item.extra("title"),lastUsed);
             saveIndex(profile,index);
             showSettings();
         }catch(IOException ex){alert("Restore error",ex.getMessage());}
