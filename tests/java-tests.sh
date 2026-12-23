@@ -14,6 +14,7 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/Confirmations.java \
   src/nl/fiechtor/agent/RunQueue.java \
   src/nl/fiechtor/agent/SessionNotices.java \
+  src/nl/fiechtor/agent/SessionPaths.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \

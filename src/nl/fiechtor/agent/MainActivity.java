@@ -101,7 +101,8 @@ public class MainActivity extends Activity {
         String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
         String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
         if(launchProfile!=null&&store.findProfile(launchProfile)!=null){try{store.setActiveProfile(launchProfile);}catch(Exception ignored){}}
-        currentSessionPath=launchSession==null?"":launchSession;
+        Store.Profile launchActive=store.activeProfile();
+        currentSessionPath=launchSession!=null&&sessions.isSessionPath(launchActive==null?"":launchActive.id,launchSession)?launchSession:"";
         newSessionSelected=false;
         if(activeKeyUnavailable())state=KEY_WARNING;
         openCurrentSelection();
@@ -990,8 +991,12 @@ public class MainActivity extends Activity {
         if(store==null)return;
         String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
         String path=intent.getStringExtra(EXTRA_SESSION_PATH);
+        // The ongoing notification only brings the app forward; keep the open session and draft.
+        if(profileId==null&&path==null)return;
         if(profileId!=null&&store.findProfile(profileId)!=null){try{store.setActiveProfile(profileId);}catch(Exception ignored){}}
-        currentSessionPath=path==null?"":path;newSessionSelected=false;
+        Store.Profile active=store.activeProfile();
+        currentSessionPath=path!=null&&sessions.isSessionPath(active==null?"":active.id,path)?path:"";
+        newSessionSelected=false;
         openCurrentSelection();showChat();
     }
     @Override protected void onResume(){

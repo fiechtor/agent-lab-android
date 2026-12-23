@@ -22,6 +22,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation notices.
   - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
+  - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `SecretStore.java`: Keystore encryption of provider keys.
 - `assets/gate.js`: the one Pi extension, checking every tool call with the app and signalling readiness.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.

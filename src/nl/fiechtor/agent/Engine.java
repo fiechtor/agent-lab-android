@@ -326,13 +326,26 @@ final class Engine {
     }
     // Bounded wait for the child to exit, so its session file is no longer written when it is moved.
     // Call off the UI thread: it can block for a few seconds.
+    private Thread closer;
     void closeAndWait(){
-        Process p=detach();
-        if(p==null)return;
+        Process p;
+        synchronized(this){
+            p=detach();
+            if(p!=null)closer=Thread.currentThread();
+        }
+        if(p==null){
+            Thread waiting;
+            synchronized(this){waiting=closer;}
+            if(waiting!=null&&waiting!=Thread.currentThread()){
+                try{waiting.join(6000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            }
+            return;
+        }
         p.destroy();
         try{
             if(!p.waitFor(3,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(2,TimeUnit.SECONDS);}
         }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        synchronized(this){if(closer==Thread.currentThread())closer=null;}
     }
     private synchronized Process detach(){
         closed=true;
