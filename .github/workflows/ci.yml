@@ -19,9 +19,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Fetch Pi-Bolt 1.1.7, the engine version the app bundles
+      - name: Fetch Pi-Bolt 1.6.0, the engine version the app bundles
         run: |
-          curl -fsSLo pi-bolt.tar.gz https://github.com/opensec-git/Pi-Bolt/releases/download/bolt-v1.1.7/pi-bolt-linux-x64.tar.gz
-          echo "9a3f74070de555f9e05b30a96f0b9db8eb6b62641dd9ea397efdaf3e26977240  pi-bolt.tar.gz" | sha256sum -c
+          curl -fsSLo pi-bolt.tar.gz https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-x64.tar.gz
+          echo "04d6f9b286ebef98944b4ea66c4d0de2336e6a14d47c43a6da5406fd49962421  pi-bolt.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/pi" && tar -xzf pi-bolt.tar.gz -C "$RUNNER_TEMP/pi"
       - run: python3 tests/test_rpc.py "$(find "$RUNNER_TEMP/pi" -type f \( -name pi -o -name pi-bolt \) -perm -u+x | head -1)"

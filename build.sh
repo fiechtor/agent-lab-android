@@ -23,7 +23,12 @@ if [ ! -f "$APK" ]; then
   mv "$APK.tmp" "$APK"
 fi
 "$BT/apksigner" verify --print-certs "$APK" | grep -q f752464c8b6d5906d7fd467346b89316518e3ddfe77843f66b1fa673818a2c90
-python3 prepare_engine.py "$APK"
+ENGINE=${PI_BOLT_ENGINE:-build/pi-bolt-linux-arm64-1.6.0.tar.gz}
+if [ ! -f "$ENGINE" ]; then
+  curl -fL --retry 2 -o "$ENGINE.tmp" https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-arm64.tar.gz
+  mv "$ENGINE.tmp" "$ENGINE"
+fi
+python3 prepare_engine.py "$APK" "$ENGINE"
 else
   test -s build/engine-pack/lib/arm64-v8a/libpibolt.so
   test -s build/engine-pack/assets/engine/manifest.json
