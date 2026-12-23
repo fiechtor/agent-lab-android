@@ -55,6 +55,12 @@ public class StoreTest {
         retryDoesNotOverwriteOwnerSavedKey();
         unwritableUpdateKeepsOldKey();
         commitFailureLeavesOldProvider();
+        schema2UpgradePreservesProfiles();
+        profileDefaultsAndGrantCrud();
+        rulesLifecycle();
+        confirmTimeoutSetting();
+        engineToolFlags();
+        catalogAndGate();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -97,7 +103,7 @@ public class StoreTest {
         check(store.providers.isEmpty(), "fresh install has no providers");
         check(store.profiles.isEmpty(), "fresh install has no profiles");
         check(store.activeProfile() == null, "fresh install has no active profile");
-        equal("2", bytes.get("schema", ""), "schema is recorded");
+        equal("3", bytes.get("schema", ""), "schema is recorded");
     }
 
     static void providerAndProfileCrud() throws Exception {
@@ -209,7 +215,7 @@ public class StoreTest {
         check(first.providers.get(0).keyError, "unreadable legacy key is marked unavailable");
         equal("", first.providers.get(0).key, "unreadable legacy key is not invented");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "key error marker is persisted");
-        equal("2", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
+        equal("3", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
 
         Store again = Store.load(bytes, secrets, legacy);
         check(again.providers.get(0).keyError, "key error survives a restart");
@@ -243,7 +249,7 @@ public class StoreTest {
         check(failed.providers.get(0).keyError, "failed key write is marked unavailable");
         equal("", failed.providers.get(0).key, "failed key write is not reported as saved");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "failed key write marker is persisted");
-        equal("2", bytes.map.get("schema"), "schema is written with the failed key");
+        equal("3", bytes.map.get("schema"), "schema is written with the failed key");
         check(!bytes.map.containsKey("provider.legacy-p.key_data"), "no partial key data is stored");
 
         FakeSecrets good = new FakeSecrets();
@@ -328,5 +334,227 @@ public class StoreTest {
         Store reloaded = Store.load(bytes, secrets, null);
         equal("old-key", reloaded.findProvider(provider.id).key, "persisted key unchanged after failed commit");
         equal("OpenRouter", reloaded.findProvider(provider.id).preset, "persisted preset unchanged after failed commit");
+    }
+
+    static void schema2UpgradePreservesProfiles() {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        String keyData = secrets.encrypt("sk-old")[1];
+        bytes.map.put("schema", "2");
+        bytes.map.put("provider_ids", "p1");
+        bytes.map.put("provider.p1.preset", "OpenRouter");
+        bytes.map.put("provider.p1.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("provider.p1.key_iv", "iv");
+        bytes.map.put("provider.p1.key_data", keyData);
+        bytes.map.put("profile_ids", "f1");
+        bytes.map.put("profile.f1.name", "Work");
+        bytes.map.put("profile.f1.prompt", "Be brief.");
+        bytes.map.put("profile.f1.provider", "p1");
+        bytes.map.put("profile.f1.model", "openai/gpt-4.1-mini");
+        bytes.map.put("profile.f1.thinking", "high");
+        bytes.map.put("active_profile", "f1");
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "sk-legacy", false);
+        Store store = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "schema 2 upgrade commits once");
+        equal("3", bytes.get("schema", ""), "schema upgraded to 3");
+        equal(1, store.providers.size(), "schema 2 provider kept, legacy not re-migrated");
+        equal("p1", store.providers.get(0).id, "existing provider id kept");
+        equal("sk-old", store.providers.get(0).key, "existing provider key still decrypts");
+        equal("Work", store.findProfile("f1").name, "schema 2 profile kept");
+        check(store.findProfile("f1").grants.isEmpty(), "new grants start off after upgrade");
+        check(store.findProfile("f1").rules.isEmpty(), "no rules after upgrade");
+        equal("f1", store.activeProfileId, "active profile kept");
+        equal(60, store.confirmTimeoutSeconds, "default confirmation timeout");
+        Store again = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "reload after upgrade writes nothing");
+        equal("Work", again.findProfile("f1").name, "upgraded profile survives reload");
+    }
+
+    static Store.Profile profileFor(Store store, String id) { return store.findProfile(id); }
+
+    static void profileDefaultsAndGrantCrud() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "k");
+        int before = bytes.commits;
+        Store.Profile profile = store.addProfile("Work", "Be brief.", provider.id, "m", "medium", Grants.defaultGrants());
+        equal(before + 1, bytes.commits, "new profile and default grants are one commit");
+        equal("allow", store.grantFor(profile, "read"), "reading defaults to Allow");
+        equal("ask", store.grantFor(profile, "write"), "changing defaults to Ask");
+        equal(6, profile.grants.size(), "all catalog tools have a default grant");
+        equal(6, Grants.grantedTools(profile).size(), "granted tools list covers catalog");
+
+        before = bytes.commits;
+        store.setGrant(profile.id, "read", "ask");
+        equal(before + 1, bytes.commits, "changing one grant is one commit");
+        equal("ask", store.grantFor(profile, "read"), "grant changed to Ask");
+        before = bytes.commits;
+        store.setGrant(profile.id, "read", "ask");
+        equal(before, bytes.commits, "setting the same grant writes nothing");
+        before = bytes.commits;
+        store.setGrant(profile.id, "read", "off");
+        equal(before + 1, bytes.commits, "removing a grant is one commit");
+        check(store.grantFor(profile, "read") == null, "removed grant is off");
+        before = bytes.commits;
+        store.setGrants(profile.id, new LinkedHashMap<String,String>() {{
+            put("read", "allow"); put("grep", "off"); put("ls", "ask"); put("write", null);
+        }});
+        equal(before + 1, bytes.commits, "bulk grant changes are one commit");
+        equal("allow", store.grantFor(profile, "read"), "bulk read grant saved");
+        check(store.grantFor(profile, "grep") == null, "bulk off grant saved");
+        equal("ask", store.grantFor(profile, "ls"), "bulk ask grant saved");
+        check(store.grantFor(profile, "write") == null, "bulk null grant saved off");
+        boolean bad = false;
+        try { store.setGrant(profile.id, "read", "bogus"); } catch (IllegalArgumentException expected) { bad = true; }
+        check(bad, "unknown grant level rejected");
+
+        Store reloaded = Store.load(bytes, secrets, null);
+        Store.Profile again = reloaded.findProfile(profile.id);
+        equal("allow", reloaded.grantFor(again, "read"), "grant survives reload");
+        equal("ask", reloaded.grantFor(again, "ls"), "bulk grant survives reload");
+        check(reloaded.grantFor(again, "write") == null, "removed grant stays off after reload");
+    }
+
+    static void rulesLifecycle() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "k");
+        Store.Profile profile = store.addProfile("Work", "", provider.id, "m", "medium");
+        store.setGrant(profile.id, "write", "ask");
+        store.setGrant(profile.id, "read", "allow");
+        boolean rejected = false;
+        Store.Rule firstRule = null;
+        try { firstRule = store.addRule(profile.id, "write", Collections.singletonMap("path", "\"a.txt\"")); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check(!rejected && firstRule != null, "rule on Ask grant accepted");
+        store.deleteRule(profile.id, firstRule);
+        rejected = false;
+        try { store.addRule(profile.id, "read", Collections.singletonMap("path", "\"a.txt\"")); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "rule on Allow grant rejected");
+        rejected = false;
+        try { store.addRule(profile.id, "write", Collections.<String,String>emptyMap()); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "rule with no arguments rejected");
+
+        Map<String,String> pathRule = new LinkedHashMap<>();
+        pathRule.put("path", Grants.canonical("notes/a\"b\n.txt"));
+        Map<String,String> other = new LinkedHashMap<>();
+        other.put("body", Grants.canonical("hello"));
+        Store.Rule rule = store.addRule(profile.id, "write", pathRule);
+        int before = bytes.commits;
+        Store.Rule duplicate = store.addRule(profile.id, "write", pathRule);
+        equal(before, bytes.commits, "duplicate rule writes nothing");
+        check(duplicate == rule, "duplicate rule returns the existing rule");
+        store.addRule(profile.id, "write", other);
+        equal(2, store.rulesFor(profile, "write").size(), "two rules stored for tool");
+
+        Map<String,String> matching = new LinkedHashMap<>(pathRule);
+        matching.put("body", Grants.canonical("extra argument"));
+        check(Grants.ruleMatches(rule, "write", matching), "rule matches chosen args even with extra args");
+        Map<String,String> wrong = new LinkedHashMap<>(pathRule);
+        wrong.put("path", Grants.canonical("notes/a\"b\n.txt2"));
+        check(!Grants.ruleMatches(rule, "write", wrong), "rule rejects a different value");
+        check(!Grants.ruleMatches(rule, "read", matching), "rule rejects another tool");
+
+        before = bytes.commits;
+        store.setGrant(profile.id, "write", "allow");
+        equal(before + 1, bytes.commits, "switching Ask to Allow drops rules in one commit");
+        check(store.rulesFor(profile, "write").isEmpty(), "rules dropped when grant no longer Ask");
+        store.setGrant(profile.id, "write", "ask");
+        Store.Rule second = store.addRule(profile.id, "write", pathRule);
+        before = bytes.commits;
+        store.deleteRule(profile.id, second);
+        equal(before + 1, bytes.commits, "deleting a rule is one commit");
+        check(store.rulesFor(profile, "write").isEmpty(), "rule deleted");
+        Store.Rule third = store.addRule(profile.id, "write", pathRule);
+        store.deleteRule(profile.id, third);
+        store.addRule(profile.id, "write", pathRule);
+        Store reloaded = Store.load(bytes, secrets, null);
+        Store.Profile again = reloaded.findProfile(profile.id);
+        equal(1, reloaded.rulesFor(again, "write").size(), "rule survives reload");
+        equal(rule.tool, reloaded.rulesFor(again, "write").get(0).tool, "rule tool reloads");
+        check(Grants.ruleMatches(reloaded.rulesFor(again, "write").get(0), "write", matching), "reloaded rule still matches");
+        before = bytes.commits;
+        store.setGrant(profile.id, "write", "off");
+        equal(before + 1, bytes.commits, "turning grant off drops rules in one commit");
+        check(store.rulesFor(profile, "write").isEmpty(), "rules dropped when grant removed");
+    }
+
+    static void confirmTimeoutSetting() {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        equal(60, store.confirmTimeoutSeconds, "default timeout is one minute");
+        int before = bytes.commits;
+        store.setConfirmTimeout(120);
+        equal(before + 1, bytes.commits, "changing timeout is one commit");
+        equal(120, store.confirmTimeoutSeconds, "timeout changed");
+        before = bytes.commits;
+        store.setConfirmTimeout(120);
+        equal(before, bytes.commits, "same timeout writes nothing");
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal(120, reloaded.confirmTimeoutSeconds, "timeout survives reload");
+        boolean rejected = false;
+        try { reloaded.setConfirmTimeout(1); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "too small timeout rejected");
+        rejected = false;
+        try { reloaded.setConfirmTimeout(1000); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "too large timeout rejected");
+        MapBytes corrupt = new MapBytes();
+        corrupt.map.put("schema", "3");
+        corrupt.map.put("confirm_timeout", "not-a-number");
+        Store fallback = Store.load(corrupt, secrets, null);
+        equal(60, fallback.confirmTimeoutSeconds, "corrupt timeout falls back to default");
+    }
+
+    static void engineToolFlags() {
+        equal(Arrays.asList("--no-tools","--no-mcp"), EngineFiles.toolArgs(Collections.<String>emptyList(), false), "no grants disables tools and MCP");
+        equal(Arrays.asList("--tools","read,write","--no-mcp"), EngineFiles.toolArgs(Arrays.asList("read","write"), false), "granted tools stay allowlisted, no MCP filter added when no MCP");
+        equal(Arrays.asList("--tools","read","--no-mcp"), EngineFiles.toolArgs(Arrays.asList("read","read"), false), "duplicate tool names collapse");
+        equal(Arrays.asList("--tools","read"), EngineFiles.toolArgs(Arrays.asList("read"), true), "MCP profile does not pass --no-mcp");
+    }
+
+    static void catalogAndGate() {
+        equal("Workspace files", Grants.CATALOG[0].area, "catalog area");
+        check(Grants.tool("read") != null && !Grants.tool("read").write, "read is a reading tool");
+        check(Grants.tool("write").write, "write is a changing tool");
+        equal("allow", Grants.tool("read").defaultLevel(), "reading tool defaults Allow");
+        equal("ask", Grants.tool("write").defaultLevel(), "changing tool defaults Ask");
+        check(Grants.tool("lab_receipt") == null, "removed tool is not in catalog");
+        Map<String,String> defaults = Grants.defaultGrants();
+        equal(6, defaults.size(), "default grants cover current catalog");
+
+        Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
+        Map<String,String> args = new LinkedHashMap<>();
+        args.put("path", Grants.canonical("a.txt"));
+        equal(Grants.BLOCK, Grants.check(profile, "write", args, new HashSet<String>()).action, "missing grant blocks");
+        equal("This profile is not granted the write tool.", Grants.check(profile, "write", args, new HashSet<String>()).reason, "block reason names the tool");
+        profile.grants.put("read", "allow");
+        equal(Grants.ALLOW, Grants.check(profile, "read", args, new HashSet<String>()).action, "Allow grant runs");
+        profile.grants.put("write", "ask");
+        equal(Grants.ASK, Grants.check(profile, "write", args, new HashSet<String>()).action, "Ask grant asks");
+        Set<String> session = new HashSet<>(Collections.singletonList("write"));
+        equal(Grants.ALLOW, Grants.check(profile, "write", args, session).action, "session allowance runs");
+        session.clear();
+        profile.rules.add(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("a.txt"))));
+        equal(Grants.ALLOW, Grants.check(profile, "write", args, session).action, "matching rule runs");
+        args.put("path", Grants.canonical("b.txt"));
+        equal(Grants.ASK, Grants.check(profile, "write", args, session).action, "changed argument asks again");
+        Map<String,String> extra = new LinkedHashMap<>();
+        extra.put("to", Grants.canonical("123"));
+        extra.put("cc", Grants.canonical("456"));
+        check(Grants.ruleMatches(new Store.Rule("send", Collections.singletonMap("to", Grants.canonical("123"))), "send", extra), "rule matches chosen arg even with extra recipients arg");
+        check(!Grants.ruleMatches(new Store.Rule("send", Collections.singletonMap("to", Grants.canonical("123"))), "send", Collections.singletonMap("to", Grants.canonical("123,456"))), "extra recipients in the chosen value do not match");
+        check(!Grants.ruleMatches(new Store.Rule("x", Collections.singletonMap("n", Grants.canonical(1))), "x", Collections.singletonMap("n", Grants.canonical("1"))), "string and number values do not match");
+        equal("{\"a\":1,\"b\":[true,\"x\"]}", Grants.canonical(new LinkedHashMap<String,Object>() {{
+            put("b", Arrays.asList(true, "x")); put("a", 1);
+        }}), "canonical JSON sorts keys and preserves types");
+        equal("line1\nline2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string");
+        equal("Runs without asking when path is “a.txt”", Grants.ruleSentence(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("a.txt")))), "rule sentence");
+        equal("Every write call with path set to “a.txt” will run without asking.", Grants.alwaysSentence("write", Collections.singleton("path"), Collections.singletonMap("path", Grants.canonical("a.txt"))), "always sentence");
     }
 }

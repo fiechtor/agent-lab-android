@@ -7,5 +7,6 @@ rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \
   src/nl/fiechtor/agent/Store.java \
   src/nl/fiechtor/agent/EngineFiles.java \
+  src/nl/fiechtor/agent/Grants.java \
   tests/java/nl/fiechtor/agent/StoreTest.java
 java -cp build/java-test-classes nl.fiechtor.agent.StoreTest
