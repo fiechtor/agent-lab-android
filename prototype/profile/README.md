@@ -16,4 +16,5 @@ The bar also fires an SMS confirmation, a command guard hit and a Builder agent 
 
 ## Verdict
 
-Open.
+Editor: A. Confirmation: B. Builder agent proposal: B. The decisions are in the closing comment of issue #16.
+This code is not the design: the data is fake and one tool's wording is hard-coded.
