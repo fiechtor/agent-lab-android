@@ -2,6 +2,7 @@ package nl.fiechtor.agent;
 
 import android.os.SystemClock;
 import org.json.*;
+import java.io.File;
 import java.util.*;
 
 // One running or open session: its engine, chat entries, confirmations and run state.
@@ -18,6 +19,9 @@ final class SessionRuntime {
     final String profileId, profileName;
     final ArrayList<Entry> entries = new ArrayList<>();
     final Confirmations confirmations;
+    final Ask asks;
+    List<Todos.Task> todoTasks = new ArrayList<>();
+    boolean todoExpanded;
 
     String sessionPath;
     String status = "";
@@ -41,6 +45,15 @@ final class SessionRuntime {
             new Confirmations.Clock() { public long nowMs() { return SystemClock.elapsedRealtime(); } },
             new Confirmations.Responder() {
                 public void answer(Confirmations.Request request, boolean allow, String reason) { answerGate(request, allow, reason); }
+            });
+        this.asks = new Ask(
+            new Ask.Clock() { public long nowMs() { return SystemClock.elapsedRealtime(); } },
+            new Ask.Responder() {
+                public void answer(Ask.Request request, String answer, boolean cancelled) {
+                    if (closed || engine == null) return;
+                    if (cancelled) engine.cancelExtension(request.id);
+                    else engine.respondExtension(request.id, answer);
+                }
             });
     }
 
@@ -122,13 +135,19 @@ final class SessionRuntime {
         stopping = true;
         status = SessionNotices.STATUS_STOPPING;
         if (confirmations.hasPending()) confirmations.deny("The owner stopped this reply.");
+        if (asks.hasPending()) asks.cancel();
         if (engine != null) engine.abort();
         manager.confirmationChanged(this);
+        if (asks.hasPending()) manager.askChanged(this);
         manager.notifyRuntime(this);
     }
 
     void tickConfirm() {
         if (confirmations.hasPending() && confirmations.tick()) manager.confirmationChanged(this);
+    }
+
+    void tickAsk() {
+        if (asks.hasPending() && asks.tick()) manager.askChanged(this);
     }
 
     void markQueuedStopped() {
@@ -181,6 +200,19 @@ final class SessionRuntime {
                         manager.sessionPathChanged(this);
                     }
                 }
+                final String bootFile = sessionPath;
+                Store.Profile bootProfile = manager.store == null ? null : manager.store.findProfile(profileId);
+                boolean todoGranted = bootProfile != null && Grants.grantedTools(bootProfile).contains("todo");
+                if (bootFile != null && !bootFile.isEmpty() && todoGranted) new Thread(() -> {
+                    List<Todos.Task> tasks = SessionReader.lastTodoTasks(new File(bootFile));
+                    manager.main.post(() -> {
+                        if (closed) return;
+                        if (bootFile.equals(sessionPath) && todoTasks.isEmpty()) {
+                            todoTasks = tasks;
+                            manager.notifyRuntime(SessionRuntime.this);
+                        }
+                    });
+                }, "todo-restore").start();
                 if (e.optBoolean("success")) { bootOk = true; maybeReady(); }
                 else {
                     starting = false; ready = false; status = "Engine check failed";
@@ -234,6 +266,18 @@ final class SessionRuntime {
             if (value.isEmpty()) value = String.valueOf(e.opt("result"));
             appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", redact(value));
             status = running ? SessionNotices.STATUS_WORKING : "Engine ready";
+            if ("todo".equals(e.optString("toolName")) && result != null) {
+                JSONObject details = result.optJSONObject("details");
+                JSONArray tasks = details == null ? null : details.optJSONArray("tasks");
+                if (tasks != null) {
+                    ArrayList<Todos.Task> parsed = new ArrayList<>();
+                    for (int i = 0; i < tasks.length(); i++) {
+                        JSONObject task = tasks.optJSONObject(i);
+                        if (task != null) parsed.add(new Todos.Task(task.optInt("id"), task.optString("subject", ""), task.optString("status", "")));
+                    }
+                    todoTasks = parsed;
+                }
+            }
             manager.notifyRuntime(this);
         } else if ("agent_settled".equals(type)) {
             streamingIndex = -1;
@@ -288,9 +332,64 @@ final class SessionRuntime {
             }
             return;
         }
+        if ("input".equals(method) && Grants.ASK_TAG.equals(e.optString("title"))) {
+            JSONObject payload = null;
+            try { payload = new JSONObject(e.optString("placeholder", "")); } catch (JSONException ignored) {}
+            if (payload == null) { if (engine != null) engine.cancelExtension(e.optString("id")); return; }
+            ArrayList<String> choices = new ArrayList<>();
+            JSONArray raw = payload.optJSONArray("choices");
+            if (raw != null) for (int i = 0; i < raw.length(); i++) {
+                String choice = raw.optString(i, "");
+                if (!choice.isEmpty()) choices.add(choice);
+            }
+            int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
+            asks.enqueue(new Ask.Request(e.optString("id"), payload.optString("question", ""), choices), timeout);
+            manager.askChanged(this);
+            return;
+        }
+        if ("input".equals(method) && Grants.SESSIONS_TAG.equals(e.optString("title"))) {
+            handleSessionTool(e.optString("id"), e.optString("placeholder", ""));
+            return;
+        }
         if ("select".equals(method) || "confirm".equals(method) || "input".equals(method) || "editor".equals(method)) {
             if (engine != null) engine.cancelExtension(e.optString("id"));
         }
+    }
+
+    // Reads this runtime's profile session files off the UI thread and answers through this engine.
+    private void handleSessionTool(final String extensionId, String payloadText) {
+        JSONObject payload;
+        try { payload = new JSONObject(payloadText); } catch (JSONException ex) {
+            if (engine != null) engine.respondExtension(extensionId, "Error: invalid session request.");
+            return;
+        }
+        Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
+        if (profile == null) { if (engine != null) engine.respondExtension(extensionId, "Error: no agent profile is active."); return; }
+        final String tool = payload.optString("tool");
+        final JSONObject params = payload.optJSONObject("params");
+        final String current = sessionPath;
+        new Thread(() -> {
+            String result;
+            try {
+                File dir = manager.sessionDirFor(profileId);
+                SessionIndex index = manager.indexFor(profileId);
+                if ("search_sessions".equals(tool))
+                    result = SessionReader.search(dir, index,
+                        params == null ? "" : params.optString("query", ""),
+                        params == null ? 0 : params.optInt("limit", 0), current);
+                else if ("read_session".equals(tool))
+                    result = SessionReader.read(dir, index,
+                        params == null ? "" : params.optString("session", ""),
+                        params == null ? 1 : params.optInt("part", 1), current);
+                else result = "Error: unknown session tool.";
+            } catch (Exception ex) {
+                result = "Error: " + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+            }
+            final String value = result;
+            manager.main.post(() -> {
+                if (!closed && engine != null) engine.respondExtension(extensionId, value);
+            });
+        }, "session-tool").start();
     }
 
     private static Object plain(Object value) {
@@ -372,6 +471,7 @@ final class SessionRuntime {
         starting = false;
         stopping = false;
         if (confirmations.hasPending()) confirmations.clear();
+        if (asks.hasPending()) asks.clear();
         appendEntry("Error", redact(s));
         status = "Engine error";
         if (running) {
@@ -391,6 +491,7 @@ final class SessionRuntime {
     Engine detachEngine() {
         closed = true;
         confirmations.clear();
+        asks.clear();
         Engine e = engine;
         engine = null;
         return e;
@@ -399,6 +500,7 @@ final class SessionRuntime {
     String progressStatus() {
         if (queued) return SessionNotices.STATUS_QUEUED;
         if (confirmations.hasPending()) return SessionNotices.STATUS_CONFIRM;
+        if (asks.hasPending()) return SessionNotices.STATUS_ASK;
         if (stopping) return SessionNotices.STATUS_STOPPING;
         return SessionNotices.STATUS_WORKING;
     }
