@@ -290,14 +290,23 @@ final class Engine {
         catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-send").start();
     }
     void abort(){new Thread(()->{try{send(object("type","abort"));}catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-abort").start();}
+    void close(){
+        Process p=detach();
+        if(p!=null)p.destroy();
+    }
     // Bounded wait for the child to exit, so its session file is no longer written when it is moved.
-    synchronized void close(){
-        closed=true;
-        Process p=process; process=null; writer=null;
-        if(p==null) return;
+    // Call off the UI thread: it can block for a few seconds.
+    void closeAndWait(){
+        Process p=detach();
+        if(p==null)return;
         p.destroy();
         try{
             if(!p.waitFor(3,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(2,TimeUnit.SECONDS);}
         }catch(InterruptedException e){Thread.currentThread().interrupt();}
+    }
+    private synchronized Process detach(){
+        closed=true;
+        Process p=process; process=null; writer=null;
+        return p;
     }
 }

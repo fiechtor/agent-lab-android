@@ -61,8 +61,11 @@ final class Quarantine {
         try {
             // The manifest goes first: a crash then leaves a listed entry, not an unreadable orphan.
             writeManifest(dir, manifest);
-            // A missing source (a profile never opened) still gets a restorable, empty entry.
-            if (source.exists() || Files.isSymbolicLink(source.toPath())) move(source.toPath(), new File(dir, PAYLOAD).toPath());
+            boolean exists = source.exists() || Files.isSymbolicLink(source.toPath());
+            if (!exists && !KIND_PROFILE.equals(kind))
+                throw new IOException("Nothing to quarantine: " + source.getName());
+            // A profile that was never opened still gets a restorable, empty entry.
+            if (exists) move(source.toPath(), new File(dir, PAYLOAD).toPath());
             else if (!new File(dir, PAYLOAD).mkdirs()) throw new IOException("Could not create the quarantine entry.");
         } catch (IOException | RuntimeException e) {
             deleteTree(dir);
