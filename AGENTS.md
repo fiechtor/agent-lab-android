@@ -12,9 +12,14 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
+  - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
+  - `SessionNotices.java`: pure-Java notification wording and visibility decisions.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
+  - `SessionManager.java` and `SessionRuntime.java`: open sessions, per-session engines, running limit, confirmation ticks, foreground service and notifications.
+  - `AgentService.java`: special-use foreground service keeping sessions alive in the background.
+  - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation notices.
   - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SecretStore.java`: Keystore encryption of provider keys.
@@ -24,7 +29,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules, workspace confinement, confirmations and engine files; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules, workspace confinement, confirmations, engine files, sessions and run queue; run in CI.
 
 ## Build
 

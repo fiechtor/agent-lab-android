@@ -1,0 +1,161 @@
+package nl.fiechtor.agent;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.drawable.Icon;
+import android.os.Build;
+import java.util.*;
+
+// Notification channels, ids and builders for running, finished and waiting-confirmation sessions.
+final class SessionNotifier {
+    static final int FG_ID = 1000;
+    static final String CHANNEL_PROGRESS = "agentlab_running";
+    static final String CHANNEL_FINISHED = "agentlab_finished";
+    static final String CHANNEL_CONFIRM = "agentlab_confirmation";
+
+    static final class ProgressItem {
+        final String runtimeId, profile, status;
+        ProgressItem(String runtimeId, String profile, String status) {
+            this.runtimeId = runtimeId; this.profile = profile; this.status = status;
+        }
+    }
+
+    private final Context app;
+    private final NotificationManager nm;
+    private final int smallIcon;
+
+    SessionNotifier(Context context) {
+        app = context.getApplicationContext();
+        nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+        int icon = app.getResources().getIdentifier("ic_notify", "drawable", app.getPackageName());
+        if (icon == 0) icon = app.getResources().getIdentifier("ic_launcher", "drawable", app.getPackageName());
+        smallIcon = icon != 0 ? icon : android.R.drawable.ic_dialog_info;
+        ensureChannels();
+    }
+
+    private void ensureChannels() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationChannel progress = new NotificationChannel(CHANNEL_PROGRESS, "Running sessions", NotificationManager.IMPORTANCE_LOW);
+        progress.setDescription("Shows replies that are still running, with Stop.");
+        progress.setShowBadge(false);
+        NotificationChannel finished = new NotificationChannel(CHANNEL_FINISHED, "Finished replies", NotificationManager.IMPORTANCE_DEFAULT);
+        finished.setDescription("Tells you when a reply finished while you were not looking at that session.");
+        NotificationChannel confirm = new NotificationChannel(CHANNEL_CONFIRM, "Waiting for confirmation", NotificationManager.IMPORTANCE_HIGH);
+        confirm.setDescription("Tells you a session needs an answer. Tap to open it.");
+        nm.createNotificationChannel(progress);
+        nm.createNotificationChannel(finished);
+        nm.createNotificationChannel(confirm);
+    }
+
+    private static int id(String prefix, String key) {
+        int base = "c".equals(prefix) ? 0x10000000 : 0x20000000;
+        return base + ((prefix.hashCode() * 31 + (key == null ? 0 : key.hashCode())) & 0x0fffffff);
+    }
+
+    static int confirmId(String runtimeId) { return id("c", runtimeId); }
+    static int finishedId(String profileId, String sessionPath) { return id("f", profileId + "|" + sessionPath); }
+
+    private static int flags() { return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE; }
+
+    private PendingIntent openApp(String profileId, String sessionPath, int requestCode) {
+        Intent intent = new Intent(app, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (profileId != null) intent.putExtra(MainActivity.EXTRA_PROFILE_ID, profileId);
+        if (sessionPath != null) intent.putExtra(MainActivity.EXTRA_SESSION_PATH, sessionPath);
+        return PendingIntent.getActivity(app, requestCode, intent, flags());
+    }
+
+    private PendingIntent stopIntent(String runtimeId) {
+        Intent intent = new Intent(app, AgentService.class);
+        intent.setAction(AgentService.ACTION_STOP);
+        intent.putExtra(AgentService.EXTRA_RUNTIME, runtimeId);
+        return PendingIntent.getService(app, runtimeId.hashCode(), intent, flags());
+    }
+
+    Notification progress(List<ProgressItem> items) {
+        ArrayList<SessionNotices.Line> lines = new ArrayList<>();
+        for (ProgressItem item : items) lines.add(new SessionNotices.Line(item.profile, item.status));
+        String title = SessionNotices.progressTitle(lines);
+        String text = SessionNotices.progressText(lines);
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_PROGRESS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(openApp(null, null, 4000));
+        int actions = Math.min(3, items.size());
+        for (int i = 0; i < actions; i++) {
+            ProgressItem item = items.get(i);
+            String label = SessionNotices.stopLabel(i, items.size());
+            b.addAction(new Notification.Action.Builder(Icon.createWithResource(app, smallIcon), label, stopIntent(item.runtimeId)).build());
+        }
+        return b.build();
+    }
+
+    void showConfirmation(SessionRuntime runtime) {
+        String profileArg = runtime.profileId;
+        String path = runtime.sessionPath;
+        Intent open = new Intent(app, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        open.putExtra(MainActivity.EXTRA_PROFILE_ID, profileArg);
+        if (path != null) open.putExtra(MainActivity.EXTRA_SESSION_PATH, path);
+        PendingIntent content = PendingIntent.getActivity(app, runtime.id.hashCode(), open, flags());
+        String title = SessionNotices.confirmTitle(runtime.profileName);
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_CONFIRM)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(SessionNotices.confirmText())
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(content);
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_CONFIRM)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(SessionNotices.confirmPublicTitle())
+            .setContentText("Tap to open Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        long remaining = runtime.confirmations.remainingMs();
+        if (remaining > 0) b.setTimeoutAfter(remaining);
+        nm.notify(confirmId(runtime.id), b.build());
+    }
+
+    void cancelConfirmation(String runtimeId) {
+        nm.cancel(confirmId(runtimeId));
+    }
+
+    void cancelProgress() {
+        nm.cancel(FG_ID);
+    }
+
+    void notifyFinished(SessionRuntime runtime, boolean failed) {
+        String profile = runtime.profileName;
+        String path = runtime.sessionPath;
+        PendingIntent content = openApp(runtime.profileId, path, finishedId(runtime.profileId, path));
+        String title = failed ? SessionNotices.failedTitle(profile) : SessionNotices.finishedTitle(profile);
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_FINISHED)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(SessionNotices.finishedText(runtime.startMs))
+            .setWhen(runtime.startMs)
+            .setShowWhen(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(content);
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_FINISHED)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(SessionNotices.publicTitle())
+            .setContentText(failed ? SessionNotices.publicFailedText() : SessionNotices.publicText())
+            .build();
+        b.setPublicVersion(publicVersion);
+        nm.notify(finishedId(runtime.profileId, path), b.build());
+    }
+
+    void cancelFinished(String profileId, String sessionPath) {
+        if (sessionPath == null) return;
+        nm.cancel(finishedId(profileId, sessionPath));
+    }
+}
