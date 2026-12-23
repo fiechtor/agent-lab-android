@@ -33,7 +33,7 @@ The engine runs directly from Android's nativeLibraryDir (APK extraction), with 
 - Signed APK, archive integrity, manifest, native ABI, asset completeness verified. Version 0.1.1 was signed using the original 0.1.0 certificate for in-place upgrades.
 - Regression: reproduced literal AGENT_LAB_KEY credential resolution, verified the corrected $AGENT_LAB_KEY, confirmed the actual Authorization header on the mock provider for RPC chat and one-shot test, and confirmed rejection of a deliberately wrong key with HTTP 401.
 - Host-side smoke test: Pi-Bolt 1.6.0 on Linux x64 or macOS (separate from the APK engine) conversed with mock SSE provider; confirmed exact single tool exposure, local receipt execution, tool result fed back, streamed reply and agent_settled event. Run `python3 tests/test_rpc.py /path/to/pi`.
-- Bundled engine: Pi-Bolt 1.6.0 (Pi 1.10.0). This build has NOT been checked on a phone. A prototype pack with the same engine was, with a scripted model in a separate probe app (#32); the app's own screens and a real model were not part of that. Prefix relocation is experimental. APK is a prototype, not a production-hardened app. Model availability/tool capabilities depend on provider.
+- Bundled engine: Pi-Bolt 1.6.0 (Pi 1.10.0). The owner installed 0.2.0 over the earlier app on their phone and it works. A prototype pack with the same engine was also checked in a separate probe app with a scripted model (#32). Prefix relocation is experimental. APK is a prototype, not a production-hardened app. Model availability/tool capabilities depend on provider.
 - No voice mode, background service, external tools, or hardware permissions yet.
 
 ## Upstream licenses / corresponding source
