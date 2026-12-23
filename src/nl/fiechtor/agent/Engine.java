@@ -1,0 +1,283 @@
+package nl.fiechtor.agent;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.system.Os;
+import java.io.*;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.security.MessageDigest;
+import org.json.*;
+
+final class Engine {
+    interface Listener {
+        void event(JSONObject e);
+        void status(String s);
+        void failure(String s);
+    }
+    static final class Config {
+        final String base, model, key, provider;
+        Config(String p,String b,String m,String k) { provider=p; base=b; model=m; key=k; }
+    }
+    private static final Object PACK_LOCK=new Object();
+    private final Context app;
+    private final Listener listener;
+    private volatile Process process;
+    private volatile boolean closed;
+    private BufferedWriter writer;
+    private File prefix;
+    private final StringBuilder stderr=new StringBuilder();
+    Engine(Context c, Listener l) { app=c.getApplicationContext(); listener=l; }
+    static JSONObject object(Object... fields) throws JSONException {
+        JSONObject j=new JSONObject(); for(int i=0;i<fields.length;i+=2) j.put((String)fields[i],fields[i+1]); return j;
+    }
+    static void put(File f,String s) throws IOException {
+        f.getParentFile().mkdirs();
+        try(FileOutputStream stream=new FileOutputStream(f)) { stream.write(s.getBytes(StandardCharsets.UTF_8)); }
+    }
+    static String read(InputStream is) throws IOException {
+        try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+            byte[] buf=new byte[16384]; int n; while((n=in.read(buf))!=-1) out.write(buf,0,n);
+            return new String(out.toByteArray(),StandardCharsets.UTF_8);
+        }
+    }
+    private void copy(String asset,File dest) throws IOException {
+        dest.getParentFile().mkdirs();
+        try(InputStream in=app.getAssets().open(asset);OutputStream out=new FileOutputStream(dest)) {
+            byte[] buf=new byte[32768]; int n; while((n=in.read(buf))!=-1) out.write(buf,0,n);
+        }
+    }
+    private void dns() throws Exception {
+        ConnectivityManager cm=(ConnectivityManager)app.getSystemService(Context.CONNECTIVITY_SERVICE);
+        Network net=cm.getActiveNetwork();
+        LinkProperties lp=net==null?null:cm.getLinkProperties(net);
+        StringBuilder s=new StringBuilder();
+        if(lp!=null) {
+            int n=0; for(InetAddress addr:lp.getDnsServers()) {
+                if(n++==3) break; s.append("nameserver ").append(addr.getHostAddress()).append('\n');
+            }
+        }
+        if(s.length()==0) throw new IOException("No active network / DNS servers. Connect to Wi-Fi or mobile data.");
+        s.append("options timeout:2 attempts:2\n");
+        put(new File(prefix,"etc/resolv.conf"),s.toString());
+        put(new File(prefix,"etc/hosts"),"127.0.0.1 localhost\n::1 localhost\n");
+    }
+    private void prepare() throws Exception {
+        synchronized(PACK_LOCK){prepareLocked();}
+    }
+    private void prepareLocked() throws Exception {
+        File data=new File("/data/data/"+app.getPackageName());
+        if(!data.getCanonicalPath().equals(new File(app.getApplicationInfo().dataDir).getCanonicalPath()))
+            throw new IOException("The native runtime currently only supports Android's primary user profile.");
+        prefix=new File(data,"files/usr");
+        File lib=new File(app.getApplicationInfo().nativeLibraryDir);
+        JSONObject manifest=new JSONObject(read(app.getAssets().open("engine/manifest.json")));
+        if(!prefix.getPath().equals(manifest.getString("prefix"))) throw new IOException("Native runtime prefix mismatch");
+        String stamp=manifest.getString("packFingerprint")+"\n"+lib.getPath();
+        File marker=new File(prefix,".pack");
+        String previous=marker.isFile()? read(new FileInputStream(marker)):"";
+        if(!stamp.equals(previous)) {
+            listener.status("Preparing local engine…");
+            marker.delete();
+            for(String p:new String[]{"tmp","etc","bin","lib","share"}) new File(prefix,p).mkdirs();
+            JSONArray links=manifest.getJSONArray("links");
+            for(int i=0;i<links.length();i++) {
+                JSONObject link=links.getJSONObject(i);
+                File f=new File(prefix,link.getString("path"));
+                f.getParentFile().mkdirs();
+                java.nio.file.Files.deleteIfExists(f.toPath());
+                File target=new File(lib,link.getString("target"));
+                if(!target.isFile()) throw new IOException("Missing runtime component: "+target.getName());
+                Os.symlink(target.getPath(),f.getPath());
+            }
+            JSONArray files=manifest.getJSONArray("files");
+            for(int i=0;i<files.length();i++) {
+                JSONObject entry=files.getJSONObject(i);
+                copy(entry.getString("asset"),new File(prefix,entry.getString("path")));
+            }
+            JSONArray pkg=manifest.getJSONArray("package");
+            for(int i=0;i<pkg.length();i++) {
+                String name=pkg.getString(i);
+                copy("engine/package/"+name,new File(prefix,"share/pi-bolt/"+name));
+            }
+            put(marker,stamp);
+        }
+        dns();
+    }
+    private static String keyValue(Config cfg){return cfg.key.isEmpty()?"no-key":cfg.key;}
+    static void configure(File agent,Config cfg) throws Exception {
+        JSONObject model=object("id",cfg.model,"name",cfg.model);
+        JSONObject provider=object("baseUrl",cfg.base,"api","openai-completions",
+            "apiKey","$AGENT_LAB_KEY","authHeader",true,"models",new JSONArray().put(model));
+        if(cfg.provider.equals("OpenCode Go")) provider.put("headers",object("x-opencode-session","ses_"+UUID.randomUUID().toString().replace("-","")));
+        put(new File(agent,"models.json"),object("providers",object("lab",provider)).toString(2));
+        put(new File(agent,"settings.json"),object("defaultProvider","lab","defaultModel",cfg.model).toString());
+    }
+    private String executable(){return new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath();}
+    private ProcessBuilder builder(List<String> cmd,File home,File agent,File cwd,Config cfg){
+        ProcessBuilder pb=new ProcessBuilder(cmd).directory(cwd);
+        Map<String,String> env=pb.environment();
+        env.remove("LD_LIBRARY_PATH"); env.remove("LD_PRELOAD");
+        env.put("HOME",home.getPath()); env.put("PI_CODING_AGENT_DIR",agent.getPath());
+        env.put("TMPDIR",new File(prefix,"tmp").getPath());
+        env.put("XDG_CACHE_HOME",new File(app.getCacheDir(),"xdg").getPath());
+        env.put("TZ",TimeZone.getDefault().getID()); env.put("LANG","C.UTF-8");
+        env.put("PATH",new File(prefix,"bin").getPath()+":/system/bin");
+        env.put("SHELL",new File(prefix,"bin/bash").getPath()); env.put("TERM","dumb");
+        env.put("PI_PACKAGE_DIR",new File(prefix,"share/pi-bolt").getPath());
+        env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
+        env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
+        env.put("AGENT_LAB_KEY",keyValue(cfg));
+        return pb;
+    }
+    interface AuthListener {void update(String message,boolean finished,boolean passed);}
+    private static final class CommandResult {
+        final int exit;final String output;final boolean timeout;
+        CommandResult(int e,String o,boolean t){exit=e;output=o;timeout=t;}
+    }
+    // Never log stdout: auth check --credentials returns a secret. It stays in private memory.
+    private static CommandResult run(ProcessBuilder pb,int seconds) throws Exception {
+        Process p=pb.redirectErrorStream(true).start();
+        p.getOutputStream().close();
+        ByteArrayOutputStream data=new ByteArrayOutputStream();
+        Thread drain=new Thread(()->{
+            try(InputStream in=p.getInputStream()){
+                byte[] buf=new byte[4096];int n;
+                while((n=in.read(buf))!=-1){if(data.size()<1024*1024)data.write(buf,0,Math.min(n,1024*1024-data.size()));}
+            }catch(IOException ignored){}
+        },"auth-output");
+        drain.start();
+        try{
+            boolean done=p.waitFor(seconds,TimeUnit.SECONDS);
+            if(!done){p.destroyForcibly();p.waitFor(2,TimeUnit.SECONDS);}
+            drain.join(2000);
+            if(drain.isAlive())return new CommandResult(-1,"",true);
+            return new CommandResult(done?p.exitValue():-1,new String(data.toByteArray(),StandardCharsets.UTF_8),!done);
+        } finally {if(p.isAlive())p.destroyForcibly();}
+    }
+    private static JSONObject authResult(String output){
+        for(String line:output.split("\n")){
+            try{JSONObject j=new JSONObject(line);if(j.has("status"))return j;}catch(JSONException ignored){}
+        }
+        return null;
+    }
+    private static String providerFailure(String error){
+        String lower=error.toLowerCase(Locale.ROOT);
+        if(lower.matches("(?s).*\\b401\\b.*")||lower.contains("unauthorized")||lower.contains("invalid api key")||lower.contains("invalid_api_key"))return "401 / unauthorized: provider rejected authentication.";
+        if(lower.matches("(?s).*\\b403\\b.*")||lower.contains("forbidden"))return "403 / forbidden: check key permissions or provider access.";
+        if(lower.matches("(?s).*\\b402\\b.*"))return "402 / payment required: check provider credits or subscription.";
+        if(lower.matches("(?s).*\\b429\\b.*")||lower.contains("rate limit"))return "429 / rate limited: check usage limits.";
+        if(lower.matches("(?s).*\\b404\\b.*")||lower.contains("model_not_found"))return "404 / not found: check base URL and model ID.";
+        if(lower.matches("(?s).*\\b400\\b.*")||lower.contains("bad request"))return "400 / bad request: check model and API compatibility.";
+        if(lower.contains("certificate")||lower.contains("tls")||lower.contains("ssl"))return "TLS/certificate error.";
+        if(lower.contains("dns")||lower.contains("enotfound")||lower.contains("network")||lower.contains("fetch failed"))return "Network/DNS error.";
+        return "Provider completion failed. Check the URL, model, key and provider quota.";
+    }
+    private static void removeTree(File f){
+        File[] children=f.listFiles();if(children!=null)for(File c:children)removeTree(c);f.delete();
+    }
+    void testAuth(Config cfg,AuthListener callback){
+        new Thread(()->{
+            File test=null;
+            try{
+                callback.update("Preparing local Pi-Bolt…",false,false);
+                prepare();
+                test=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"pi-auth-").toFile();
+                File agent=new File(test,".pi/agent"),cwd=new File(test,"workspace");cwd.mkdirs();agent.mkdirs();
+                configure(agent,cfg);
+                CommandResult check=run(builder(Arrays.asList(executable(),"auth","check","--provider","lab","--model",cfg.model,"--json","--credentials","--no-refresh"),test,agent,cwd,cfg),15);
+                if(check.timeout){callback.update("Local credential check timed out.",true,false);return;}
+                JSONObject result=authResult(check.output);
+                if(check.exit!=0||result==null||!"ready".equals(result.optString("status"))){
+                    callback.update("Pi credential check failed: "+(result!=null&&"not_ready".equals(result.optString("status"))?"not ready.":"invalid or unavailable."),true,false);return;
+                }
+                String resolved=result.optString("credentials","");
+                if(!MessageDigest.isEqual(resolved.getBytes(StandardCharsets.UTF_8),keyValue(cfg).getBytes(StandardCharsets.UTF_8))){
+                    callback.update("Pi found a credential, but it does not match the entered key. Provider not contacted.",true,false);return;
+                }
+                String local=cfg.key.isEmpty()?"Local check passed (no key configured; keyless mode).":"Local check passed: Pi resolved the entered key exactly.";
+                callback.update(local+"\nTesting the configured model with a tiny inference request…",false,false);
+                List<String> cmd=Arrays.asList(executable(),"--mode","json","--print","--no-session","--provider","lab","--model",cfg.model,
+                    "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+                    "--system-prompt","This is a connectivity check. Reply with OK only.","Reply OK.");
+                CommandResult probe=run(builder(cmd,test,agent,cwd,cfg),45);
+                if(probe.timeout){callback.update(local+"\nProvider test timed out.",true,false);return;}
+                boolean completed=false;String error="";
+                for(String line:probe.output.split("\n")){
+                    try{
+                        JSONObject event=new JSONObject(line);
+                        if(!"message_end".equals(event.optString("type")))continue;
+                        JSONObject msg=event.optJSONObject("message");if(msg==null||!"assistant".equals(msg.optString("role")))continue;
+                        String reason=msg.optString("stopReason");
+                        if("error".equals(reason)||"aborted".equals(reason)||!msg.optString("errorMessage","").isEmpty()){
+                            completed=false;error=msg.optString("errorMessage",reason);
+                        }else if(!reason.isEmpty()){completed=true;error="";}
+                    }catch(JSONException ignored){}
+                }
+                if(probe.exit==0&&completed)callback.update(local+"\nProvider test passed: authenticated model request completed.",true,true);
+                else callback.update(local+"\n"+providerFailure(error.isEmpty()?probe.output:error),true,false);
+            }catch(Exception e){callback.update("Auth test could not run ("+e.getClass().getSimpleName()+"). Verify engine setup and network.",true,false);}
+            finally{if(test!=null)removeTree(test);}
+        },"pi-auth-test").start();
+    }
+    void start(Config cfg) {
+        new Thread(()->{
+            try {
+                prepare();
+                if(closed)return;
+                File home=new File(prefix.getParentFile(),"home"), agent=new File(home,".pi/agent"), cwd=new File(home,"workspace");
+                cwd.mkdirs(); agent.mkdirs();
+                File extension=new File(agent,"dummy.js");
+                copy("dummy.js",extension);
+                configure(agent,cfg);
+                ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
+                    new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
+                    "--mode","rpc","--no-session","--provider","lab","--model",cfg.model,
+                    "--no-extensions","--no-builtin-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+                    "-e",extension.getPath(),
+                    "--system-prompt","You are Agent Lab, a concise helpful assistant. The only local tool is lab_receipt. When asked to test a tool, call lab_receipt and report the actual returned receipt. Never fabricate a tool result."
+                ));
+                ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
+                listener.status("Starting Pi-Bolt…");
+                Process p=pb.start();
+                synchronized(this){if(closed){p.destroy();return;}process=p;writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));}
+                new Thread(()->{
+                    try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getErrorStream(),StandardCharsets.UTF_8))) {
+                        String line;while((line=r.readLine())!=null) synchronized(stderr) { if(stderr.length()<3500)stderr.append(line).append('\n'); }
+                    }catch(IOException ignored){}
+                },"pi-stderr").start();
+                send(object("id","boot","type","get_state"));
+                try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
+                    String line;
+                    while(!closed&&(line=r.readLine())!=null) {
+                        try { listener.event(new JSONObject(line)); }
+                        catch(JSONException e) { /* non-RPC log, not chat */ }
+                    }
+                }
+                if(!closed) {
+                    int exit=p.waitFor();
+                    String error; synchronized(stderr){error=stderr.toString();}
+                    listener.failure("Pi-Bolt exited ("+exit+"). "+error);
+                }
+            }catch(Throwable e){if(!closed)listener.failure(e.getClass().getSimpleName()+": "+e.getMessage());}
+        },"pi-rpc").start();
+    }
+    synchronized void send(JSONObject command) throws IOException {
+        if(closed||writer==null)throw new IOException("Engine not started");
+        writer.write(command.toString()); writer.newLine(); writer.flush();
+    }
+    void prompt(String text) {
+        new Thread(()->{try{dns();send(object("id",UUID.randomUUID().toString(),"type","prompt","message",text));}
+        catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-send").start();
+    }
+    void abort(){new Thread(()->{try{send(object("type","abort"));}catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-abort").start();}
+    synchronized void close(){
+        closed=true;
+        if(process!=null) { process.destroy(); process=null; }
+        writer=null;
+    }
+}
