@@ -20,6 +20,10 @@ _Avoid_: Approval (reserved for accepting a new extension)
 An exception on an Ask grant that lets a call with exactly matching argument values through without a confirmation.
 _Avoid_: Filter, allowlist
 
+**Phone tool**:
+A tool that acts on the phone's data or functions and is run by the app, outside the engine.
+_Avoid_: Droid tool
+
 **Session**:
 One conversation with one agent profile, with its own chat history. A profile has many sessions.
 _Avoid_: Chat, thread
