@@ -26,6 +26,8 @@ One long page: profile settings on top, then one card per grant area (see [grant
 
 Deleted profiles and sessions go to quarantine, which no agent can read. Kept indefinitely by default; Settings has a retention option and shows how much it holds. A workspace can contain symlinks: moving or purging must not follow them (#27).
 
+Deleted profiles and sessions can be restored from quarantine: Settings lists what it holds, each item with a Restore button (decided by the owner for #39). Restoring a profile needs its provider, and restoring a session needs its profile.
+
 ## Reading other sessions (#23)
 
 Two tools served by the app, over the profile's own sessions (not deleted ones, not the current one): search by keyword or list recent ones with title and date; read one, a part at a time. They show the owner's messages, the replies, and one line per tool call with its arguments. No tool results or thinking. A "Sessions" grant area, Allow on new profiles.

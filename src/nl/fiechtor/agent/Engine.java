@@ -22,12 +22,18 @@ final class Engine {
     static final class Config {
         final String profileId, profileName, provider, base, model, key, systemPrompt, thinking;
         final List<String> tools;
-        Config(String id,String name,String p,String b,String m,String k,String s,String t,List<String> tools) {
-            profileId=id; profileName=name; provider=p; base=b; model=m; key=k; systemPrompt=s; thinking=t;
-            this.tools=tools==null?Collections.<String>emptyList():new ArrayList<>(tools);
-        }
+        final String sessionDir, resumeSession;
+        final boolean continueLast;
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
+        }
+        Config(String id,String name,String p,String b,String m,String k,String s,String t,List<String> tools) {
+            this(id,name,p,b,m,k,s,t,tools,null,null,false);
+        }
+        Config(String id,String name,String p,String b,String m,String k,String s,String t,List<String> tools,String dir,String resume,boolean last) {
+            profileId=id; profileName=name; provider=p; base=b; model=m; key=k; systemPrompt=s; thinking=t;
+            this.tools=tools==null?Collections.<String>emptyList():new ArrayList<>(tools);
+            sessionDir=dir; resumeSession=resume; continueLast=last;
         }
         Config(String p,String b,String m,String k) { this("", "", p, b, m, k, Store.DEFAULT_PROMPT, Store.DEFAULT_THINKING); }
     }
@@ -122,7 +128,7 @@ final class Engine {
         put(new File(agent,"models.json"),EngineFiles.modelsJson(cfg.provider,cfg.base,cfg.model,session));
         put(new File(agent,"settings.json"),EngineFiles.settingsJson(cfg.model,cfg.thinking));
     }
-    private static String safeId(String id){
+    static String safeId(String id){
         String s=id==null?"":id.replaceAll("[^A-Za-z0-9._-]","_");
         return s.isEmpty()?"default":s;
     }
@@ -256,7 +262,7 @@ final class Engine {
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
-                    "--mode","rpc","--no-session","--provider","lab","--model",cfg.model,
+                    "--mode","rpc","--provider","lab","--model",cfg.model,
                     "--no-extensions"));
                 cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
                 cmd.addAll(Arrays.asList(
@@ -264,6 +270,9 @@ final class Engine {
                     "-e",gate.getPath(),
                     "--system-prompt",cfg.systemPrompt==null?"":cfg.systemPrompt
                 ));
+                if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
+                if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
+                else if(cfg.continueLast)cmd.add("--continue");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 listener.status("Starting Pi-Bolt…");
                 Process p=pb.start();
@@ -274,6 +283,7 @@ final class Engine {
                     }catch(IOException ignored){}
                 },"pi-stderr").start();
                 send(object("id","boot","type","get_state"));
+                send(object("id","history","type","get_messages"));
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
                     String line;
                     while(!closed&&(line=r.readLine())!=null) {
@@ -310,9 +320,23 @@ final class Engine {
         catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-send").start();
     }
     void abort(){new Thread(()->{try{send(object("type","abort"));}catch(Exception e){if(!closed)listener.failure(e.getMessage());}},"pi-abort").start();}
-    synchronized void close(){
+    void close(){
+        Process p=detach();
+        if(p!=null)p.destroy();
+    }
+    // Bounded wait for the child to exit, so its session file is no longer written when it is moved.
+    // Call off the UI thread: it can block for a few seconds.
+    void closeAndWait(){
+        Process p=detach();
+        if(p==null)return;
+        p.destroy();
+        try{
+            if(!p.waitFor(3,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(2,TimeUnit.SECONDS);}
+        }catch(InterruptedException e){Thread.currentThread().interrupt();}
+    }
+    private synchronized Process detach(){
         closed=true;
-        if(process!=null) { process.destroy(); process=null; }
-        writer=null;
+        Process p=process; process=null; writer=null;
+        return p;
     }
 }

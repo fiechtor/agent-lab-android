@@ -122,4 +122,46 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS: real Pi-Bolt boot, gate ready handshake, only read exposed, gate confirms and blocks with reason, tool result returned, second provider turn, streamed reply and agent_settled.")
         print("Gate requests:",json.dumps(gate_requests))
     finally: proc.terminate();proc.wait(timeout=10)
+
+    # Saved sessions: a run without --no-session writes a session file, and --continue resumes it.
+    session_dir=path/"sessions"
+    base=[str(executable),"--mode","rpc","--provider","lab","--model","test-model","--session-dir",str(session_dir),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+        "-e",str(root/"assets/gate.js"),"--system-prompt","Reply briefly."]
+    def rpc_run(extra,interact):
+        child=subprocess.Popen(base+extra,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+        events=queue.Queue()
+        def collect():
+            for l in child.stdout:
+                try: events.put(json.loads(l))
+                except ValueError: pass
+            events.put(None)
+        threading.Thread(target=collect,daemon=True).start()
+        def send(x):
+            child.stdin.write(json.dumps(x)+"\n");child.stdin.flush()
+        seen=[]
+        def until(pred,timeout=60):
+            stop=time.monotonic()+timeout
+            while time.monotonic()<stop:
+                e=events.get(timeout=max(.01,stop-time.monotonic()))
+                if e is None: raise RuntimeError("Engine stopped: "+child.stderr.read())
+                seen.append(e)
+                if pred(e): return e
+            raise RuntimeError("timed out")
+        try:
+            send({"id":"boot","type":"get_state"})
+            until(lambda e:e.get("id")=="boot")
+            interact(send,until,seen)
+        finally:
+            child.terminate();child.wait(timeout=10)
+        return seen
+    rpc_run([],lambda send,until,seen:(send({"id":"p1","type":"prompt","message":"Remember the word pineapple."}),until(lambda e:e.get("type")=="agent_settled")))
+    saved=list(session_dir.rglob("*.jsonl"))
+    assert len(saved)==1,saved
+    resumed=rpc_run(["--continue"],lambda send,until,seen:(send({"id":"history","type":"get_messages"}),until(lambda e:e.get("id")=="history")))
+    history=next(e for e in resumed if e.get("id")=="history")
+    assert history["success"],history
+    blob=json.dumps(history["data"]["messages"])
+    assert "pineapple" in blob,blob
+    print("PASS: engine saves a session file and --continue resumes it with its messages.")
 server.shutdown()
