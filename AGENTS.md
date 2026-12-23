@@ -101,7 +101,7 @@ Each release carries the signed APK, a source zip, the engine's GPL/LGPL source 
 
 - The provider key reaches the engine only through the `AGENT_LAB_KEY` environment variable. Never write it to `models.json`, logs or the UI, and never log the output of `auth check --credentials`.
 - Agent profiles get only what they are explicitly granted.
-- Shell access is to be restricted to the working directory. The mechanism is not decided yet.
+- A profile with shell access is fully trusted: it can reach the provider key and all app data. A command guard catches mistakes; it is not a security boundary (#10, #25).
 
 ## Planning
 
