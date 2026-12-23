@@ -226,7 +226,7 @@ final class Grants {
             first = false;
             b.append(key).append(" set to “").append(shortValue(display(args.get(key)))).append("”");
         }
-        b.append(" will run without asking.");
+        b.append(" will run without asking; unticked arguments can be anything.");
         return b.toString();
     }
 

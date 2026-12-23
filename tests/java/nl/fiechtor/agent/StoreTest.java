@@ -453,8 +453,8 @@ public class StoreTest {
         equal(2, store.rulesFor(profile, "write").size(), "two rules stored for tool");
 
         Map<String,String> matching = new LinkedHashMap<>(pathRule);
-        matching.put("body", Grants.canonical("extra argument"));
-        check(Grants.ruleMatches(rule, "write", matching), "rule matches chosen args even with extra args");
+        matching.put("body", Grants.canonical("unticked argument is free"));
+        check(Grants.ruleMatches(rule, "write", matching), "rule matches ticked args and ignores unticked ones");
         Map<String,String> wrong = new LinkedHashMap<>(pathRule);
         wrong.put("path", Grants.canonical("notes/a\"b\n.txt2"));
         check(!Grants.ruleMatches(rule, "write", wrong), "rule rejects a different value");
@@ -555,6 +555,6 @@ public class StoreTest {
         }}), "canonical JSON sorts keys and preserves types");
         equal("line1\nline2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string");
         equal("Runs without asking when path is “a.txt”", Grants.ruleSentence(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("a.txt")))), "rule sentence");
-        equal("Every write call with path set to “a.txt” will run without asking.", Grants.alwaysSentence("write", Collections.singleton("path"), Collections.singletonMap("path", Grants.canonical("a.txt"))), "always sentence");
+        equal("Every write call with path set to “a.txt” will run without asking; unticked arguments can be anything.", Grants.alwaysSentence("write", Collections.singleton("path"), Collections.singletonMap("path", Grants.canonical("a.txt"))), "always sentence");
     }
 }

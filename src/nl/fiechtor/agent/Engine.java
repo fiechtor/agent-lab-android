@@ -126,6 +126,16 @@ final class Engine {
         String s=id==null?"":id.replaceAll("[^A-Za-z0-9._-]","_");
         return s.isEmpty()?"default":s;
     }
+    String workspaceFor(String profileId){
+        File files=prefix!=null?prefix.getParentFile():app.getFilesDir();
+        File dir=new File(new File(files,"profiles"),safeId(profileId)+"/workspace");
+        try{return dir.getCanonicalPath();}catch(IOException e){return dir.getAbsolutePath();}
+    }
+    String homeFor(String profileId){
+        File files=prefix!=null?prefix.getParentFile():app.getFilesDir();
+        File dir=new File(new File(files,"profiles"),safeId(profileId)+"/home");
+        try{return dir.getCanonicalPath();}catch(IOException e){return dir.getAbsolutePath();}
+    }
     private String executable(){return new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath();}
     private ProcessBuilder builder(List<String> cmd,File home,File agent,File cwd,Config cfg){
         ProcessBuilder pb=new ProcessBuilder(cmd).directory(cwd);

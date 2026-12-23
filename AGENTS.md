@@ -10,6 +10,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `MainActivity.java`: chat and settings UI, provider list and form, profile list and editor with grant cards, confirmation sheet, RPC event handling.
   - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2.
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
+  - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
+  - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
@@ -20,7 +22,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules and engine files; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules, workspace confinement, confirmations and engine files; run in CI.
 
 ## Build
 
@@ -38,7 +40,7 @@ python3 tests/test_rpc.py "$(which pi)"
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, timeout setting and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 

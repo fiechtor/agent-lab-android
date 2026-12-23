@@ -35,25 +35,17 @@ public class MainActivity extends Activity {
     private String state="Not configured";
     private final ArrayList<Entry> entries=new ArrayList<>();
     private static class Entry{String role,text;Entry(String r,String t){role=r;text=t;}}
-    private static class GateRequest{
-        final String id,tool;
-        final LinkedHashMap<String,String> canonicalArgs,displayArgs;
-        GateRequest(String id,String tool,LinkedHashMap<String,String> canonicalArgs,LinkedHashMap<String,String> displayArgs){
-            this.id=id;this.tool=tool;this.canonicalArgs=canonicalArgs;this.displayArgs=displayArgs;
-        }
-    }
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
-    private final ArrayDeque<GateRequest> gateQueue=new ArrayDeque<>();
-    private final LinkedHashSet<String> sessionAllowed=new LinkedHashSet<>();
+    private Confirmations confirmations;
+    private Confirmations.Request shownGate;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
-    private GateRequest pendingGate;
     private boolean pickingRule;
-    private long confirmDeadline;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        confirmations=new Confirmations(new Confirmations.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Confirmations.Responder(){public void answer(Confirmations.Request request,boolean allow,String reason){answerGate(request,allow,reason);}});
         prefs=getSharedPreferences("provider",MODE_PRIVATE);
         SharedPreferences saved=getSharedPreferences("agentlab",MODE_PRIVATE);
         store=new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
@@ -107,7 +99,7 @@ public class MainActivity extends Activity {
         frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
         setContentView(frame); frame.requestApplyInsets();
         confirmOverlay=null; confirmCountdown=null;
-        if(pendingGate!=null) showConfirmSheet();
+        if(confirmations!=null&&confirmations.hasPending()) showConfirmSheet();
     }
     private Engine.Config configFor(Store.Profile p){
         if(p==null)return null;
@@ -260,7 +252,7 @@ public class MainActivity extends Activity {
         form.addView(confirmCard);
         space(form,24);form.addView(text("Runtime",19,WHITE,true));space(form,10);
         LinearLayout info=card();info.setClickable(false);
-        info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, one receipt tool. No Termux or MCP server required.",13,MUTED,false));space(info,8);
+        info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
         info.addView(text(state,13,WHITE,false));form.addView(info);
         space(form,14);form.addView(button("Third-party licenses",false,()->{
             try{String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();}
@@ -592,7 +584,11 @@ public class MainActivity extends Activity {
                 LinkedHashMap<String,String> canonical=Grants.canonicalArgs(rawArgs);
                 LinkedHashMap<String,String> display=new LinkedHashMap<>();
                 for(Map.Entry<String,String> entry:canonical.entrySet())display.put(entry.getKey(),Grants.display(entry.getValue()));
-                enqueueGate(new GateRequest(id,tool,canonical,display));
+                Store.Profile active=store.activeProfile();
+                String workspace=active!=null&&engine!=null?engine.workspaceFor(active.id):null;
+                String home=active!=null&&engine!=null?engine.homeFor(active.id):null;
+                confirmations.enqueue(new Confirmations.Request(id,tool,canonical,display),active,workspace,home,store.confirmTimeoutSeconds);
+                syncConfirmationUi();
             }catch(Exception ex){
                 if(engine!=null)engine.respondExtension(id,gateAnswer(false,"The gate request was invalid."));
             }
@@ -602,69 +598,59 @@ public class MainActivity extends Activity {
             if(engine!=null)engine.cancelExtension(id);
         }
     }
-    private void enqueueGate(GateRequest req){
-        gateQueue.add(req);
-        processGateQueue();
+    private void answerGate(Confirmations.Request request,boolean allow,String reason){
+        if(engine!=null)engine.respondExtension(request.id,gateAnswer(allow,reason));
     }
-    private void processGateQueue(){
-        if(pendingGate!=null)return;
-        while(!gateQueue.isEmpty()){
-            GateRequest req=gateQueue.poll();
-            Grants.Decision decision=Grants.check(store.activeProfile(),req.tool,req.canonicalArgs,sessionAllowed);
-            if(Grants.ALLOW.equals(decision.action)){answerGate(req,true,null);continue;}
-            if(Grants.BLOCK.equals(decision.action)){answerGate(req,false,decision.reason);continue;}
-            pendingGate=req;pickingRule=false;pickedArgs.clear();
-            confirmDeadline=SystemClock.uptimeMillis()+store.confirmTimeoutSeconds*1000L;
+    private void syncConfirmationUi(){
+        Confirmations.Request request=confirmations!=null?confirmations.pending():null;
+        if(request==null){
+            shownGate=null;pickingRule=false;pickedArgs.clear();
+            uiHandler.removeCallbacks(confirmTickRunnable);
+            removeConfirmOverlay();
+            return;
+        }
+        if(request!=shownGate){
+            shownGate=request;pickingRule=false;pickedArgs.clear();
             showConfirmSheet();
             updateConfirmCountdown();
             uiHandler.removeCallbacks(confirmTickRunnable);
             uiHandler.postDelayed(confirmTickRunnable,200);
-            return;
+        }else{
+            updateConfirmCountdown();
         }
     }
-    private void answerGate(GateRequest req,boolean allow,String reason){
-        if(engine!=null)engine.respondExtension(req.id,gateAnswer(allow,reason));
-    }
-    private void finishGate(boolean allow,String reason){
-        GateRequest req=pendingGate;
-        if(req==null)return;
-        pendingGate=null;pickingRule=false;pickedArgs.clear();
-        uiHandler.removeCallbacks(confirmTickRunnable);
-        removeConfirmOverlay();
-        answerGate(req,allow,reason);
-        processGateQueue();
-    }
     private void answerAlwaysRun(){
-        if(pendingGate==null||pickedArgs.isEmpty())return;
+        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        if(pending==null||pickedArgs.isEmpty())return;
         Store.Profile profile=store.activeProfile();
-        if(profile==null){finishGate(false,"No agent profile is active.");return;}
+        if(profile==null){confirmations.deny("No agent profile is active.");syncConfirmationUi();return;}
         LinkedHashMap<String,String> chosen=new LinkedHashMap<>();
-        for(Map.Entry<String,String> entry:pendingGate.canonicalArgs.entrySet())
+        for(Map.Entry<String,String> entry:pending.canonicalArgs.entrySet())
             if(pickedArgs.contains(entry.getKey()))chosen.put(entry.getKey(),entry.getValue());
-        try{store.addRule(profile.id,pendingGate.tool,chosen);}
-        catch(Exception ex){finishGate(false,ex.getMessage()==null?"The confirmation could not be saved.":ex.getMessage());return;}
-        finishGate(true,null);
+        try{store.addRule(profile.id,pending.tool,chosen);}
+        catch(Exception ex){confirmations.deny(ex.getMessage()==null?"The confirmation could not be saved.":ex.getMessage());syncConfirmationUi();return;}
+        confirmations.allowOnce();
+        syncConfirmationUi();
     }
     private void startRulePicker(){
-        if(pendingGate==null||pendingGate.canonicalArgs.isEmpty())return;
+        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        if(pending==null||pending.canonicalArgs.isEmpty())return;
         pickingRule=true;pickedArgs.clear();rebuildConfirmSheet();
     }
     private void tickConfirm(){
-        if(pendingGate==null)return;
-        long remaining=confirmDeadline-SystemClock.uptimeMillis();
-        if(remaining<=0){finishGate(false,"The owner did not answer, so the call was refused.");return;}
+        if(confirmations==null||!confirmations.hasPending())return;
+        if(confirmations.tick()){syncConfirmationUi();return;}
         updateConfirmCountdown();
         uiHandler.postDelayed(confirmTickRunnable,200);
     }
     private void updateConfirmCountdown(){
-        if(confirmCountdown==null||pendingGate==null)return;
-        long remaining=Math.max(0,confirmDeadline-SystemClock.uptimeMillis());
-        long seconds=(remaining+999)/1000;
-        confirmCountdown.setText("Refused in "+seconds+" s if you don't answer");
+        if(confirmCountdown==null||confirmations==null||!confirmations.hasPending())return;
+        confirmCountdown.setText("Refused in "+confirmations.remainingSeconds()+" s if you don't answer");
     }
     private void clearGateState(){
         uiHandler.removeCallbacks(confirmTickRunnable);
-        gateQueue.clear();pendingGate=null;pickingRule=false;pickedArgs.clear();sessionAllowed.clear();
+        if(confirmations!=null)confirmations.clear();
+        shownGate=null;pickingRule=false;pickedArgs.clear();
         removeConfirmOverlay();
     }
     private void removeConfirmOverlay(){
@@ -675,10 +661,11 @@ public class MainActivity extends Activity {
         confirmCountdown=null;
     }
     private void rebuildConfirmSheet(){
-        if(frame!=null&&pendingGate!=null)showConfirmSheet();
+        if(frame!=null&&confirmations!=null&&confirmations.pending()!=null)showConfirmSheet();
     }
     private void showConfirmSheet(){
-        if(frame==null||pendingGate==null)return;
+        Confirmations.Request pending=confirmations==null?null:confirmations.pending();
+        if(frame==null||pending==null)return;
         removeConfirmOverlay();
         FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
         ScrollView sv=new ScrollView(this);
@@ -689,9 +676,9 @@ public class MainActivity extends Activity {
         dim.addView(sv,lp);
         frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
         confirmOverlay=dim;
-        if(pickingRule)buildRulePicker(sheet,pendingGate);else buildConfirmSheet(sheet,pendingGate);
+        if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
     }
-    private void buildConfirmSheet(LinearLayout sheet,GateRequest g){
+    private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
         sheet.addView(text("Allow "+g.tool+"?",20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
         if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
@@ -702,22 +689,20 @@ public class MainActivity extends Activity {
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
         space(sheet,4);
-        addFull(sheet,button("Once",true,()->finishGate(true,null)),6);
+        addFull(sheet,button("Once",true,()->{confirmations.allowOnce();syncConfirmationUi();}),6);
         LinearLayout middle=row();
-        TextView forSession=button("For this session",false,()->{
-            if(pendingGate!=null){sessionAllowed.add(pendingGate.tool);finishGate(true,null);}
-        });
+        TextView forSession=button("For this session",false,()->{confirmations.allowForSession();syncConfirmationUi();});
         TextView always=button("Always for…",false,()->{if(!pickingRule)startRulePicker();});
         always.setAlpha(g.canonicalArgs.isEmpty()?.45f:1f);always.setEnabled(!g.canonicalArgs.isEmpty());
         LinearLayout.LayoutParams p1=new LinearLayout.LayoutParams(0,-2,1);middle.addView(forSession,p1);
         LinearLayout.LayoutParams p2=new LinearLayout.LayoutParams(0,-2,1);p2.leftMargin=dp(6);middle.addView(always,p2);
         addFull(sheet,middle,6);
-        TextView deny=button("Deny",false,()->finishGate(false,"The owner denied this call."));deny.setTextColor(RED);addFull(sheet,deny,4);
+        TextView deny=button("Deny",false,()->{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();});deny.setTextColor(RED);addFull(sheet,deny,4);
         confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
     }
-    private void buildRulePicker(LinearLayout sheet,GateRequest g){
+    private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){
         sheet.addView(text("Always for "+g.tool+"?",19,WHITE,true));space(sheet,4);
-        sheet.addView(text("Tick the arguments that must match exactly. Other values will still ask.",13,MUTED,false));space(sheet,10);
+        sheet.addView(text("Tick the arguments that must match. Unticked arguments can be anything; a different value for a ticked argument still asks.",13,MUTED,false));space(sheet,10);
         for(Map.Entry<String,String> entry:g.canonicalArgs.entrySet()){
             final String key=entry.getKey();
             CheckBox box=new CheckBox(this);
@@ -786,9 +771,9 @@ public class MainActivity extends Activity {
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override public void onBackPressed(){
-        if(pendingGate!=null){
+        if(confirmations!=null&&confirmations.hasPending()){
             if(pickingRule){pickingRule=false;rebuildConfirmSheet();}
-            else finishGate(false,"The owner denied this call.");
+            else{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();}
             return;
         }
         if(settings)showChat();else super.onBackPressed();
