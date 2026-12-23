@@ -1,0 +1,238 @@
+package nl.fiechtor.agent;
+
+import java.math.BigDecimal;
+import java.util.*;
+
+// Pure-Java tool catalog, gate decision and exact rule matching.
+final class Grants {
+    static final String GATE_TAG = "agentlab-gate:v1";
+    static final String GATE_READY = "agentlab-gate:ready";
+    static final String ALLOW = "allow", ASK = "ask", BLOCK = "block";
+
+    static final class Tool {
+        final String name, area, description;
+        final boolean write;
+        Tool(String name, String area, String description, boolean write) {
+            this.name = name; this.area = area; this.description = description; this.write = write;
+        }
+        String defaultLevel() { return write ? Store.GRANT_ASK : Store.GRANT_ALLOW; }
+    }
+
+    static final Tool[] CATALOG = {
+        new Tool("read", "Workspace files", "Read a file in the workspace", false),
+        new Tool("grep", "Workspace files", "Search files in the workspace", false),
+        new Tool("find", "Workspace files", "Find files by name in the workspace", false),
+        new Tool("ls", "Workspace files", "List workspace folders", false),
+        new Tool("write", "Workspace files", "Create or overwrite a file", true),
+        new Tool("edit", "Workspace files", "Change a file in place", true)
+    };
+
+    static Tool tool(String name) {
+        if (name == null) return null;
+        for (Tool t : CATALOG) if (t.name.equals(name)) return t;
+        return null;
+    }
+
+    static List<String> areas() {
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (Tool t : CATALOG) seen.add(t.area);
+        return new ArrayList<>(seen);
+    }
+
+    static List<Tool> areaTools(String area, Boolean write) {
+        ArrayList<Tool> out = new ArrayList<>();
+        for (Tool t : CATALOG) if (t.area.equals(area) && (write == null || t.write == write)) out.add(t);
+        return out;
+    }
+
+    static LinkedHashMap<String,String> defaultGrants() {
+        LinkedHashMap<String,String> out = new LinkedHashMap<>();
+        for (Tool t : CATALOG) out.put(t.name, t.defaultLevel());
+        return out;
+    }
+
+    static List<String> grantedTools(Store.Profile p) {
+        ArrayList<String> out = new ArrayList<>();
+        if (p == null) return out;
+        for (Tool t : CATALOG) {
+            String level = p.grants.get(t.name);
+            if (Store.GRANT_ASK.equals(level) || Store.GRANT_ALLOW.equals(level)) out.add(t.name);
+        }
+        return out;
+    }
+
+    static LinkedHashMap<String,String> canonicalArgs(Map<?,?> args) {
+        LinkedHashMap<String,String> out = new LinkedHashMap<>();
+        if (args == null) return out;
+        TreeMap<String,Object> sorted = new TreeMap<>();
+        for (Map.Entry<?,?> e : args.entrySet()) sorted.put(String.valueOf(e.getKey()), e.getValue());
+        for (Map.Entry<String,Object> e : sorted.entrySet()) out.put(e.getKey(), canonical(e.getValue()));
+        return out;
+    }
+
+    static String canonical(Object value) {
+        StringBuilder b = new StringBuilder();
+        writeCanonical(b, value);
+        return b.toString();
+    }
+
+    private static void writeCanonical(StringBuilder b, Object value) {
+        if (value == null) { b.append("null"); return; }
+        if (value instanceof CharSequence || value instanceof Character) { quote(b, value.toString()); return; }
+        if (value instanceof Boolean) { b.append(value.toString()); return; }
+        if (value instanceof Number) {
+            Number n = (Number) value;
+            if (n instanceof BigDecimal) b.append(((BigDecimal) n).stripTrailingZeros().toPlainString());
+            else if (n instanceof Double || n instanceof Float) {
+                double d = n.doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) quote(b, n.toString());
+                else if (d == Math.rint(d) && Math.abs(d) < 1e15) b.append((long) d);
+                else b.append(BigDecimal.valueOf(d).stripTrailingZeros().toPlainString());
+            } else b.append(n.toString());
+            return;
+        }
+        if (value instanceof Map) {
+            Map<?,?> map = (Map<?,?>) value;
+            TreeMap<String,Object> sorted = new TreeMap<>();
+            for (Map.Entry<?,?> e : map.entrySet()) sorted.put(String.valueOf(e.getKey()), e.getValue());
+            b.append('{');
+            boolean first = true;
+            for (Map.Entry<String,Object> e : sorted.entrySet()) {
+                if (!first) b.append(',');
+                first = false;
+                quote(b, e.getKey()); b.append(':'); writeCanonical(b, e.getValue());
+            }
+            b.append('}');
+            return;
+        }
+        if (value instanceof Iterable) {
+            b.append('[');
+            boolean first = true;
+            for (Object o : (Iterable<?>) value) {
+                if (!first) b.append(',');
+                first = false;
+                writeCanonical(b, o);
+            }
+            b.append(']');
+            return;
+        }
+        if (value.getClass().isArray()) {
+            b.append('[');
+            int n = java.lang.reflect.Array.getLength(value);
+            for (int i = 0; i < n; i++) {
+                if (i > 0) b.append(',');
+                writeCanonical(b, java.lang.reflect.Array.get(value, i));
+            }
+            b.append(']');
+            return;
+        }
+        quote(b, String.valueOf(value));
+    }
+
+    static void quote(StringBuilder b, String s) {
+        b.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                case '\b': b.append("\\b"); break;
+                case '\f': b.append("\\f"); break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        b.append('"');
+    }
+
+    static String display(String canonical) {
+        if (canonical == null) return "";
+        if (canonical.length() >= 2 && canonical.charAt(0) == '"' && canonical.charAt(canonical.length() - 1) == '"') {
+            StringBuilder b = new StringBuilder();
+            for (int i = 1; i < canonical.length() - 1; i++) {
+                char c = canonical.charAt(i);
+                if (c != '\\') { b.append(c); continue; }
+                if (++i >= canonical.length() - 1) break;
+                char e = canonical.charAt(i);
+                switch (e) {
+                    case 'n': b.append('\n'); break;
+                    case 'r': b.append('\r'); break;
+                    case 't': b.append('\t'); break;
+                    case 'b': b.append('\b'); break;
+                    case 'f': b.append('\f'); break;
+                    case 'u':
+                        if (i + 4 < canonical.length() - 1) {
+                            try {
+                                b.append((char) Integer.parseInt(canonical.substring(i + 1, i + 5), 16));
+                                i += 4;
+                            } catch (NumberFormatException ex) { b.append("\\u"); }
+                        } else b.append("\\u");
+                        break;
+                    default: b.append(e);
+                }
+            }
+            return b.toString();
+        }
+        return canonical;
+    }
+
+    static boolean ruleMatches(Store.Rule rule, String tool, Map<String,String> args) {
+        if (rule == null || tool == null || args == null || !tool.equals(rule.tool)) return false;
+        for (Map.Entry<String,String> e : rule.args.entrySet()) {
+            if (!args.containsKey(e.getKey())) return false;
+            String value = args.get(e.getKey());
+            if (value == null ? e.getValue() != null : !value.equals(e.getValue())) return false;
+        }
+        return !rule.args.isEmpty();
+    }
+
+    static final class Decision {
+        final String action, reason;
+        Decision(String action, String reason) { this.action = action; this.reason = reason; }
+    }
+
+    static Decision check(Store.Profile profile, String tool, Map<String,String> args, Set<String> sessionAllowed) {
+        if (profile == null) return new Decision(BLOCK, "No agent profile is active.");
+        if (tool == null || tool.isEmpty()) return new Decision(BLOCK, "The tool name is missing.");
+        String grant = profile.grants.get(tool);
+        if (grant == null) return new Decision(BLOCK, "This profile is not granted the " + tool + " tool.");
+        if (Store.GRANT_ALLOW.equals(grant)) return new Decision(ALLOW, null);
+        if (sessionAllowed != null && sessionAllowed.contains(tool)) return new Decision(ALLOW, null);
+        for (Store.Rule rule : profile.rules) if (ruleMatches(rule, tool, args)) return new Decision(ALLOW, null);
+        return new Decision(ASK, null);
+    }
+
+    static String ruleSentence(Store.Rule rule) {
+        StringBuilder b = new StringBuilder("Runs without asking when ");
+        boolean first = true;
+        for (Map.Entry<String,String> e : rule.args.entrySet()) {
+            if (!first) b.append(" and ");
+            first = false;
+            b.append(e.getKey()).append(" is “").append(shortValue(display(e.getValue()))).append("”");
+        }
+        return b.toString();
+    }
+
+    static String alwaysSentence(String tool, Set<String> picked, Map<String,String> args) {
+        StringBuilder b = new StringBuilder("Every ").append(tool).append(" call with ");
+        boolean first = true;
+        for (String key : args.keySet()) {
+            if (!picked.contains(key)) continue;
+            if (!first) b.append(" and ");
+            first = false;
+            b.append(key).append(" set to “").append(shortValue(display(args.get(key)))).append("”");
+        }
+        b.append(" will run without asking; unticked arguments can be anything.");
+        return b.toString();
+    }
+
+    private static String shortValue(String value) {
+        if (value == null) return "";
+        String oneLine = value.replace("\n", " ");
+        return oneLine.length() <= 48 ? oneLine : oneLine.substring(0, 45) + "…";
+    }
+}

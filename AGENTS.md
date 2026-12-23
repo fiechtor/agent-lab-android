@@ -7,19 +7,22 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 `MainActivity` → `Engine.send` → engine child process (stdin/stdout, one JSON object per line) → events back to `MainActivity.handle`.
 
 - `src/nl/fiechtor/agent/`: the whole app, in plain Java with views built in code.
-  - `MainActivity.java`: chat and settings UI, provider list and form, profile list and editor settings section, RPC event handling.
-  - `Store.java`: pure-Java provider and profile records, validation, upgrade from the single provider setting.
-  - `EngineFiles.java`: pure-Java engine `models.json` and `settings.json` generation.
+  - `MainActivity.java`: chat and settings UI, provider list and form, profile list and editor with grant cards, confirmation sheet, RPC event handling.
+  - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2.
+  - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
+  - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
+  - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
+  - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/dummy.js`: the one Pi extension, exposing the `lab_receipt` tool.
+- `assets/gate.js`: the one Pi extension, checking every tool call with the app and signalling readiness.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade and engine files; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants, rules, workspace confinement, confirmations and engine files; run in CI.
 
 ## Build
 
@@ -37,7 +40,7 @@ python3 tests/test_rpc.py "$(which pi)"
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. The Java tests cover the pure-Java store, validation, legacy upgrade and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
@@ -55,7 +58,8 @@ An APK only upgrades the installed app if signed with the same key. The release 
 ## Gotchas
 
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start`. Change both, or the test keeps passing against the old ones.
-- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `dummy.js`.
+- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`.
+- The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
 
 ## Git
 

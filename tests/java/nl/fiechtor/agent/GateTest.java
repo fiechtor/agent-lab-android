@@ -1,0 +1,243 @@
+package nl.fiechtor.agent;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
+public class GateTest {
+    static int checks = 0;
+    static void check(boolean ok, String message) {
+        checks++;
+        if (!ok) throw new AssertionError(message);
+    }
+    static void equal(Object expected, Object actual, String message) {
+        check(expected == null ? actual == null : expected.equals(actual), message + " (expected " + expected + ", got " + actual + ")");
+    }
+
+    static void write(Path path, String content) throws Exception {
+        Path parent = path.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    static void deleteTree(Path path) {
+        try {
+            if (path == null || !Files.exists(path)) return;
+            Files.walk(path).sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
+    static Map<String,String> pathArg(Object value) {
+        LinkedHashMap<String,Object> raw = new LinkedHashMap<>();
+        raw.put("path", value);
+        return Grants.canonicalArgs(raw);
+    }
+
+    static void workspaceConfinement() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-gate-test-");
+        try {
+            Path workspace = root.resolve("workspace");
+            Path home = root.resolve("home");
+            Path outside = root.resolve("outside");
+            Files.createDirectories(workspace);
+            Files.createDirectories(home);
+            Files.createDirectories(outside);
+            Path ok = workspace.resolve("ok.txt");
+            Path spaced = workspace.resolve("a b.txt");
+            Path secret = outside.resolve("secret.txt");
+            write(ok, "ok");
+            write(spaced, "spaced");
+            write(secret, "secret");
+            String cwd = workspace.toRealPath().toString();
+            String homeDir = home.toRealPath().toString();
+            Path okReal = ok.toRealPath();
+            Path secretReal = secret.toRealPath();
+
+            Files.createSymbolicLink(workspace.resolve("link-out.txt"), secret);
+            Files.createSymbolicLink(workspace.resolve("link-in.txt"), ok);
+            Files.createSymbolicLink(workspace.resolve("link-out-dir"), outside);
+
+            equal(cwd + "/ok.txt", Workspace.resolve("ok.txt", cwd, homeDir), "relative path resolves from workspace");
+            equal(root.toRealPath() + "/workspace/ok.txt", Workspace.resolve("~/../workspace/ok.txt", cwd, homeDir), "tilde parent traversal resolves");
+            equal("/etc/passwd", Workspace.resolve("@/etc/passwd", cwd, homeDir), "leading @ stripped like Pi");
+            equal("/etc/passwd", Workspace.resolve("file:///etc/passwd", cwd, homeDir), "file URL resolves like Pi");
+            equal("/etc/passwd", Workspace.resolve("file://localhost/etc/passwd", cwd, homeDir), "localhost file URL resolves");
+            equal(cwd + "/a b.txt", Workspace.resolve("a\u00A0b.txt", cwd, homeDir), "unicode space normalized like Pi");
+            equal(cwd, Workspace.resolve("", cwd, homeDir), "empty path resolves to workspace like Pi");
+
+            equal(null, Workspace.check("read", pathArg("ok.txt"), cwd, homeDir), "read inside workspace allowed");
+            equal(null, Workspace.check("read", pathArg(okReal.toString()), cwd, homeDir), "absolute path inside workspace allowed");
+            equal(null, Workspace.check("read", pathArg("sub/../ok.txt"), cwd, homeDir), "dot-dot staying inside allowed");
+            equal(null, Workspace.check("read", pathArg("@ok.txt"), cwd, homeDir), "@ inside workspace allowed");
+            equal(null, Workspace.check("read", pathArg("a\u00A0b.txt"), cwd, homeDir), "unicode space inside workspace allowed");
+            equal(null, Workspace.check("read", pathArg(okReal.toUri().toString()), cwd, homeDir), "file URL inside workspace allowed");
+            equal(null, Workspace.check("read", pathArg("link-in.txt"), cwd, homeDir), "symlink staying inside workspace allowed");
+            equal(null, Workspace.check("write", pathArg("new-file.txt"), cwd, homeDir), "new file inside workspace allowed");
+            equal(null, Workspace.check("edit", pathArg("ok.txt"), cwd, homeDir), "edit inside workspace allowed");
+
+            for (String tool : new String[]{"read", "write", "edit", "grep", "find", "ls"}) {
+                String message = Workspace.check(tool, pathArg("../outside/secret.txt"), cwd, homeDir);
+                check(message != null && message.contains("workspace"), tool + " refuses relative escape");
+                message = Workspace.check(tool, pathArg(secretReal.toString()), cwd, homeDir);
+                check(message != null && message.contains("workspace"), tool + " refuses absolute outside path");
+            }
+            check(Workspace.check("read", pathArg("/proc/self/environ"), cwd, homeDir) != null, "read refuses /proc/self/environ");
+            check(Workspace.check("read", pathArg("~"), cwd, homeDir) != null, "read refuses tilde home");
+            check(Workspace.check("read", pathArg("~/x"), cwd, homeDir) != null, "read refuses home file");
+            check(Workspace.check("read", pathArg("~/../outside/secret.txt"), cwd, homeDir) != null, "tilde traversal outside refused");
+            check(Workspace.check("read", pathArg("../outside/file doesn't exist"), cwd, homeDir) != null, "missing outside path refused");
+            check(Workspace.check("read", pathArg("@../outside/secret.txt"), cwd, homeDir) != null, "@ escape refused");
+            check(Workspace.check("read", pathArg("@/etc/passwd"), cwd, homeDir) != null, "@ absolute refused");
+            check(Workspace.check("read", pathArg(secretReal.toUri().toString()), cwd, homeDir) != null, "file URL outside refused");
+            check(Workspace.check("read", pathArg("file://example.com/etc/passwd"), cwd, homeDir) != null, "non-local file URL refused");
+            check(Workspace.check("read", pathArg("link-out.txt"), cwd, homeDir) != null, "read refuses file symlink to outside");
+            check(Workspace.check("write", pathArg("link-out-dir/new.txt"), cwd, homeDir) != null, "write refuses missing file under symlinked outside folder");
+            check(Workspace.check("grep", pathArg("link-out-dir"), cwd, homeDir) != null, "grep refuses symlinked outside folder");
+            check(Workspace.check("find", pathArg("link-out-dir"), cwd, homeDir) != null, "find refuses symlinked outside folder");
+            check(Workspace.check("ls", pathArg("link-out-dir"), cwd, homeDir) != null, "ls refuses symlinked outside folder");
+            check(Workspace.check("grep", pathArg("../outside"), cwd, homeDir) != null, "grep refuses relative outside");
+            check(Workspace.check("find", pathArg("../outside"), cwd, homeDir) != null, "find refuses relative outside");
+            check(Workspace.check("ls", pathArg("../outside"), cwd, homeDir) != null, "ls refuses relative outside");
+            check(Workspace.check("read", pathArg("ok.txt\u0000etc"), cwd, homeDir) != null, "NUL path refused");
+            check(Workspace.check("read", pathArg(123), cwd, homeDir) != null, "non-text path refused");
+            check(Workspace.check("read", Collections.emptyMap(), cwd, homeDir) != null, "read requires path");
+            check(Workspace.check("read", pathArg("ok.txt"), null, homeDir) != null, "missing workspace refused");
+
+            check(Workspace.check("grep", Collections.emptyMap(), cwd, homeDir) == null, "grep without path defaults to workspace");
+            check(Workspace.check("find", Collections.emptyMap(), cwd, homeDir) == null, "find without path defaults to workspace");
+            check(Workspace.check("ls", Collections.emptyMap(), cwd, homeDir) == null, "ls without path defaults to workspace");
+            equal(null, Workspace.check("read", pathArg(""), cwd, homeDir), "empty read path resolves to workspace");
+            check(Workspace.check("write", Collections.emptyMap(), cwd, homeDir) != null, "write requires path");
+            check(Workspace.check("edit", Collections.emptyMap(), cwd, homeDir) != null, "edit requires path");
+            check(Workspace.check("write", null, cwd, homeDir) != null, "missing args refuses required path");
+            equal(null, Workspace.check("other", pathArg("/etc/passwd"), cwd, homeDir), "non-file tool not path-checked here");
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    static Confirmations.Request request(String id, String tool, Object... pairs) {
+        LinkedHashMap<String,Object> raw = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) raw.put((String) pairs[i], pairs[i + 1]);
+        LinkedHashMap<String,String> canonical = Grants.canonicalArgs(raw);
+        LinkedHashMap<String,String> display = new LinkedHashMap<>();
+        for (Map.Entry<String,String> e : canonical.entrySet()) display.put(e.getKey(), Grants.display(e.getValue()));
+        return new Confirmations.Request(id, tool, canonical, display);
+    }
+
+    static final class FakeClock implements Confirmations.Clock {
+        long now = 1000;
+        public long nowMs() { return now; }
+    }
+
+    static void confirmations() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-confirm-test-");
+        try {
+            Path workspace = root.resolve("workspace");
+            Path home = root.resolve("home");
+            Path outside = root.resolve("outside");
+            Files.createDirectories(workspace);
+            Files.createDirectories(home);
+            Files.createDirectories(outside);
+            write(outside.resolve("secret.txt"), "secret");
+            String cwd = workspace.toRealPath().toString();
+            String homeDir = home.toRealPath().toString();
+
+            Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
+            profile.grants.put("read", "allow");
+            profile.grants.put("write", "ask");
+            profile.grants.put("ls", "allow");
+            FakeClock clock = new FakeClock();
+            final ArrayList<String> answers = new ArrayList<>();
+            Confirmations q = new Confirmations(clock, new Confirmations.Responder() {
+                public void answer(Confirmations.Request request, boolean allow, String reason) {
+                    answers.add(request.id + ":" + allow + ":" + reason);
+                }
+            });
+
+            q.enqueue(request("r1", "read", "path", "ok.txt"), profile, cwd, homeDir, 60);
+            equal(Collections.singletonList("r1:true:null"), answers, "Allow read runs immediately");
+            check(!q.hasPending(), "Allow read leaves no pending confirmation");
+
+            q.enqueue(request("r2", "read", "path", "../outside/secret.txt"), profile, cwd, homeDir, 60);
+            equal(2, answers.size(), "outside path answers immediately");
+            check(answers.get(1).startsWith("r2:false:") && answers.get(1).contains("workspace"), "Allow grant does not override workspace limit");
+            check(!q.hasPending(), "outside path does not show a confirmation");
+
+            profile.rules.add(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("../outside/secret.txt"))));
+            q.enqueue(request("w-out", "write", "path", "../outside/secret.txt"), profile, cwd, homeDir, 60);
+            check(answers.get(2).startsWith("w-out:false:") && answers.get(2).contains("workspace"), "matching rule does not override workspace limit");
+            check(!q.hasPending(), "rule-matched outside path still refused without asking");
+            profile.rules.clear();
+
+            profile.rules.add(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("ok.txt"))));
+            q.enqueue(request("w-rule", "write", "path", "ok.txt", "content", "free"), profile, cwd, homeDir, 60);
+            equal("w-rule:true:null", answers.get(answers.size() - 1), "matching rule runs with unticked value free");
+            check(!q.hasPending(), "matching rule does not ask");
+
+            q.enqueue(request("w-ask", "write", "path", "other.txt", "content", "anything"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "w-ask".equals(q.pending().id), "unmatched Ask grant waits for confirmation");
+            equal(60000L, q.remainingMs(), "deadline starts at timeout");
+            equal(60L, q.remainingSeconds(), "remaining seconds rounded up");
+            int answeredBefore = answers.size();
+            q.enqueue(request("w-queued", "write", "path", "third.txt"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "w-ask".equals(q.pending().id), "queue keeps first pending request");
+            equal(answeredBefore, answers.size(), "queued request does not answer while pending");
+
+            clock.now += 10000;
+            check(!q.tick(), "deadline not reached yet");
+            check(q.hasPending() && "w-ask".equals(q.pending().id), "still waiting before deadline");
+            equal(50000L, q.remainingMs(), "remaining time tracks elapsed clock");
+            equal(50L, q.remainingSeconds(), "remaining seconds tracks elapsed clock");
+
+            q.allowOnce();
+            equal("w-ask:true:null", answers.get(answeredBefore), "Once allows the pending call");
+            check(q.hasPending() && "w-queued".equals(q.pending().id), "queue advances to next Ask request");
+            equal(60000L, q.remainingMs(), "next confirmation gets a fresh deadline");
+            q.deny(Confirmations.DENY_REASON);
+            equal("w-queued:false:The owner denied this call.", answers.get(answeredBefore + 1), "Deny refuses with reason");
+            check(!q.hasPending(), "no pending after deny");
+
+            answers.clear();
+            clock.now = 100000;
+            q.enqueue(request("t1", "write", "path", "one.txt"), profile, cwd, homeDir, 60);
+            q.enqueue(request("t2", "read", "path", "ok.txt"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "t1".equals(q.pending().id), "first Ask pending before timeout");
+            clock.now += 59999;
+            check(!q.tick(), "tick does not fire one millisecond early");
+            clock.now += 1;
+            check(q.tick(), "tick fires at deadline");
+            equal("t1:false:" + Confirmations.TIMEOUT_REASON, answers.get(0), "timeout refuses and tells the agent no answer");
+            equal("t2:true:null", answers.get(1), "queued request runs after timeout");
+            check(!q.hasPending(), "no pending after timeout drain");
+
+            answers.clear();
+            q.clear();
+            q.enqueue(request("s1", "write", "path", "one.txt"), profile, cwd, homeDir, 60);
+            check(q.hasPending(), "Ask pending before session allow");
+            q.allowForSession();
+            equal("s1:true:null", answers.get(0), "For this session allows current call");
+            q.enqueue(request("s2", "write", "path", "two.txt"), profile, cwd, homeDir, 60);
+            equal("s2:true:null", answers.get(1), "For this session allows later call without asking");
+            check(!q.hasPending(), "session allowance leaves no pending");
+            q.enqueue(request("s-out", "write", "path", "../outside/secret.txt"), profile, cwd, homeDir, 60);
+            check(answers.get(2).startsWith("s-out:false:") && answers.get(2).contains("workspace"), "session allowance does not override workspace limit");
+            q.clear();
+            answers.clear();
+            q.enqueue(request("s3", "write", "path", "three.txt"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "s3".equals(q.pending().id), "clear drops session allowances");
+            q.deny(Confirmations.DENY_REASON);
+            check(!q.tick(), "tick with no pending is false");
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        workspaceConfinement();
+        confirmations();
+        System.out.println("PASS: " + checks + " checks");
+    }
+}
