@@ -124,6 +124,25 @@ public class SessionReaderTest {
             String current = SessionReader.read(dir.toFile(), index, "s1.jsonl", 1, dir.resolve("s1.jsonl").toString());
             contains(current, "current session", "the current session is refused");
 
+            // A single oversized message is split, so no part exceeds PART_CHARS.
+            String huge = "x".repeat(SessionReader.PART_CHARS * 2 + 7);
+            List<String> pieces = SessionReader.split(huge);
+            equal(3, pieces.size(), "an oversized line is split into parts");
+            for (String piece : pieces) check(piece.length() <= SessionReader.PART_CHARS, "no piece is longer than a part");
+            equal(huge, String.join("", pieces), "splitting keeps every character");
+            List<String> words = SessionReader.split("a".repeat(3000) + " " + "b".repeat(5000));
+            check(words.get(0).endsWith(" "), "the split prefers a space near the limit");
+            equal(Collections.singletonList("short"), SessionReader.split("short"), "a short line stays whole");
+            equal(Collections.emptyList(), SessionReader.split(""), "an empty line has no pieces");
+
+            StringBuilder oversized = new StringBuilder("{\"type\":\"session\",\"version\":3,\"id\":\"s4\"}\n");
+            oversized.append(message("h1", null, "user", "\"" + "y".repeat(SessionReader.PART_CHARS * 2) + "\"")).append('\n');
+            write(dir.resolve("s4.jsonl"), oversized.toString());
+            String bigPart = SessionReader.read(dir.toFile(), index, "s4.jsonl", 1, null);
+            contains(bigPart, "Part 1 of 3", "one huge message makes several parts");
+            String bigBody = bigPart.substring(bigPart.indexOf("\n\n") + 2);
+            check(bigBody.length() <= SessionReader.PART_CHARS, "a read part stays within PART_CHARS even for one huge message");
+
             // The todo line survives a resume from the latest saved list.
             List<Todos.Task> tasks = SessionReader.lastTodoTasks(dir.resolve("s1.jsonl").toFile());
             equal(3, tasks.size(), "all saved tasks are read back");

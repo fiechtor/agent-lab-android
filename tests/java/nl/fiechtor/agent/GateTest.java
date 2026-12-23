@@ -249,6 +249,9 @@ public class GateTest {
             equal(Grants.ALLOW, Grants.check(profile, tool, Collections.emptyMap(), null).action, tool + " runs without a confirmation by default");
         profile.grants.remove("todo");
         equal(Grants.BLOCK, Grants.check(profile, "todo", Collections.emptyMap(), null).action, "a tool without a grant is blocked");
+        check(!Grants.grantedTools(profile).contains("todo"), "todo is not exposed without its grant");
+        profile.grants.put("todo", Grants.tool("todo").defaultLevel());
+        check(Grants.grantedTools(profile).contains("todo"), "todo is exposed with its grant");
     }
 
     public static void main(String[] args) throws Exception {

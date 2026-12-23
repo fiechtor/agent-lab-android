@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
             try{
                 String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
                 notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
-                    +"\nThe full Apache-2.0 text is bundled at assets/todo/LICENSE.";
+                    +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"));
                 new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
             }
             catch(Exception e){toast("License files are included in APK assets.");}
@@ -1148,7 +1148,9 @@ public class MainActivity extends Activity {
                 JSONObject data=e.optJSONObject("data");
                 if(data!=null)currentSessionFile=data.optString("sessionFile","");
                 final String sessionFile=currentSessionFile;
-                if(!sessionFile.isEmpty()) new Thread(()->{
+                Store.Profile active=store.activeProfile();
+                boolean todoGranted=active!=null&&Grants.grantedTools(active).contains("todo");
+                if(!sessionFile.isEmpty()&&todoGranted) new Thread(()->{
                     List<Todos.Task> tasks=SessionReader.lastTodoTasks(new File(sessionFile));
                     runOnUiThread(()->{if(sessionFile.equals(currentSessionFile)&&todoTasks.isEmpty())setTodoTasks(tasks);});
                 },"todo-restore").start();
