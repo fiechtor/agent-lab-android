@@ -11,9 +11,9 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Engine.java`: runtime setup, provider config, the engine child process (JSON lines RPC).
   - `SecretStore.java`: Keystore encryption of the provider key.
 - `assets/dummy.js`: the one Pi extension, exposing the `lab_receipt` tool.
-- `prepare_engine.py`: extracts and relocates the engine from the pinned upstream APK.
+- `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
-- `tools/`: `docker-build.sh` and `new-worktree.sh`. `docker/` holds the build image.
+- `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
 
@@ -24,7 +24,7 @@ tools/docker-build.sh                        # writes build/AgentLab.apk; only n
 ANDROID_SDK_ROOT=/path/to/sdk ./build.sh     # native, with a local SDK
 ```
 
-The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
+The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK and Pi-Bolt release. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
 
 ## Test
 
@@ -32,7 +32,7 @@ The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keyto
 python3 tests/test_rpc.py "$(which pi)"
 ```
 
-It runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.1.7, the bundled version), not the Android engine in the APK, and no app code. Anything Android-specific is only verified by running it on the phone.
+It runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
@@ -71,13 +71,13 @@ Clean up once an issue is resolved and no work is left uncommitted or unmerged i
 
 ```sh
 git worktree remove .worktrees/14-droidmcp-build
-git branch -D 14-droidmcp-build              # -D because squash merges do not register as merged
+git branch -d 14-droidmcp-build              # run from an up-to-date master
 git fetch --prune
 ```
 
 ## Commits and releases
 
-Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `build:`, `ci:`, `refactor:`, `test:`, `chore:`). PRs are squash-merged under their title, and release-please builds `CHANGELOG.md` from these messages; do not edit it or `version.txt` by hand.
+Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `build:`, `ci:`, `refactor:`, `test:`, `chore:`). PRs are merged with a merge commit, so every commit on a branch reaches `master` and needs such a message; release-please builds `CHANGELOG.md` from them; do not edit it or `version.txt` by hand.
 
 CI builds the APK and runs the smoke test on every PR and push to `master`.
 
@@ -89,7 +89,9 @@ gh workflow run release.yml                  # opens or updates the release PR
 gh workflow run release.yml
 ```
 
-Each release carries the signed APK, a source zip, the engine's GPL/LGPL source archive and `SHA256SUMS`. That archive must accompany any APK that is shared.
+Each release carries the signed APK, a source zip, `SHA256SUMS` and the engine's GPL/LGPL source: the upstream Android engine source archive (glibc, bash), Pi-Bolt at the bundled tag and its WebKit commit (`tools/engine-sources.sh`). Those three archives must accompany any APK that is shared.
+
+The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build.sh`, `tools/new-worktree.sh`, `tools/engine-sources.sh`, `ci.yml` and the docs together.
 
 ## Code conventions
 

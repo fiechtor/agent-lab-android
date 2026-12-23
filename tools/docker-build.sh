@@ -3,7 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 keys=${AGENTLAB_KEYSTORE_DIR:-$HOME/.config/agentlab}
-docker build --load -q --platform linux/amd64 -t agentlab-build docker >/dev/null
+# CI builds the image itself, to cache its layers.
+[ -n "${AGENTLAB_IMAGE_READY:-}" ] || docker build --load -q --platform linux/amd64 -t agentlab-build docker >/dev/null
 args=(--rm --platform linux/amd64 -v "$PWD:/src" --user "$(id -u):$(id -g)" -e HOME=/tmp -e REUSE_ENGINE_PACK="${REUSE_ENGINE_PACK:-0}")
 if [ -f "$keys/release.keystore" ]; then
   args+=(-v "$keys:/keys:ro" -e KEYSTORE=/keys/release.keystore -e KEYSTORE_PASS)
