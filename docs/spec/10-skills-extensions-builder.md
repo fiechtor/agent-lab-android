@@ -1,0 +1,56 @@
+# Skills, extensions and the Builder (#29)
+
+## What they are
+
+- An extension adds tools and nothing else; the app refuses one that visibly does more (not a security boundary). No third-party packages. It may not use the `phone_` prefix (#8).
+- A skill is written instructions, with any scripts they need. The owner can add skills by hand, but not extensions.
+- Approved code runs inside the engine process, so it is as trusted as the shell.
+- One shared list; profiles pick from it and are granted extension tools one by one, Ask by default.
+
+## The Builder
+
+A fixed, built-in profile that cannot be deleted. The owner can change its model, thinking level, system prompt (with reset) and ordinary grants. Only it holds the tools to test and submit extensions and skills and to propose profile changes. No shell by default; drafts live in its workspace.
+
+## Profile change proposals (#7, #16)
+
+The Builder may propose creating, editing or deleting a profile (its own included), rules included, and removing an extension or skill. A full screen shows its reason and one checkbox per change, risky ones marked: "Apply N of M" or "Reject all". Tap only, never by voice, never set to Allow. Unticking a change drops those that depend on it (a rule on a grant). The Builder cannot add an MCP server or see a token (#13).
+
+## Test runs
+
+- A draft extension runs in a separate test process without the provider key, after a tap for **every** run, showing what changed since the last one. This is not a sandbox.
+- If it has settings, the tap shows the settings form, marked as not yet approved. Filled-in values reach the draft and are kept for the approval; it may be left empty.
+- Skills get no test run.
+
+## Approval
+
+- Submitting keeps an exact copy in the app's own store, outside any workspace, in a pending list with a notification. The Builder does not wait.
+- A full screen shows the reason, the tools added, the files (only changes for an update), the last test result and a warning that approved code is fully trusted.
+- Approve or reject as a whole, by tap only; a rejection can carry a note. Approving grants nothing.
+
+## After approval
+
+- Any edit is a new version needing approval; the old one stays in use until then. The owner can go back to the previous version.
+- Grants stay on existing tools; new tools start off. A new version applies to sessions started or resumed afterwards.
+- Removing takes it from every profile and quarantines it.
+- One that fails to load: the session starts without it and says so.
+
+## Manifest
+
+A data file the app reads without running code (names illustrative):
+
+```json
+{
+  "name": "weather",
+  "description": "Forecasts from the weather service",
+  "tools": [{ "name": "weather_forecast", "description": "Forecast for a place" }],
+  "settings": [
+    { "key": "api_key", "label": "API key", "type": "secret", "required": true },
+    { "key": "units", "label": "Units", "type": "choice", "choices": ["metric", "imperial"], "default": "metric" }
+  ]
+}
+```
+
+- Types: text, number, switch, choice, secret. The app builds the form from them.
+- A tool registered but not listed makes the extension fail to load.
+- One set of values per extension, shared by all profiles, editable later. Secrets are encrypted like MCP tokens. The Builder never sees what the owner types; the running code does.
+- An update that adds a required setting asks for it on approval. Without a required value the extension's tools are unavailable.
