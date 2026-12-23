@@ -143,16 +143,34 @@ final class SessionReader {
         ArrayList<String> parts = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         for (Entry entry : entries) {
-            String line = entry.speaker + ": " + entry.text;
-            if (current.length() > 0 && current.length() + line.length() + 1 > PART_CHARS) {
-                parts.add(current.toString());
-                current.setLength(0);
+            for (String piece : split(entry.speaker + ": " + entry.text)) {
+                if (current.length() > 0 && current.length() + piece.length() + 1 > PART_CHARS) {
+                    parts.add(current.toString());
+                    current.setLength(0);
+                }
+                if (current.length() > 0) current.append('\n');
+                current.append(piece);
             }
-            if (current.length() > 0) current.append('\n');
-            current.append(line);
         }
         if (current.length() > 0) parts.add(current.toString());
         return parts;
+    }
+
+    // Splits one transcript line so no piece is longer than a part, preferring a space or newline near the limit.
+    static List<String> split(String line) {
+        ArrayList<String> out = new ArrayList<>();
+        String rest = line == null ? "" : line;
+        while (rest.length() > PART_CHARS) {
+            int cut = PART_CHARS;
+            for (int i = PART_CHARS; i > PART_CHARS / 2; i--) {
+                char c = rest.charAt(i);
+                if (c == '\n' || c == ' ') { cut = i + 1; break; }
+            }
+            out.add(rest.substring(0, cut));
+            rest = rest.substring(cut);
+        }
+        if (!rest.isEmpty()) out.add(rest);
+        return out;
     }
 
     static String search(File sessionDir, SessionIndex index, String query, int limit, String excludePath) {

@@ -270,19 +270,22 @@ final class Engine {
                 copy("ask.js",ask);
                 File sessions=new File(agent,"sessions.js");
                 copy("sessions.js",sessions);
+                // The todo extension keeps state and injects reminders, so it is not even loaded without its grant.
+                boolean todoGranted=cfg.tools.contains("todo");
                 File todo=new File(agent,"extensions/todo");
-                copyTree("todo",todo);
+                if(todoGranted)copyTree("todo",todo);
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider","lab","--model",cfg.model,
                     "--no-extensions"));
                 cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
-                cmd.addAll(Arrays.asList(
-                    "--no-skills","--no-prompt-templates","--no-context-files",
-                    "-e",gate.getPath(),"-e",ask.getPath(),"-e",sessions.getPath(),"-e",new File(todo,"dist-bun/index.js").getPath(),
-                    "--system-prompt",cfg.systemPrompt==null?"":cfg.systemPrompt
-                ));
+                cmd.add("--no-skills");cmd.add("--no-prompt-templates");cmd.add("--no-context-files");
+                cmd.add("-e");cmd.add(gate.getPath());
+                cmd.add("-e");cmd.add(ask.getPath());
+                cmd.add("-e");cmd.add(sessions.getPath());
+                if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
+                cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
