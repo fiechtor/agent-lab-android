@@ -321,6 +321,48 @@ final class Store {
         w.commit(bytes);
         activeProfileId = id;
     }
+    // Removes one profile record (its provider stays) in one commit and returns it.
+    Profile removeProfile(String id) {
+        Profile profile = findProfile(id);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        ArrayList<Profile> remaining = new ArrayList<>();
+        for (Profile p : profiles) if (!p.id.equals(id)) remaining.add(p);
+        String nextActive = activeProfileId;
+        if (activeProfileId.equals(id)) nextActive = remaining.isEmpty() ? "" : remaining.get(0).id;
+        Write w = new Write();
+        w.remove("profile." + id + ".name");
+        w.remove("profile." + id + ".prompt");
+        w.remove("profile." + id + ".provider");
+        w.remove("profile." + id + ".model");
+        w.remove("profile." + id + ".thinking");
+        w.put("profile_ids", joinProfileIds(remaining));
+        if (!nextActive.equals(activeProfileId)) {
+            if (nextActive.isEmpty()) w.remove("active_profile");
+            else w.put("active_profile", nextActive);
+        }
+        w.commit(bytes);
+        profiles.remove(profile);
+        activeProfileId = nextActive;
+        return profile;
+    }
+    // Puts a removed profile record back under its original id, in one commit.
+    Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
+        if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
+        if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
+        Profile profile = new Profile(id, checkName(name), systemPrompt == null ? "" : systemPrompt.trim(),
+            providerId, checkModel(model), normalizeThinking(thinking));
+        Write w = new Write();
+        putProfile(w, profile);
+        ArrayList<Profile> all = new ArrayList<>(profiles);
+        all.add(profile);
+        w.put("profile_ids", joinProfileIds(all));
+        boolean first = activeProfileId.isEmpty();
+        if (first) w.put("active_profile", profile.id);
+        w.commit(bytes);
+        profiles.add(profile);
+        if (first) activeProfileId = profile.id;
+        return profile;
+    }
 
     static String normalizePreset(String preset) {
         int i = presetIndex(preset);

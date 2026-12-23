@@ -55,6 +55,7 @@ public class StoreTest {
         retryDoesNotOverwriteOwnerSavedKey();
         unwritableUpdateKeepsOldKey();
         commitFailureLeavesOldProvider();
+        deleteAndRestoreProfile();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -328,5 +329,50 @@ public class StoreTest {
         Store reloaded = Store.load(bytes, secrets, null);
         equal("old-key", reloaded.findProvider(provider.id).key, "persisted key unchanged after failed commit");
         equal("OpenRouter", reloaded.findProvider(provider.id).preset, "persisted preset unchanged after failed commit");
+    }
+
+    static void deleteAndRestoreProfile() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk-secret");
+        Store.Profile first = store.addProfile("First", "one", provider.id, "m1", "medium");
+        Store.Profile second = store.addProfile("Second", "two", provider.id, "m2", "high");
+        int before = bytes.commits;
+        Store.Profile removed = store.removeProfile(first.id);
+        equal(before + 1, bytes.commits, "removing a profile is one commit");
+        equal("First", removed.name, "removed profile is returned");
+        equal(second.id, store.activeProfileId, "removing the active profile activates another");
+        check(store.findProfile(first.id) == null, "removed profile is gone from memory");
+        check(store.findProvider(provider.id) != null, "removing a profile keeps its provider");
+        check(!bytes.map.containsKey("profile." + first.id + ".name"), "removed profile fields are cleared");
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal(1, reloaded.profiles.size(), "one profile remains after reload");
+        equal(second.id, reloaded.activeProfileId, "new active profile persisted");
+
+        before = bytes.commits;
+        Store.Profile restored = reloaded.restoreProfile(first.id, "First", "one", provider.id, "m1", "medium");
+        equal(before + 1, bytes.commits, "restoring a profile is one commit");
+        equal(first.id, restored.id, "restored profile keeps its id");
+        equal(second.id, reloaded.activeProfileId, "restore keeps the current active profile");
+        Store after = Store.load(bytes, secrets, null);
+        equal(2, after.profiles.size(), "restored profile reloads");
+        equal("one", after.findProfile(first.id).systemPrompt, "restored prompt reloads");
+        boolean duplicate = false;
+        try { after.restoreProfile(first.id, "First", "one", provider.id, "m1", "medium"); }
+        catch (IllegalArgumentException expected) { duplicate = true; }
+        check(duplicate, "restoring an existing profile is rejected");
+        boolean missingProvider = false;
+        try { after.restoreProfile("new-id", "Third", "", "no-such-provider", "m", "low"); }
+        catch (IllegalArgumentException expected) { missingProvider = true; }
+        check(missingProvider, "restore requires an existing provider");
+
+        Store empty = Store.load(new MapBytes(), secrets, null);
+        Store.Provider other = empty.addProvider("Custom", "https://example.com/v1", "");
+        empty.addProfile("Only", "", other.id, "m", "low");
+        empty.removeProfile(empty.profiles.get(0).id);
+        equal("", empty.activeProfileId, "removing the last profile clears the active one");
+        empty.restoreProfile("kept-id", "Again", "", other.id, "m", "low");
+        equal("kept-id", empty.activeProfileId, "restoring into an empty store makes it active");
     }
 }
