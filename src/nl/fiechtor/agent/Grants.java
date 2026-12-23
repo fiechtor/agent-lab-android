@@ -7,15 +7,23 @@ import java.util.*;
 final class Grants {
     static final String GATE_TAG = "agentlab-gate:v1";
     static final String GATE_READY = "agentlab-gate:ready";
+    static final String ASK_TAG = "agentlab-ask:v1";
+    static final String SESSIONS_TAG = "agentlab-sessions:v1";
     static final String ALLOW = "allow", ASK = "ask", BLOCK = "block";
 
     static final class Tool {
         final String name, area, description;
         final boolean write;
+        private final String defaultGrant;
         Tool(String name, String area, String description, boolean write) {
-            this.name = name; this.area = area; this.description = description; this.write = write;
+            this(name, area, description, write, write ? Store.GRANT_ASK : Store.GRANT_ALLOW);
         }
-        String defaultLevel() { return write ? Store.GRANT_ASK : Store.GRANT_ALLOW; }
+        // Some tools default to Allow even though they change something, as the spec says.
+        Tool(String name, String area, String description, boolean write, String defaultGrant) {
+            this.name = name; this.area = area; this.description = description; this.write = write;
+            this.defaultGrant = defaultGrant;
+        }
+        String defaultLevel() { return defaultGrant; }
     }
 
     static final Tool[] CATALOG = {
@@ -24,7 +32,11 @@ final class Grants {
         new Tool("find", "Workspace files", "Find files by name in the workspace", false),
         new Tool("ls", "Workspace files", "List workspace folders", false),
         new Tool("write", "Workspace files", "Create or overwrite a file", true),
-        new Tool("edit", "Workspace files", "Change a file in place", true)
+        new Tool("edit", "Workspace files", "Change a file in place", true),
+        new Tool("ask", "Asking", "Ask you a question and wait for the answer", false),
+        new Tool("todo", "Todo list", "Keep the session's task list", true, Store.GRANT_ALLOW),
+        new Tool("search_sessions", "Sessions", "Search this profile's other sessions", false),
+        new Tool("read_session", "Sessions", "Read one of this profile's sessions, a part at a time", false)
     };
 
     static Tool tool(String name) {
