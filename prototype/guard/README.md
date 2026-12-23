@@ -21,4 +21,4 @@ workspace recursed until the driver timed out.
   `CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY=1` stops that.
 
 ## Verdict
-Open.
+Keep it, with the limits above. The decision is in the closing comment of issue #27.
