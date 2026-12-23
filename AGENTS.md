@@ -15,6 +15,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
+  - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
+  - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SecretStore.java`: Keystore encryption of provider keys.
 - `assets/gate.js`: the one Pi extension, checking every tool call with the app and signalling readiness.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
@@ -40,7 +42,7 @@ python3 tests/test_rpc.py "$(which pi)"
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting and engine files without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
