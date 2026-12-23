@@ -65,6 +65,13 @@ final class Engine {
             byte[] buf=new byte[32768]; int n; while((n=in.read(buf))!=-1) out.write(buf,0,n);
         }
     }
+    // Copies a whole asset directory (the vendored todo extension), keeping its layout.
+    private void copyTree(String assetDir,File dest) throws IOException {
+        String[] names=app.getAssets().list(assetDir);
+        if(names==null||names.length==0){copy(assetDir,dest);return;}
+        dest.mkdirs();
+        for(String name:names) copyTree(assetDir+"/"+name,new File(dest,name));
+    }
     private void dns() throws Exception {
         ConnectivityManager cm=(ConnectivityManager)app.getSystemService(Context.CONNECTIVITY_SERVICE);
         Network net=cm.getActiveNetwork();
@@ -259,6 +266,12 @@ final class Engine {
                 cwd.mkdirs(); agent.mkdirs();
                 File gate=new File(agent,"gate.js");
                 copy("gate.js",gate);
+                File ask=new File(agent,"ask.js");
+                copy("ask.js",ask);
+                File sessions=new File(agent,"sessions.js");
+                copy("sessions.js",sessions);
+                File todo=new File(agent,"extensions/todo");
+                copyTree("todo",todo);
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
@@ -267,7 +280,7 @@ final class Engine {
                 cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
                 cmd.addAll(Arrays.asList(
                     "--no-skills","--no-prompt-templates","--no-context-files",
-                    "-e",gate.getPath(),
+                    "-e",gate.getPath(),"-e",ask.getPath(),"-e",sessions.getPath(),"-e",new File(todo,"dist-bun/index.js").getPath(),
                     "--system-prompt",cfg.systemPrompt==null?"":cfg.systemPrompt
                 ));
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
