@@ -14,7 +14,7 @@ _Avoid_: Permission (reserved for Android permissions)
 
 **Confirmation**:
 The owner's answer to a tool call under an Ask grant.
-_Avoid_: Approval (reserved for accepting a new extension)
+_Avoid_: Approval (reserved for accepting a new extension or skill)
 
 **Rule**:
 An exception on an Ask grant that lets a call with exactly matching argument values through without a confirmation.
@@ -37,8 +37,11 @@ Where deleted agent profiles and sessions are kept. No agent can read it.
 _Avoid_: Trash, archive
 
 **Extension**:
-An on-device addition that gives agent profiles new tools.
+An on-device addition that gives agent profiles new tools, and does nothing else.
 _Avoid_: Plugin
 
+**Skill**:
+Written instructions, with any scripts they need, that an agent profile can be granted.
+
 **Builder agent**:
-The agent profile specialised in writing extensions. It can also propose changes to agent profiles, which apply only once the owner approves them.
+The built-in agent profile specialised in writing extensions and skills. It can also propose changes to agent profiles, which apply only once the owner approves them.
