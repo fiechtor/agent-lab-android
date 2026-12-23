@@ -12,6 +12,14 @@ _Avoid_: Agent, persona, mode
 One conversation with one agent profile, with its own chat history. A profile has many sessions.
 _Avoid_: Chat, thread
 
+**Workspace**:
+The private folder of one agent profile, where its files and `AGENTS.md` live. All its sessions share it.
+_Avoid_: Sandbox, working directory
+
+**Quarantine**:
+Where deleted agent profiles and sessions are kept. No agent can read it.
+_Avoid_: Trash, archive
+
 **Extension**:
 An on-device addition that gives agent profiles new tools.
 _Avoid_: Plugin
