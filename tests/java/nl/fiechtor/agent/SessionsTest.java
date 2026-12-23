@@ -122,6 +122,11 @@ public class SessionsTest {
         check(SessionNotices.confirmPublicTitle().contains("Confirmation"), "confirmation public title is generic");
         check(SessionNotices.bannerText("Default").contains("Default"), "banner names the profile");
         check(SessionNotices.bannerTextMultiple(2).contains("2"), "banner with multiple shows count");
+        check(SessionNotices.askTitle("Default").contains("Default"), "ask title names the profile");
+        check(SessionNotices.askText().contains("Tap"), "ask notice says to tap");
+        check(!SessionNotices.askPublicTitle().contains("Default"), "ask public title hides the profile");
+        check(SessionNotices.askBannerText("Default").contains("Default"), "ask banner names the profile");
+        equal(SessionNotices.STATUS_ASK, "Waiting for your answer", "ask status wording");
     }
 
     static void visibilityDecisions() {
@@ -131,5 +136,8 @@ public class SessionsTest {
         check(!SessionNotices.showConfirmationOutside(true, true), "no outside confirmation notice while looking at the session");
         check(SessionNotices.showConfirmationOutside(true, false), "confirmation outside notice while looking elsewhere");
         check(SessionNotices.showConfirmationOutside(false, false), "confirmation outside notice with the app background");
+        check(!SessionNotices.showAskOutside(true, true), "no ask notice while looking at the session");
+        check(SessionNotices.showAskOutside(true, false), "ask notice while looking elsewhere");
+        check(SessionNotices.showAskOutside(false, false), "ask notice with the app background");
     }
 }

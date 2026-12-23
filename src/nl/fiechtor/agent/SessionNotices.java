@@ -9,6 +9,7 @@ final class SessionNotices {
     static final String STATUS_STOPPING = "Stopping…";
     static final String STATUS_CONFIRM = "Waiting for confirmation";
     static final String STATUS_QUEUED = "Waiting for a free slot";
+    static final String STATUS_ASK = "Waiting for your answer";
 
     static final class Line {
         final String profile, status;
@@ -67,7 +68,17 @@ final class SessionNotices {
     }
 
     static String bannerTextMultiple(int count) {
-        return count + " sessions are waiting for confirmation";
+        return count + " sessions need your answer";
+    }
+
+    static String askTitle(String profileName) {
+        return "The agent asks · " + safe(profileName);
+    }
+
+    static String askText() { return "Tap to open the session and answer."; }
+    static String askPublicTitle() { return "The agent asks"; }
+    static String askBannerText(String profileName) {
+        return safe(profileName) + " has a question for you";
     }
 
     static boolean notifyFinished(boolean appVisible, boolean lookingAtSession) {
@@ -75,6 +86,10 @@ final class SessionNotices {
     }
 
     static boolean showConfirmationOutside(boolean appVisible, boolean lookingAtSession) {
+        return !(appVisible && lookingAtSession);
+    }
+
+    static boolean showAskOutside(boolean appVisible, boolean lookingAtSession) {
         return !(appVisible && lookingAtSession);
     }
 

@@ -12,6 +12,7 @@ final class SessionNotifier {
     static final String CHANNEL_PROGRESS = "agentlab_running";
     static final String CHANNEL_FINISHED = "agentlab_finished";
     static final String CHANNEL_CONFIRM = "agentlab_confirmation";
+    static final String CHANNEL_ASK = "agentlab_ask";
 
     static final class ProgressItem {
         final String runtimeId, profile, status;
@@ -42,9 +43,12 @@ final class SessionNotifier {
         finished.setDescription("Tells you when a reply finished while you were not looking at that session.");
         NotificationChannel confirm = new NotificationChannel(CHANNEL_CONFIRM, "Waiting for confirmation", NotificationManager.IMPORTANCE_HIGH);
         confirm.setDescription("Tells you a session needs an answer. Tap to open it.");
+        NotificationChannel ask = new NotificationChannel(CHANNEL_ASK, "Questions from the agent", NotificationManager.IMPORTANCE_HIGH);
+        ask.setDescription("Tells you the agent asked a question. Tap to open its session.");
         nm.createNotificationChannel(progress);
         nm.createNotificationChannel(finished);
         nm.createNotificationChannel(confirm);
+        nm.createNotificationChannel(ask);
     }
 
     private static int id(String prefix, String key) {
@@ -122,6 +126,37 @@ final class SessionNotifier {
         nm.notify(notificationId, b.build());
     }
 
+
+    void showAsk(SessionRuntime runtime, int notificationId) {
+        String profileArg = runtime.profileId;
+        String path = runtime.sessionPath;
+        Intent open = new Intent(app, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        open.putExtra(MainActivity.EXTRA_PROFILE_ID, profileArg);
+        if (path != null) open.putExtra(MainActivity.EXTRA_SESSION_PATH, path);
+        PendingIntent content = PendingIntent.getActivity(app, runtime.id.hashCode() + 1, open, flags());
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_ASK)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(SessionNotices.askTitle(runtime.profileName))
+            .setContentText(SessionNotices.askText())
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(content);
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_ASK)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(SessionNotices.askPublicTitle())
+            .setContentText("Tap to open Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        long remaining = runtime.asks.remainingMs();
+        if (remaining > 0) b.setTimeoutAfter(remaining);
+        nm.notify(notificationId, b.build());
+    }
+
+    void cancelAsk(int notificationId) {
+        nm.cancel(notificationId);
+    }
     void cancelConfirmation(int notificationId) {
         nm.cancel(notificationId);
     }

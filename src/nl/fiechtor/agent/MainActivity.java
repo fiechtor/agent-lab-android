@@ -51,11 +51,16 @@ public class MainActivity extends Activity {
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
+    private Ask.Request shownAsk;
+    private FrameLayout askOverlay;
+    private TextView askCountdown;
+    private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
+    private LinearLayout todoBox;
     private final SessionManager.Observer sessionObserver=new SessionManager.Observer(){
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
                 if(r.sessionPath!=null&&!r.sessionPath.isEmpty()){currentSessionPath=r.sessionPath;newSessionSelected=false;}
-                if(!settings){updateStatus();updateControls();renderChat();syncConfirmationUi();}
+                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();}
                 updateBanner();
             }else updateBanner();
         }
@@ -70,7 +75,7 @@ public class MainActivity extends Activity {
             if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
             if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
-            if(!settings){updateStatus();updateControls();syncConfirmationUi();}
+            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
         }
     };
     @Override public void onCreate(Bundle b){
@@ -147,8 +152,11 @@ public class MainActivity extends Activity {
         frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
         setContentView(frame); frame.requestApplyInsets();
         uiHandler.removeCallbacks(confirmTickRunnable);
+        uiHandler.removeCallbacks(askTickRunnable);
         shownGate=null;pickingRule=false;pickedArgs.clear();
-        confirmOverlay=null; confirmCountdown=null; bannerRow=null; bannerLabel=null; bannerRuntime=null;
+        shownAsk=null;
+        confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
+        bannerRow=null; bannerLabel=null; bannerRuntime=null;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
@@ -158,10 +166,14 @@ public class MainActivity extends Activity {
     private String date(long time){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(time));}
     private SessionRuntime currentConfirmationsRuntime(){return runtime!=null&&!runtime.closed?runtime:null;}
     private Confirmations currentConfirmations(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.confirmations;}
+    private Ask currentAsks(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.asks;}
     private void resetConfirmUiState(){
         uiHandler.removeCallbacks(confirmTickRunnable);
         shownGate=null;pickingRule=false;pickedArgs.clear();
         removeConfirmOverlay();
+        uiHandler.removeCallbacks(askTickRunnable);
+        shownAsk=null;
+        removeAskOverlay();
     }
     private void openCurrentSelection(){
         resetConfirmUiState();
@@ -246,6 +258,7 @@ public class MainActivity extends Activity {
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         renderChat();
         LinearLayout bottom=column();pad(bottom,16,12);
+        todoBox=column();bottom.addView(todoBox);renderTodo();
         LinearLayout input=row();
         composer=new EditText(this);composer.setTextColor(WHITE);composer.setHintTextColor(MUTED);composer.setTextSize(15);composer.setHint("Message agent…");composer.setBackground(shape(PANEL,LINE,14));pad(composer,14,12);
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -254,7 +267,7 @@ public class MainActivity extends Activity {
         stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
-        root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();
+        root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
     }
     private void newSessionClicked(){
         if(deleting){toast("Wait for the deletion to finish");return;}
@@ -269,14 +282,18 @@ public class MainActivity extends Activity {
     private void stopCurrent(){if(runtime!=null)sessions.stop(runtime);}
     private void updateBanner(){
         if(bannerRow==null||settings)return;
-        SessionRuntime first=null;int count=0;
+        SessionRuntime first=null;boolean firstAsk=false;int count=0;
         for(SessionRuntime r:sessions.pendingConfirmations()){
             if(runtime!=null&&r==runtime&&sessions.isLookingAt(r))continue;
             if(first==null)first=r;count++;
         }
+        for(SessionRuntime r:sessions.pendingAsks()){
+            if(runtime!=null&&r==runtime&&sessions.isLookingAt(r))continue;
+            if(first==null){first=r;firstAsk=true;}count++;
+        }
         if(first==null||count==0){bannerRow.setVisibility(View.GONE);bannerRuntime=null;return;}
         bannerRuntime=first;
-        bannerLabel.setText(count==1?SessionNotices.bannerText(first.profileName):SessionNotices.bannerTextMultiple(count));
+        bannerLabel.setText(count==1?(firstAsk?SessionNotices.askBannerText(first.profileName):SessionNotices.bannerText(first.profileName)):SessionNotices.bannerTextMultiple(count));
         bannerRow.setVisibility(View.VISIBLE);
     }
     private void openBannerRuntime(){
@@ -407,7 +424,12 @@ public class MainActivity extends Activity {
         info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
         info.addView(text(runtimeState(),13,WHITE,false));form.addView(info);
         space(form,14);form.addView(button("Third-party licenses",false,()->{
-            try{String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();}
+            try{
+                String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
+                notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
+                    +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"));
+                new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
+            }
             catch(Exception e){toast("License files are included in APK assets.");}
         }));
     }
@@ -985,6 +1007,101 @@ public class MainActivity extends Activity {
     private void addFull(LinearLayout layout,View view,int bottom){
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(bottom);layout.addView(view,p);
     }
+    private void syncAskUi(){
+        Ask a=currentAsks();
+        Ask.Request request=a==null?null:a.pending();
+        if(request==null||settings){
+            shownAsk=null;
+            uiHandler.removeCallbacks(askTickRunnable);
+            removeAskOverlay();
+            return;
+        }
+        if(frame==null)return;
+        if(request!=shownAsk||askOverlay==null){
+            shownAsk=request;
+            showAskSheet();
+            updateAskCountdown();
+            uiHandler.removeCallbacks(askTickRunnable);
+            uiHandler.postDelayed(askTickRunnable,200);
+        }else updateAskCountdown();
+    }
+    private void afterAskDecision(){
+        if(runtime!=null)sessions.askChanged(runtime);
+        syncAskUi();
+    }
+    private void answerAsk(String text){
+        Ask a=currentAsks();
+        if(a==null)return;
+        if(text==null)a.cancel();else a.answer(text);
+        afterAskDecision();
+    }
+    private void tickAsk(){
+        Ask a=currentAsks();
+        if(a==null||!a.hasPending()){syncAskUi();return;}
+        updateAskCountdown();
+        uiHandler.postDelayed(askTickRunnable,200);
+    }
+    private void updateAskCountdown(){
+        Ask a=currentAsks();
+        if(askCountdown==null||a==null||!a.hasPending())return;
+        askCountdown.setText("No answer in "+a.remainingSeconds()+" s is taken as no answer");
+    }
+    private void removeAskOverlay(){
+        if(askOverlay!=null){
+            if(askOverlay.getParent() instanceof ViewGroup)((ViewGroup)askOverlay.getParent()).removeView(askOverlay);
+            askOverlay=null;
+        }
+        askCountdown=null;
+    }
+    private void showAskSheet(){
+        Ask a=currentAsks();
+        Ask.Request pending=a==null?null:a.pending();
+        if(frame==null||pending==null||settings)return;
+        removeAskOverlay();
+        FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
+        ScrollView sv=new ScrollView(this);
+        LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
+        sv.addView(sheet);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        lp.setMargins(dp(8),0,dp(8),dp(8));
+        dim.addView(sv,lp);
+        frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
+        askOverlay=dim;
+        sheet.addView(text("The agent asks",11,MUTED,true));space(sheet,4);
+        sheet.addView(text(pending.question.isEmpty()?"(no question)":pending.question,18,WHITE,false));space(sheet,12);
+        for(String choice:pending.choices)
+            addFull(sheet,button(choice,false,()->answerAsk(choice)),6);
+        EditText answer=new EditText(this);answer.setHint("Type an answer");answer.setTextColor(WHITE);answer.setHintTextColor(MUTED);
+        answer.setBackground(shape(BG,LINE,10));pad(answer,12,10);answer.setMaxLines(4);
+        answer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        addFull(sheet,answer,6);
+        addFull(sheet,button("Send answer",true,()->{
+            String typed=answer.getText().toString().trim();
+            if(typed.isEmpty()){toast("Type an answer or pick a choice");return;}
+            answerAsk(typed);
+        }),6);
+        addFull(sheet,button("Dismiss",false,()->answerAsk(null)),0);
+        askCountdown=text("",12,MUTED,false);askCountdown.setGravity(Gravity.CENTER);pad(askCountdown,0,8);sheet.addView(askCountdown);
+    }
+    private void renderTodo(){
+        if(todoBox==null)return;
+        todoBox.removeAllViews();
+        if(runtime==null||settings)return;
+        String line=Todos.line(runtime.todoTasks);
+        if(line.isEmpty())return;
+        TextView head=text((runtime.todoExpanded?"\u25BE ":"\u25B8 ")+line,12,GREEN,true);pad(head,2,6);head.setClickable(true);
+        head.setOnClickListener(v->{if(runtime!=null){runtime.todoExpanded=!runtime.todoExpanded;renderTodo();}});
+        todoBox.addView(head);
+        if(!runtime.todoExpanded)return;
+        for(Todos.Task task:Todos.visible(runtime.todoTasks)){
+            LinearLayout r=row();pad(r,4,3);
+            r.addView(text(Todos.mark(task),12,task.done()?GREEN:(task.active()?AMBER:MUTED),true));
+            TextView subject=text(task.subject.isEmpty()?"(untitled)":task.subject,13,task.done()?MUTED:WHITE,false);
+            subject.setMaxLines(1);subject.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(6);r.addView(subject,lp);
+            todoBox.addView(r);
+        }
+    }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
@@ -1004,7 +1121,7 @@ public class MainActivity extends Activity {
         sessions.setAppVisible(true);
         if(runtime==null||runtime.closed){openCurrentSelection();if(!settings)showChat();}
         else if(!settings)sessions.setLooking(runtime);
-        if(!settings)syncConfirmationUi();
+        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
     }
     @Override protected void onStop(){
         super.onStop();
@@ -1012,6 +1129,10 @@ public class MainActivity extends Activity {
         sessions.setAppVisible(false);
     }
     @Override public void onBackPressed(){
+        if(!settings){
+            Ask a=currentAsks();
+            if(a!=null&&a.hasPending()){answerAsk(null);return;}
+        }
         Confirmations c=!settings?currentConfirmations():null;
         if(c!=null&&c.hasPending()){
             if(pickingRule){pickingRule=false;rebuildConfirmSheet();}
@@ -1023,6 +1144,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy(){
         sessions.detachObserver(sessionObserver);
         uiHandler.removeCallbacks(confirmTickRunnable);
+        uiHandler.removeCallbacks(askTickRunnable);
         resetConfirmUiState();
         sessions.setLooking(null);
         sessions.setAppVisible(false);

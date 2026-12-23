@@ -36,10 +36,17 @@ final class SessionManager {
         ShownConfirm(int id, Confirmations.Request request) { this.id = id; this.request = request; }
     }
 
+    private static final class ShownAsk {
+        final int id;
+        final Ask.Request request;
+        ShownAsk(int id, Ask.Request request) { this.id = id; this.request = request; }
+    }
+
     private final LinkedHashMap<String,SessionRuntime> runtimes = new LinkedHashMap<>();
     private final RunQueue queue = new RunQueue();
     private final HashMap<String,ShownConfirm> shownConfirm = new HashMap<>();
-    private int nextConfirmId = 0x30000000;
+    private final HashMap<String,ShownAsk> shownAsk = new HashMap<>();
+    private int nextConfirmId = 0x30000000, nextAskId = 0x40000000;
     private final HashSet<String> closingKeys = new HashSet<>();
     private final HashMap<String,Thread> closingThreads = new HashMap<>();
     private final HashMap<String,ArrayList<SessionRuntime>> deferredStarts = new HashMap<>();
@@ -47,9 +54,15 @@ final class SessionManager {
     private final Runnable ticker = new Runnable() {
         public void run() {
             ArrayList<SessionRuntime> list = new ArrayList<>(runtimes.values());
-            for (SessionRuntime r : list) if (!r.closed && r.confirmations.hasPending()) r.tickConfirm();
+            for (SessionRuntime r : list) {
+                if (r.closed) continue;
+                if (r.confirmations.hasPending()) r.tickConfirm();
+                if (r.asks.hasPending()) r.tickAsk();
+            }
             boolean still = false;
-            for (SessionRuntime r : new ArrayList<>(runtimes.values())) if (!r.closed && r.confirmations.hasPending()) still = true;
+            for (SessionRuntime r : new ArrayList<>(runtimes.values())) {
+                if (!r.closed && (r.confirmations.hasPending() || r.asks.hasPending())) still = true;
+            }
             if (still) main.postDelayed(this, 200);
             else tickerRunning = false;
         }
@@ -93,6 +106,7 @@ final class SessionManager {
     private File indexFile(String profileId) { return new File(sessionDir(profileId), ".index"); }
 
     SessionIndex indexFor(String profileId) { return SessionIndex.load(indexFile(profileId)); }
+    File sessionDirFor(String profileId) { return sessionDir(profileId); }
 
     void recordTitle(SessionRuntime runtime, String prompt) {
         if (runtime == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
@@ -192,6 +206,13 @@ final class SessionManager {
         return out;
     }
 
+    List<SessionRuntime> pendingAsks() {
+        ArrayList<SessionRuntime> out = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && r.asks.hasPending()) out.add(r);
+        return out;
+    }
+
     // ---- focus, looking and lifecycle ----
 
     void focus(SessionRuntime runtime) {
@@ -211,6 +232,7 @@ final class SessionManager {
         if (runtime != null && !runtime.closed && runtime.sessionPath != null)
             notifier.cancelFinished(runtime.profileId, runtime.sessionPath);
         syncConfirmNotifications();
+        syncAskNotifications();
         ensureTicker();
         notifySessions();
     }
@@ -219,6 +241,7 @@ final class SessionManager {
         if (appVisible == visible) return;
         appVisible = visible;
         syncConfirmNotifications();
+        syncAskNotifications();
         ensureTicker();
         notifySessions();
     }
@@ -270,6 +293,7 @@ final class SessionManager {
         if (observer != null) observer.runtimeChanged(runtime);
         syncServiceAndProgress();
         syncConfirmNotifications();
+        syncAskNotifications();
         ensureTicker();
         notifySessions();
     }
@@ -283,6 +307,7 @@ final class SessionManager {
     void runFinished(SessionRuntime runtime, boolean failed) {
         if (runtime == null || runtime.closed) return;
         if (runtime.confirmations.hasPending()) runtime.confirmations.clear();
+        if (runtime.asks.hasPending()) runtime.asks.clear();
         boolean looked = isLookingAt(runtime);
         boolean finishNotice = SessionNotices.notifyFinished(appVisible, looked);
         String next = queue.isRunning(runtime.id) ? queue.finish(runtime.id) : null;
@@ -293,11 +318,13 @@ final class SessionManager {
             if (next != null) promoteNext(next);
             syncServiceAndProgress();
             syncConfirmNotifications();
+            syncAskNotifications();
             ensureTicker();
             notifySessions();
         } else {
             runtimes.remove(runtime.id);
             cancelConfirm(runtime.id);
+            cancelAsk(runtime.id);
             String key = sessionKey(runtime.profileId, runtime.sessionPath);
             Engine engine = runtime.detachEngine();
             Runnable afterClose = () -> {
@@ -305,6 +332,7 @@ final class SessionManager {
                 if (next != null) promoteNext(next);
                 syncServiceAndProgress();
                 syncConfirmNotifications();
+                syncAskNotifications();
                 ensureTicker();
                 notifySessions();
             };
@@ -324,6 +352,7 @@ final class SessionManager {
                 if (!next.id.equals(focusedId)) {
                     runtimes.remove(next.id);
                     cancelConfirm(next.id);
+                    cancelAsk(next.id);
                     String key = sessionKey(next.profileId, next.sessionPath);
                     Engine engine = next.detachEngine();
                     if (engine != null)
@@ -378,6 +407,7 @@ final class SessionManager {
             boolean looked = isLookingAt(r);
             runtimes.remove(r.id);
             cancelConfirm(r.id);
+            cancelAsk(r.id);
             if (r.id.equals(focusedId)) focusedId = null;
             if (queue.isRunning(r.id)) {
                 String next = queue.finish(r.id);
@@ -398,6 +428,7 @@ final class SessionManager {
             for (String id : startList) promoteNext(id);
             syncServiceAndProgress();
             syncConfirmNotifications();
+            syncAskNotifications();
             ensureTicker();
             if (observer != null) observer.sessionsChanged();
             if (after != null) after.run();
@@ -444,12 +475,18 @@ final class SessionManager {
         if (shown != null && notifier != null) notifier.cancelConfirmation(shown.id);
     }
 
+    private void cancelAsk(String runtimeId) {
+        ShownAsk shown = shownAsk.remove(runtimeId);
+        if (shown != null && notifier != null) notifier.cancelAsk(shown.id);
+    }
+
     // ---- reporting ----
 
     void notifyRuntime(SessionRuntime runtime) {
         if (runtime == null) return;
         syncServiceAndProgress();
         syncConfirmNotifications();
+        syncAskNotifications();
         ensureTicker();
         if (observer != null && !runtime.closed) observer.runtimeChanged(runtime);
     }
@@ -460,6 +497,15 @@ final class SessionManager {
 
     void confirmationChanged(SessionRuntime runtime) {
         syncConfirmNotifications();
+        ensureTicker();
+        if (observer != null) {
+            if (runtime != null && !runtime.closed) observer.runtimeChanged(runtime);
+            observer.sessionsChanged();
+        }
+    }
+
+    void askChanged(SessionRuntime runtime) {
+        syncAskNotifications();
         ensureTicker();
         if (observer != null) {
             if (runtime != null && !runtime.closed) observer.runtimeChanged(runtime);
@@ -539,9 +585,37 @@ final class SessionManager {
         }
     }
 
+    private void syncAskNotifications() {
+        if (notifier == null) return;
+        HashMap<String,Ask.Request> desired = new HashMap<>();
+        for (SessionRuntime r : runtimes.values()) {
+            if (r.closed || !r.asks.hasPending()) continue;
+            if (SessionNotices.showAskOutside(appVisible, isLookingAt(r)))
+                desired.put(r.id, r.asks.pending());
+        }
+        for (String id : new ArrayList<>(shownAsk.keySet())) {
+            ShownAsk shown = shownAsk.get(id);
+            Ask.Request want = desired.get(id);
+            if (shown == null || want == null || shown.request != want) {
+                if (shown != null) notifier.cancelAsk(shown.id);
+                shownAsk.remove(id);
+            }
+        }
+        for (Map.Entry<String,Ask.Request> entry : desired.entrySet()) {
+            if (shownAsk.containsKey(entry.getKey())) continue;
+            SessionRuntime r = runtimes.get(entry.getKey());
+            if (r == null || r.closed || !r.asks.hasPending()) continue;
+            if (nextAskId >= 0x4fffffff) nextAskId = 0x40000000;
+            int notificationId = nextAskId++;
+            notifier.showAsk(r, notificationId);
+            shownAsk.put(r.id, new ShownAsk(notificationId, entry.getValue()));
+        }
+    }
+
     private void ensureTicker() {
         boolean any = false;
-        for (SessionRuntime r : runtimes.values()) if (!r.closed && r.confirmations.hasPending()) { any = true; break; }
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && (r.confirmations.hasPending() || r.asks.hasPending())) { any = true; break; }
         if (any && !tickerRunning) {
             tickerRunning = true;
             main.postDelayed(ticker, 200);
