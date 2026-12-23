@@ -1,0 +1,26 @@
+# Phone tools
+
+## In the first version (#18)
+
+- Your files: browse, search, read, write, move, delete (shared storage only)
+- Notifications: read all apps', reply, dismiss, press buttons
+- Calendar, contacts, SMS
+- Alarms, timers and reminders
+- Location
+- Phone controls: opening apps and links, sharing, media playback, volume and brightness, do-not-disturb, flashlight
+- Web: `web_search` and `fetch_webpage`
+
+Left out: call log and calls, driving the screen, root or Shizuku commands, camera, QR and recognition, and the rest of droid-mcp.
+
+Web tools count as reading and default to Allow. Accepted risk: instructions hidden in a notification or page could make an agent put private data into a fetched address with no confirmation.
+
+## How (#6, #8, #14)
+
+- droid-mcp 0.20.0, built by `build.sh` with a hash-pinned dependency list, no Ktor or Netty. Dex dependencies once and reuse the result; a repeat build over a minute reopens ADR 0001.
+- A bridge extension registers each granted tool and forwards calls to the app as `extension_ui_request`. Names are `phone_…`; no other extension may use the prefix.
+- Register tools one by one: `core` also has composite tools (`message_contact`, `daily_briefing` and others) that must not slip in.
+- Android permissions are requested when a grant is switched on. If one is missing during a session, Android's dialog appears; no answer in time, or the app not on screen, fails the call and names the permission.
+- Opening apps, links and alarm screens needs Agent Lab in the foreground.
+- Web search scrapes DuckDuckGo and can return nothing without an error. The web module adds OkHttp and jsoup.
+- Merging AAR manifests and packaging Java resources are not done yet and some modules may need them.
+- Only `browse_files` has run on the phone.
