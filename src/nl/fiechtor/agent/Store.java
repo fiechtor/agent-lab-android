@@ -1,0 +1,372 @@
+package nl.fiechtor.agent;
+
+import java.net.URI;
+import java.util.*;
+
+// Pure-Java record store for providers and profiles. Android supplies Bytes and Secrets;
+// desktop tests supply in-memory versions.
+final class Store {
+    interface Bytes {
+        String get(String key, String def);
+        // Applies all puts and removals in one durable commit.
+        void commit(Map<String,String> puts, Set<String> removals);
+    }
+    interface Secrets {
+        // Returns {iv, data} using authenticated encryption.
+        String[] encrypt(String value) throws Exception;
+        String decrypt(String iv, String data) throws Exception;
+    }
+    static final String SCHEMA = "2";
+    static final String DEFAULT_PROFILE_NAME = "Default";
+    static final String DEFAULT_PROMPT = "You are Agent Lab, a concise helpful assistant.";
+    static final String DEFAULT_THINKING = "medium";
+    static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
+    static final String[] PRESET_BASE = {"https://openrouter.ai/api/v1", "https://opencode.ai/inference/go/openai/v1", ""};
+    static final String[] PRESET_MODEL = {"openai/gpt-4.1-mini", "kimi-k3", "openai/gpt-4.1-mini"};
+    static final String[] THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
+
+    static final class Provider {
+        final String id;
+        String preset, base, key;
+        boolean keyError;
+        Provider(String id, String preset, String base, String key) {
+            this.id = id; this.preset = preset; this.base = base; this.key = key == null ? "" : key;
+        }
+    }
+    static final class Profile {
+        final String id;
+        String name, systemPrompt, providerId, model, thinking;
+        Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
+            this.id = id; this.name = name; this.systemPrompt = systemPrompt; this.providerId = providerId;
+            this.model = model; this.thinking = thinking;
+        }
+    }
+    static final class Legacy {
+        final boolean configured;
+        final String preset, base, model, key;
+        final boolean keyUnavailable;
+        Legacy(boolean configured, String preset, String base, String model, String key, boolean keyUnavailable) {
+            this.configured = configured; this.preset = preset; this.base = base; this.model = model;
+            this.key = key == null ? "" : key; this.keyUnavailable = keyUnavailable;
+        }
+    }
+    private static final class Write {
+        final LinkedHashMap<String,String> puts = new LinkedHashMap<>();
+        final LinkedHashSet<String> removals = new LinkedHashSet<>();
+        void put(String key, String value) { puts.put(key, value); removals.remove(key); }
+        void remove(String key) { puts.remove(key); removals.add(key); }
+        void commit(Bytes bytes) {
+            if (!puts.isEmpty() || !removals.isEmpty()) bytes.commit(puts, removals);
+        }
+    }
+
+    final Bytes bytes;
+    final Secrets secrets;
+    final ArrayList<Provider> providers = new ArrayList<>();
+    final ArrayList<Profile> profiles = new ArrayList<>();
+    String activeProfileId = "";
+
+    Store(Bytes bytes, Secrets secrets) {
+        this.bytes = bytes;
+        this.secrets = secrets;
+    }
+
+    static Store load(Bytes bytes, Secrets secrets, Legacy legacy) {
+        Store store = new Store(bytes, secrets);
+        store.read();
+        boolean current = SCHEMA.equals(bytes.get("schema", ""));
+        if (!current) {
+            if (legacy != null && legacy.configured) store.migrate(legacy);
+            else {
+                Write w = new Write();
+                w.put("schema", SCHEMA);
+                w.commit(bytes);
+            }
+        } else {
+            store.retryLegacyKey(legacy);
+        }
+        store.persistKeyErrors();
+        store.fixActive();
+        return store;
+    }
+
+    private static String field(String id, String name) { return "provider." + id + "." + name; }
+    private static String keyIv(String id) { return field(id, "key_iv"); }
+    private static String keyData(String id) { return field(id, "key_data"); }
+    private static String keyErrorKey(String id) { return field(id, "key_error"); }
+
+    private void read() {
+        String pids = bytes.get("provider_ids", "");
+        if (!pids.isEmpty()) for (String id : pids.split(",")) {
+            if (id.isEmpty()) continue;
+            Provider p = new Provider(id, bytes.get(field(id, "preset"), "Custom"),
+                bytes.get(field(id, "base"), ""), "");
+            boolean marker = "1".equals(bytes.get(keyErrorKey(id), ""));
+            String data = bytes.get(keyData(id), "");
+            if (!data.isEmpty()) {
+                try {
+                    p.key = secrets.decrypt(bytes.get(keyIv(id), ""), data);
+                    p.keyError = false;
+                } catch (Exception e) {
+                    p.key = "";
+                    p.keyError = true;
+                }
+            } else {
+                p.key = "";
+                p.keyError = marker;
+            }
+            providers.add(p);
+        }
+        String fids = bytes.get("profile_ids", "");
+        if (!fids.isEmpty()) for (String id : fids.split(",")) {
+            if (id.isEmpty()) continue;
+            String prompt = bytes.get("profile." + id + ".prompt", DEFAULT_PROMPT);
+            profiles.add(new Profile(id, bytes.get("profile." + id + ".name", "Profile"), prompt,
+                bytes.get("profile." + id + ".provider", ""), bytes.get("profile." + id + ".model", ""),
+                normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING))));
+        }
+        activeProfileId = bytes.get("active_profile", "");
+    }
+
+    private void migrate(Legacy legacy) {
+        int presetIndex = presetIndex(legacy.preset);
+        String preset = presetIndex < 0 ? "Custom" : PRESETS[presetIndex];
+        String base = legacy.base == null || legacy.base.isEmpty() ? PRESET_BASE[presetIndex < 0 ? PRESETS.length - 1 : presetIndex] : legacy.base;
+        String model = legacy.model == null || legacy.model.trim().isEmpty() ? presetModel(preset) : legacy.model.trim();
+        Provider provider = findProvider("legacy-p");
+        if (provider == null) {
+            provider = new Provider("legacy-p", preset, base, legacy.keyUnavailable ? "" : legacy.key);
+            providers.add(provider);
+        } else {
+            provider.preset = preset; provider.base = base;
+            provider.key = legacy.keyUnavailable ? "" : legacy.key;
+        }
+        provider.keyError = legacy.keyUnavailable;
+        Profile profile = findProfile("legacy-f");
+        if (profile == null) {
+            profile = new Profile("legacy-f", DEFAULT_PROFILE_NAME, DEFAULT_PROMPT, provider.id, model, DEFAULT_THINKING);
+            profiles.add(profile);
+        } else {
+            profile.name = DEFAULT_PROFILE_NAME; profile.systemPrompt = DEFAULT_PROMPT;
+            profile.providerId = provider.id; profile.model = model; profile.thinking = DEFAULT_THINKING;
+        }
+        Write w = new Write();
+        try {
+            putProvider(w, provider);
+        } catch (Exception e) {
+            provider.key = "";
+            provider.keyError = true;
+            try { putProvider(w, provider); } catch (Exception ignored) {}
+        }
+        putProfile(w, profile);
+        putLists(w);
+        w.put("active_profile", profile.id);
+        w.put("schema", SCHEMA);
+        w.commit(bytes);
+        activeProfileId = profile.id;
+    }
+
+    // Retries the old provider preference while it is still the only readable copy of the key.
+    private void retryLegacyKey(Legacy legacy) {
+        if (legacy == null || !legacy.configured) return;
+        if (legacy.keyUnavailable || legacy.key == null || legacy.key.isEmpty()) return;
+        Provider provider = findProvider("legacy-p");
+        if (provider == null || !provider.keyError || !provider.key.isEmpty()) return;
+        if (!bytes.get(keyData(provider.id), "").isEmpty()) return;
+        Provider staged = new Provider(provider.id, provider.preset, provider.base, legacy.key);
+        staged.keyError = false;
+        Write w = new Write();
+        try {
+            putProvider(w, staged);
+        } catch (Exception e) {
+            return;
+        }
+        w.commit(bytes);
+        provider.key = staged.key;
+        provider.keyError = false;
+    }
+
+    // Persists key-error state so a failure survives restarts.
+    private void persistKeyErrors() {
+        Write w = new Write();
+        for (Provider p : providers) {
+            String marker = bytes.get(keyErrorKey(p.id), "");
+            if (p.keyError && !"1".equals(marker)) w.put(keyErrorKey(p.id), "1");
+            else if (!p.keyError && "1".equals(marker)) w.remove(keyErrorKey(p.id));
+        }
+        w.commit(bytes);
+    }
+
+    private void fixActive() {
+        if (activeProfileId.isEmpty() || findProfile(activeProfileId) == null) {
+            String next = profiles.isEmpty() ? "" : profiles.get(0).id;
+            if (!next.equals(activeProfileId)) {
+                Write w = new Write();
+                if (next.isEmpty()) w.remove("active_profile");
+                else w.put("active_profile", next);
+                w.commit(bytes);
+                activeProfileId = next;
+            }
+        }
+    }
+
+    private void putProvider(Write w, Provider p) throws Exception {
+        w.put(field(p.id, "preset"), p.preset);
+        w.put(field(p.id, "base"), p.base);
+        if (p.key == null || p.key.isEmpty()) {
+            w.remove(keyIv(p.id));
+            w.remove(keyData(p.id));
+        } else {
+            String[] pair = secrets.encrypt(p.key);
+            w.put(keyIv(p.id), pair[0]);
+            w.put(keyData(p.id), pair[1]);
+        }
+        if (p.keyError) w.put(keyErrorKey(p.id), "1");
+        else w.remove(keyErrorKey(p.id));
+    }
+    private void putProfile(Write w, Profile p) {
+        w.put("profile." + p.id + ".name", p.name);
+        w.put("profile." + p.id + ".prompt", p.systemPrompt == null ? "" : p.systemPrompt);
+        w.put("profile." + p.id + ".provider", p.providerId);
+        w.put("profile." + p.id + ".model", p.model);
+        w.put("profile." + p.id + ".thinking", normalizeThinking(p.thinking));
+    }
+    private void putLists(Write w) {
+        w.put("provider_ids", joinProviderIds(providers));
+        w.put("profile_ids", joinProfileIds(profiles));
+    }
+    private static String joinProviderIds(List<Provider> list) {
+        StringBuilder b = new StringBuilder();
+        for (Provider p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
+        return b.toString();
+    }
+    private static String joinProfileIds(List<Profile> list) {
+        StringBuilder b = new StringBuilder();
+        for (Profile p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
+        return b.toString();
+    }
+
+    Provider findProvider(String id) {
+        for (Provider p : providers) if (p.id.equals(id)) return p;
+        return null;
+    }
+    Profile findProfile(String id) {
+        for (Profile p : profiles) if (p.id.equals(id)) return p;
+        return null;
+    }
+    Profile activeProfile() { return findProfile(activeProfileId); }
+    Provider providerFor(Profile profile) { return profile == null ? null : findProvider(profile.providerId); }
+
+    Provider addProvider(String preset, String base, String key) throws Exception {
+        String p = normalizePreset(preset);
+        String b = normalizeBase(base);
+        Provider provider = new Provider(UUID.randomUUID().toString(), p, b, key == null ? "" : key.trim());
+        provider.keyError = false;
+        Write w = new Write();
+        putProvider(w, provider);
+        w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
+        w.commit(bytes);
+        providers.add(provider);
+        return provider;
+    }
+    void updateProvider(String id, String preset, String base, String key) throws Exception {
+        Provider existing = findProvider(id);
+        if (existing == null) throw new IllegalArgumentException("Provider not found.");
+        Provider staged = new Provider(id, normalizePreset(preset), normalizeBase(base), key == null ? "" : key.trim());
+        staged.keyError = false;
+        Write w = new Write();
+        putProvider(w, staged);
+        w.commit(bytes);
+        existing.preset = staged.preset;
+        existing.base = staged.base;
+        existing.key = staged.key;
+        existing.keyError = false;
+    }
+    Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
+        String n = checkName(name);
+        String m = checkModel(model);
+        if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
+        Profile profile = new Profile(UUID.randomUUID().toString(), n,
+            systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
+        Write w = new Write();
+        putProfile(w, profile);
+        w.put("profile_ids", joinProfileIds(profiles).isEmpty() ? profile.id : joinProfileIds(profiles) + "," + profile.id);
+        boolean first = activeProfileId.isEmpty();
+        if (first) w.put("active_profile", profile.id);
+        w.commit(bytes);
+        profiles.add(profile);
+        if (first) activeProfileId = profile.id;
+        return profile;
+    }
+    void updateProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
+        Profile profile = findProfile(id);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        String n = checkName(name);
+        String m = checkModel(model);
+        if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
+        Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
+        Write w = new Write();
+        putProfile(w, staged);
+        w.commit(bytes);
+        profile.name = staged.name;
+        profile.systemPrompt = staged.systemPrompt;
+        profile.providerId = staged.providerId;
+        profile.model = staged.model;
+        profile.thinking = staged.thinking;
+    }
+    void setActiveProfile(String id) {
+        if (findProfile(id) == null) throw new IllegalArgumentException("Profile not found.");
+        Write w = new Write();
+        w.put("active_profile", id);
+        w.commit(bytes);
+        activeProfileId = id;
+    }
+
+    static String normalizePreset(String preset) {
+        int i = presetIndex(preset);
+        return i < 0 ? "Custom" : PRESETS[i];
+    }
+    static int presetIndex(String preset) {
+        if (preset == null) return -1;
+        for (int i = 0; i < PRESETS.length; i++) if (PRESETS[i].equals(preset)) return i;
+        return -1;
+    }
+    static String presetBase(String preset) {
+        int i = presetIndex(preset);
+        return i < 0 ? "" : PRESET_BASE[i];
+    }
+    static String presetModel(String preset) {
+        int i = presetIndex(preset);
+        return PRESET_MODEL[i < 0 ? PRESET_MODEL.length - 1 : i];
+    }
+    static String normalizeThinking(String thinking) {
+        if (thinking != null) for (String level : THINKING) if (level.equals(thinking)) return level;
+        return DEFAULT_THINKING;
+    }
+    static String normalizeBase(String value) {
+        String b = value == null ? "" : value.trim().replaceAll("/+$", "");
+        URI u;
+        try {
+            u = new URI(b);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Enter an HTTPS base URL without query parameters.");
+        }
+        if (!"https".equalsIgnoreCase(u.getScheme()) || u.getHost() == null || u.getUserInfo() != null
+            || u.getQuery() != null || u.getFragment() != null)
+            throw new IllegalArgumentException("Enter an HTTPS base URL without query parameters.");
+        return b;
+    }
+    static String checkModel(String value) {
+        String m = value == null ? "" : value.trim();
+        if (m.isEmpty() || m.length() > 180 || m.indexOf('\n') >= 0 || m.indexOf('\r') >= 0)
+            throw new IllegalArgumentException("Enter a valid model ID.");
+        return m;
+    }
+    static String checkName(String value) {
+        String n = value == null ? "" : value.trim();
+        if (n.isEmpty()) throw new IllegalArgumentException("Enter a profile name.");
+        if (n.length() > 80 || n.indexOf('\n') >= 0 || n.indexOf('\r') >= 0)
+            throw new IllegalArgumentException("Enter a shorter profile name without a newline.");
+        return n;
+    }
+}
