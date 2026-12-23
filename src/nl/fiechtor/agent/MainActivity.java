@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     private String currentSessionFile="";
     private String openSessionPath=null;
     private boolean startNewSession=false;
+    private boolean deleting=false;
     private int retentionDays;
     private boolean ready,busy,settings,starting,authTesting;
     private int generation;
@@ -134,8 +135,8 @@ public class MainActivity extends Activity {
         Store.Profile active=store.activeProfile();
         modelLabel=text(active==null?"Pi-Bolt · No profile":"Pi-Bolt · "+active.name+" · "+active.model,12,MUTED,false);modelLabel.setMaxLines(1);modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);name.addView(modelLabel);
         expand(header,name);
-        marginLeft(header,button("New",false,()->{if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
-        marginLeft(header,button("Sessions",false,()->{if(busy){toast("Stop the current response first");return;}showSessions();}),8);
+        marginLeft(header,button("New",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
+        marginLeft(header,button("Sessions",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}if(busy){toast("Stop the current response first");return;}showSessions();}),8);
         marginLeft(header,button("Settings",false,()->{if(busy){toast("Stop the current response first");return;}showSettings();}),8);
         root.addView(header);
         LinearLayout runtime=row();pad(runtime,20,10);runtime.setBackgroundColor(PANEL);
@@ -204,7 +205,7 @@ public class MainActivity extends Activity {
     }
     private void sendPrompt(){
         if(config==null){showSettings();return;}
-        if(!ready){toast(starting?"Engine is starting":"Engine unavailable; open Settings to reconnect");return;}
+        if(!ready||engine==null){toast(starting?"Engine is starting":"Engine unavailable; open Settings to reconnect");return;}
         if(busy)return;
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
@@ -261,6 +262,7 @@ public class MainActivity extends Activity {
                 TextView active=text("ACTIVE",11,GREEN,true);pad(active,8,6);r.addView(active);
             }else{
                 TextView use=button("Use",false,()->{
+                    if(deleting){toast("Wait for the deletion to finish");return;}
                     try{
                         store.setActiveProfile(p.id);currentSessionFile="";config=configFor(store.activeProfile());
                         entries.clear();selectedMessage=-1;showChat();restart();
@@ -476,6 +478,7 @@ public class MainActivity extends Activity {
         form.addView(text(active.name,24,WHITE,true));space(form,5);
         form.addView(text("All sessions are saved. A resumed session uses the profile's current settings.",14,MUTED,false));space(form,16);
         form.addView(button("New session",true,()->{
+            if(deleting){toast("Wait for the deletion to finish");return;}
             startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
         }));space(form,16);
         List<SessionIndex.Session> sessions=indexFor(active).scan(sessionDir(active));
@@ -487,6 +490,7 @@ public class MainActivity extends Activity {
             r.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));space(r,8);
             LinearLayout actions=row();
             actions.addView(button("Open",false,()->{
+                if(deleting){toast("Wait for the deletion to finish");return;}
                 openSessionPath=session.file.getPath();startNewSession=false;currentSessionFile=session.file.getPath();entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
             }));
             marginLeft(actions,button("Delete",false,()->deleteSession(active,session,current)),6);
@@ -542,10 +546,12 @@ public class MainActivity extends Activity {
         });
     }
     // Closing waits for the engine process, so the files are moved only after it has exited, off the UI thread.
+    // User actions that would start an engine are ignored until the deferred work has run.
     private void closeEngineThen(Runnable next){
-        final Engine old=engine;engine=null;ready=false;busy=false;starting=false;
-        if(old==null){next.run();return;}
-        new Thread(()->{old.close();runOnUiThread(next);},"close-engine").start();
+        final Engine old=engine;engine=null;ready=false;busy=false;starting=false;generation++;deleting=true;
+        Runnable finish=()->{try{next.run();}finally{deleting=false;}};
+        if(old==null){finish.run();return;}
+        new Thread(()->{old.closeAndWait();runOnUiThread(finish);},"close-engine").start();
     }
     private void quarantineSection(LinearLayout form){
         form.addView(heading("Quarantine"));
@@ -620,7 +626,9 @@ public class MainActivity extends Activity {
             showSettings();
         }catch(IOException ex){alert("Restore error",ex.getMessage());}
     }
-    private void restart(){openSessionPath=null;startNewSession=false;generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
+    private void restart(){
+        if(deleting)return;
+        openSessionPath=null;startNewSession=false;generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
     private void startEngine(){
         final int gen=++generation;starting=true;ready=false;setState("Starting engine…");
         engine=new Engine(this,new Engine.Listener(){

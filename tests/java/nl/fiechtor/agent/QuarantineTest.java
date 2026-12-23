@@ -36,7 +36,7 @@ public class QuarantineTest {
         sizeDoesNotFollowSymlinks();
         retentionPurgesOnlyOldItems();
         restoreRefusesExistingTarget();
-        missingSourceStillQuarantines();
+        missingProfileStillQuarantines();
         formatSize();
         System.out.println("PASS: " + checks + " checks");
     }
@@ -136,7 +136,7 @@ public class QuarantineTest {
         equal("one", read(item.payload()), "payload still quarantined");
     }
 
-    static void missingSourceStillQuarantines() throws Exception {
+    static void missingProfileStillQuarantines() throws Exception {
         File base = temp("quarantine");
         File root = new File(base, "quarantine");
         File missing = new File(base, "profiles/never-opened");
@@ -148,6 +148,11 @@ public class QuarantineTest {
         equal(1, quarantine.list().size(), "the entry is listed");
         quarantine.restore(quarantine.list().get(0));
         check(missing.isDirectory(), "restore recreates the profile directory");
+        boolean refused = false;
+        try { quarantine.put(new File(base, "gone.jsonl"), Quarantine.KIND_SESSION, "gone", null); }
+        catch (java.io.IOException expected) { refused = true; }
+        check(refused, "a missing session is refused, not quarantined as an empty entry");
+        check(quarantine.list().isEmpty(), "the refused session leaves nothing behind");
     }
 
     static void formatSize() {
