@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Write the exact source of the bundled engine to <dir>, for a release to attach: Pi-Bolt (with patches/webkit.patch)
-# and the WebKit commit the patch applies to. git verifies both by commit hash. The WebKit fetch is several GB.
+# and the WebKit commit the patch applies to. git verifies both by commit hash. The WebKit fetch is several GB and
+# takes about 18 minutes, so given the tag of an earlier release, an archive of the same name is taken from there
+# (checked against that release's SHA256SUMS) and only built if that fails. The names carry the version or commit.
 set -euo pipefail
-[ $# -eq 1 ] || { echo "usage: tools/engine-sources.sh <dir>" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: tools/engine-sources.sh <dir> [earlier-release-tag]" >&2; exit 2; }
+previous=${2:-}
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 work=$(mktemp -d)
@@ -10,6 +13,12 @@ trap 'rm -rf "$work"' EXIT
 
 # archive <repository> <commit> <file name without .tar.*> <compressor> <suffix>
 archive() {
+  local file=$3.tar.$5
+  if [ -n "$previous" ] && gh release download "$previous" -D "$work/previous-$3" -p "$file" -p SHA256SUMS &&
+     (cd "$work/previous-$3" && grep -F "  $file" SHA256SUMS | sha256sum -c -); then
+    mv "$work/previous-$3/$file" "$out/$file"
+    return
+  fi
   git init -q --bare "$work/$3"
   git -C "$work/$3" fetch -q --depth 1 "$1" "$2"
   git -C "$work/$3" archive --format=tar --prefix="$3/" "$2" | $4 > "$out/$3.tar.$5"
