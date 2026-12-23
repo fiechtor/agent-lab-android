@@ -1,0 +1,55 @@
+# Manual only: `gh workflow run release.yml`.
+# First run opens or updates the release PR. After merging it, a second run tags, releases and attaches assets.
+# To rebuild the assets of an existing release: `gh workflow run release.yml -f tag=v1.2.3`.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild assets for
+        required: false
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  release-please:
+    if: ${{ !inputs.tag }}
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+  assets:
+    needs: release-please
+    if: ${{ !cancelled() && !failure() && (inputs.tag || needs.release-please.outputs.tag) }}
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASS"
+          dir="$RUNNER_TEMP/keys"; mkdir -m 700 "$dir"
+          base64 -d <<< "$KEYSTORE_BASE64" > "$dir/release.keystore"
+          printf '%s' "$KEYSTORE_PASS" > "$dir/keystore.pass"
+          echo "AGENTLAB_KEYSTORE_DIR=$dir" >> "$GITHUB_ENV"
+      - run: tools/docker-build.sh
+      - name: Collect assets
+        run: |
+          mkdir dist
+          cp build/AgentLab.apk "dist/AgentLab-$TAG.apk"
+          git archive --format=zip --prefix="agent-lab-$TAG/" -o "dist/agent-lab-$TAG-source.zip" HEAD
+          # Corresponding source for the GPL/LGPL binaries inside the APK.
+          curl -fsSL -o dist/pi-bolt-android-engine-sources.tar https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.2/pi-bolt-android-engine-sources.tar
+          echo "328bd9b1f50097ce55c8f96d7e49d86a0deefe19caecd83a60f06fd91fb28360  dist/pi-bolt-android-engine-sources.tar" | sha256sum -c
+          (cd dist && sha256sum * > SHA256SUMS)
+      - run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

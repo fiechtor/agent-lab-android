@@ -1,0 +1,7 @@
+{
+  "bootstrap-sha": "7d583e691a77c060a61b6d71c922ba97dc49c24e",
+  "include-component-in-tag": false,
+  "include-v-in-tag": true,
+  "bump-minor-pre-major": true,
+  "packages": { ".": { "release-type": "simple", "package-name": "agent-lab" } }
+}

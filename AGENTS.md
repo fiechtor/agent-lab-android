@@ -13,16 +13,18 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `assets/dummy.js`: the one Pi extension, exposing the `lab_receipt` tool.
 - `prepare_engine.py`: extracts and relocates the engine from the pinned upstream APK.
 - `build.sh`: the whole build. There is no Gradle.
+- `tools/`: `docker-build.sh` and `new-worktree.sh`. `docker/` holds the build image.
+- `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `upstream-engine-sources.tar`: corresponding source for the shipped GPL/LGPL binaries. Keep it.
 
 ## Build
 
 ```sh
-ANDROID_SDK_ROOT=/path/to/sdk ./build.sh    # writes build/AgentLab.apk
+tools/docker-build.sh                        # writes build/AgentLab.apk; only needs Docker
+ANDROID_SDK_ROOT=/path/to/sdk ./build.sh     # native, with a local SDK
 ```
 
-Needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
+The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
 
 ## Test
 
@@ -30,7 +32,7 @@ Needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android 
 python3 tests/test_rpc.py "$(which pi)"
 ```
 
-It runs against a mock provider on localhost, so it needs no API key. It exercises the desktop `pi` binary, not the engine bundled in the APK, and no app code. Anything Android-specific is only verified by running it on the phone.
+It runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.1.7, the bundled version), not the Android engine in the APK, and no app code. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
@@ -43,7 +45,7 @@ adb logcat --pid="$(adb shell pidof nl.fiechtor.agent)"
 
 Engine errors show in the chat, not necessarily in logcat.
 
-An APK only upgrades the installed app if signed with the same key. `build.sh` generates `build/debug.keystore` when it is missing, so a fresh checkout produces a different key. Never uninstall the app to get around a signature mismatch without the owner's agreement: it deletes the stored provider key and settings.
+An APK only upgrades the installed app if signed with the same key. The release key is `~/.config/agentlab/release.keystore` (password in `keystore.pass` beside it), also stored as the `KEYSTORE_BASE64` and `KEYSTORE_PASS` repository secrets. Without it, builds get a throwaway debug key. Never commit it. Never uninstall the app to get around a signature mismatch without the owner's agreement: it deletes the stored provider key and settings.
 
 ## Gotchas
 
@@ -59,11 +61,35 @@ tools/new-worktree.sh 14 droidmcp-build      # .worktrees/14-droidmcp-build
 tools/new-worktree.sh 14 droidmcp-build 1    # .worktrees/14-droidmcp-build-1
 ```
 
-The script branches from `master` and clones the untracked build inputs, including the signing key, from the main checkout.
+The script branches from `master` and clones the downloaded build inputs from the main checkout.
 
 When several subagents work on the same issue, the coordinating agent creates their numbered worktrees before starting them.
 
 An issue is resolved in one of two ways: a pull request that closes it (`Closes #14`), or closing it with a comment that records the outcome. The owner merges pull requests. Work that belongs to no issue is committed on `master` directly.
+
+Clean up once an issue is resolved and no work is left uncommitted or unmerged in its worktree. GitHub deletes the remote branch on merge.
+
+```sh
+git worktree remove .worktrees/14-droidmcp-build
+git branch -D 14-droidmcp-build              # -D because squash merges do not register as merged
+git fetch --prune
+```
+
+## Commits and releases
+
+Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `build:`, `ci:`, `refactor:`, `test:`, `chore:`). PRs are squash-merged under their title, and release-please builds `CHANGELOG.md` from these messages; do not edit it or `version.txt` by hand.
+
+CI builds the APK and runs the smoke test on every PR and push to `master`.
+
+Releases are manual, and only when the owner asks:
+
+```sh
+gh workflow run release.yml                  # opens or updates the release PR
+# merge the release PR, then run it again to tag, release and attach the assets
+gh workflow run release.yml
+```
+
+Each release carries the signed APK, a source zip, the engine's GPL/LGPL source archive and `SHA256SUMS`. That archive must accompany any APK that is shared.
 
 ## Code conventions
 

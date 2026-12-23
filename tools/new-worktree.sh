@@ -22,9 +22,7 @@ clone() {
   cp -cR "$main/$1" "$dir/$1" 2>/dev/null || { rm -rf "${dir:?}/$1"; cp -R "$main/$1" "$dir/$1"; }
   echo "copied $1"
 }
-clone build/debug.keystore
 clone build/upstream.apk
 clone build/engine-pack
-[ -e "$main/build/debug.keystore" ] || echo "warning: no build/debug.keystore in the main checkout; an APK built here will not upgrade the installed app" >&2
 
 echo "$dir"

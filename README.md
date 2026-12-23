@@ -1,4 +1,4 @@
-# Agent Lab 0.1.1 – Android Pi-Bolt proof of concept
+# Agent Lab – Android Pi-Bolt proof of concept
 
 Standalone ARM64 Android application demonstrating a real local Pi-Bolt runtime, with a remote OpenAI-compatible inference provider and one local extension tool. No Termux deployment, MCP, root, or background listener.
 
@@ -17,7 +17,8 @@ Requires Python 3.12+, Java/JDK (or ECJ via ECJ_JAR), Android SDK API 35, build 
 export ANDROID_SDK_ROOT=/path/to/sdk
 ./build.sh
 ```
-Override ANDROID_JAR, BUILD_TOOLS_DIR or PI_BOLT_APK as desired. The build downloads and pins the upstream Pi-Bolt Android 0.7.2 APK (SHA-256 and signing certificate verified). It extracts the native Pi-Bolt executable and minimal glibc/bash dependencies; it relocates fixed-length application ID paths to nl.fiechtor.agent, and includes the Pi package data and notices. No upstream Android UI code is used. Debug signing keys are generated locally; keep the same key if you need to install later builds over this one.
+Or, with only Docker installed: `tools/docker-build.sh`.
+Override ANDROID_JAR, BUILD_TOOLS_DIR or PI_BOLT_APK as desired. The build downloads and pins the upstream Pi-Bolt Android 0.7.2 APK (SHA-256 and signing certificate verified). It extracts the native Pi-Bolt executable and minimal glibc/bash dependencies; it relocates fixed-length application ID paths to nl.fiechtor.agent, and includes the Pi package data and notices. No upstream Android UI code is used. Builds are signed with `~/.config/agentlab/release.keystore` when present, otherwise with a generated debug key; only the same key can install over an existing app.
 
 The engine runs directly from Android's nativeLibraryDir (APK extraction), with a private symlink farm for the runtime libraries and package data. Native glibc DNS configuration is copied from the Android active network. The engine is ARM64 only and uses the primary Android user path. See upstream contract: https://github.com/opensec-git/Pi-Bolt/blob/android-v0.7.2/android/engine/CONTRACT.md
 
@@ -39,4 +40,4 @@ The engine runs directly from Android's nativeLibraryDir (APK extraction), with 
 Pi-Bolt: MIT, upstream copyright notices included inside the APK under assets/engine/licenses/.
 GNU C Library and GNU Bash are shipped as separate native files; upstream corresponding source, patches, and build scripts for the Android 0.7.2 engine:
 https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.2/pi-bolt-android-engine-sources.tar
-The full upstream corresponding source archive is included alongside this POC source; our only binary modification is reproducible with prepare_engine.py (same-length application ID substitution). Other upstream notices are also in the APK.
+Every release of this project attaches that source archive next to the APK; our only binary modification is reproducible with prepare_engine.py (same-length application ID substitution). Other upstream notices are also in the APK.
