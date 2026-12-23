@@ -26,7 +26,7 @@ jobs:
           path: |
             build/upstream.apk
             build/pi-bolt-linux-arm64-*.tar.gz
-          key: engine-inputs-${{ hashFiles('build.sh') }}
+          key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py') }}
       - run: tools/docker-build.sh
         env:
           AGENTLAB_IMAGE_READY: 1
