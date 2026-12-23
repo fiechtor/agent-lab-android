@@ -1,0 +1,27 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: tools/docker-build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AgentLab-debug
+          path: build/AgentLab.apk
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch Pi-Bolt 1.1.7, the engine version the app bundles
+        run: |
+          curl -fsSLo pi-bolt.tar.gz https://github.com/opensec-git/Pi-Bolt/releases/download/bolt-v1.1.7/pi-bolt-linux-x64.tar.gz
+          echo "9a3f74070de555f9e05b30a96f0b9db8eb6b62641dd9ea397efdaf3e26977240  pi-bolt.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/pi" && tar -xzf pi-bolt.tar.gz -C "$RUNNER_TEMP/pi"
+      - run: python3 tests/test_rpc.py "$(find "$RUNNER_TEMP/pi" -type f \( -name pi -o -name pi-bolt \) -perm -u+x | head -1)"
