@@ -20,8 +20,11 @@ final class Engine {
         void failure(String s);
     }
     static final class Config {
-        final String base, model, key, provider;
-        Config(String p,String b,String m,String k) { provider=p; base=b; model=m; key=k; }
+        final String profileId, profileName, provider, base, model, key, systemPrompt, thinking;
+        Config(String id,String name,String p,String b,String m,String k,String s,String t) {
+            profileId=id; profileName=name; provider=p; base=b; model=m; key=k; systemPrompt=s; thinking=t;
+        }
+        Config(String p,String b,String m,String k) { this("", "", p, b, m, k, Store.DEFAULT_PROMPT, Store.DEFAULT_THINKING); }
     }
     private static final Object PACK_LOCK=new Object();
     private final Context app;
@@ -110,12 +113,13 @@ final class Engine {
     }
     private static String keyValue(Config cfg){return cfg.key.isEmpty()?"no-key":cfg.key;}
     static void configure(File agent,Config cfg) throws Exception {
-        JSONObject model=object("id",cfg.model,"name",cfg.model);
-        JSONObject provider=object("baseUrl",cfg.base,"api","openai-completions",
-            "apiKey","$AGENT_LAB_KEY","authHeader",true,"models",new JSONArray().put(model));
-        if(cfg.provider.equals("OpenCode Go")) provider.put("headers",object("x-opencode-session","ses_"+UUID.randomUUID().toString().replace("-","")));
-        put(new File(agent,"models.json"),object("providers",object("lab",provider)).toString(2));
-        put(new File(agent,"settings.json"),object("defaultProvider","lab","defaultModel",cfg.model).toString());
+        String session=cfg.provider.equals("OpenCode Go")?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
+        put(new File(agent,"models.json"),EngineFiles.modelsJson(cfg.provider,cfg.base,cfg.model,session));
+        put(new File(agent,"settings.json"),EngineFiles.settingsJson(cfg.model,cfg.thinking));
+    }
+    private static String safeId(String id){
+        String s=id==null?"":id.replaceAll("[^A-Za-z0-9._-]","_");
+        return s.isEmpty()?"default":s;
     }
     private String executable(){return new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath();}
     private ProcessBuilder builder(List<String> cmd,File home,File agent,File cwd,Config cfg){
@@ -229,7 +233,8 @@ final class Engine {
             try {
                 prepare();
                 if(closed)return;
-                File home=new File(prefix.getParentFile(),"home"), agent=new File(home,".pi/agent"), cwd=new File(home,"workspace");
+                File root=new File(new File(prefix.getParentFile(),"profiles"),safeId(cfg.profileId));
+                File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
                 File extension=new File(agent,"dummy.js");
                 copy("dummy.js",extension);
@@ -239,7 +244,7 @@ final class Engine {
                     "--mode","rpc","--no-session","--provider","lab","--model",cfg.model,
                     "--no-extensions","--no-builtin-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
                     "-e",extension.getPath(),
-                    "--system-prompt","You are Agent Lab, a concise helpful assistant. The only local tool is lab_receipt. When asked to test a tool, call lab_receipt and report the actual returned receipt. Never fabricate a tool result."
+                    "--system-prompt",cfg.systemPrompt==null?"":cfg.systemPrompt
                 ));
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 listener.status("Starting Pi-Bolt…");
