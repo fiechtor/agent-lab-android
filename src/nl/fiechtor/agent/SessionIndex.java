@@ -45,6 +45,12 @@ final class SessionIndex {
         times.put(fileName, indexed == null ? time : Math.max(indexed, time));
     }
 
+    // Puts a restored session back with its original last-used time, not the time it was deleted.
+    void restoreAt(String fileName, String title, long lastUsed) {
+        if (title != null && !title.isEmpty()) titles.put(fileName, title);
+        times.put(fileName, lastUsed);
+    }
+
     void forget(String fileName) { titles.remove(fileName); times.remove(fileName); }
 
     // Lists the session files under the directory, newest first. Symlinks are skipped.

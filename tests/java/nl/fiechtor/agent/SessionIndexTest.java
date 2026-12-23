@@ -30,6 +30,7 @@ public class SessionIndexTest {
         listsFilesNewestFirst();
         titlesRoundTripAndForget();
         skipsSymlinksAndOtherFiles();
+        restoreKeepsOriginalTime();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -75,6 +76,18 @@ public class SessionIndexTest {
         List<SessionIndex.Session> remaining = after.scan(dir);
         equal(2, remaining.size(), "files are still listed after forget");
         equal("", remaining.get(1).title, "forgotten title is dropped");
+    }
+
+    static void restoreKeepsOriginalTime() throws Exception {
+        File dir = temp("sessions");
+        File file = write(new File(dir, "s.jsonl"), "{}");
+        file.setLastModified(1000L);
+        SessionIndex index = SessionIndex.load(new File(dir, ".index"));
+        index.touch("s.jsonl", "First", 9000L);
+        index.restoreAt("s.jsonl", "First", 2000L);
+        index.save(new File(dir, ".index"));
+        SessionIndex loaded = SessionIndex.load(new File(dir, ".index"));
+        equal(2000L, loaded.scan(dir).get(0).lastUsed, "restore keeps the original last-used time, not the later one");
     }
 
     static void skipsSymlinksAndOtherFiles() throws Exception {
