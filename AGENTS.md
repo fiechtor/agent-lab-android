@@ -52,7 +52,17 @@ An APK only upgrades the installed app if signed with the same key. `build.sh` g
 
 ## Git
 
-Commit straight to `master`; no feature branches or pull requests. The `research/*` branches only hold research notes.
+Every issue is picked up on a new branch in a new worktree, both named `<issue-number>-<short-kebab-desc>`:
+
+```sh
+git worktree add .worktrees/14-droidmcp-build -b 14-droidmcp-build master
+```
+
+When several subagents work on the same issue, the coordinating agent creates their worktrees before starting them, with a number appended to branch and worktree alike: `14-droidmcp-build-1`, `14-droidmcp-build-2`.
+
+No pull requests: finished work goes straight into `master`. Work that belongs to no issue is committed on `master` directly.
+
+A new worktree has no `build/`. Before building for the phone, copy `build/debug.keystore` from the main checkout, if it has one, so the APK keeps the same signing key.
 
 ## Code conventions
 
@@ -68,6 +78,6 @@ Commit straight to `master`; no feature branches or pull requests. The `research
 
 ## Planning
 
-Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/` on `research/*` branches.
+Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`; the first three are still on `research/*` branches.
 
-The wake router, which will launch agent profiles, is a separate project in `../wakework-router-android`.
+The wake router, which will launch agent profiles, is a separate project in `wakework-router-android`, a sibling of the main checkout.
