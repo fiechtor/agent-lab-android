@@ -9,9 +9,13 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/EngineFiles.java \
   src/nl/fiechtor/agent/Quarantine.java \
   src/nl/fiechtor/agent/SessionIndex.java \
+  src/nl/fiechtor/agent/Grants.java \
+  src/nl/fiechtor/agent/Workspace.java \
+  src/nl/fiechtor/agent/Confirmations.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
-  tests/java/nl/fiechtor/agent/SessionIndexTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest; do
+  tests/java/nl/fiechtor/agent/SessionIndexTest.java \
+  tests/java/nl/fiechtor/agent/GateTest.java
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done

@@ -1,5 +1,7 @@
 package nl.fiechtor.agent;
 
+import java.util.*;
+
 // Pure-Java generator for the engine's per-start config files.
 final class EngineFiles {
     static String modelsJson(String preset, String base, String model, String openCodeSession) {
@@ -24,6 +26,22 @@ final class EngineFiles {
         b.append("  \"defaultThinkingLevel\": ").append(quote(level)).append('\n');
         b.append("}");
         return b.toString();
+    }
+    // Engine tool filter flags. Without an mcp__ entry, --tools leaves MCP tools reachable,
+    // so a profile without MCP must also pass --no-mcp.
+    static List<String> toolArgs(Collection<String> tools, boolean mcp) {
+        ArrayList<String> out = new ArrayList<>();
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        if (tools != null) for (String name : tools) if (name != null && !name.isEmpty()) names.add(name);
+        if (names.isEmpty()) out.add("--no-tools");
+        else {
+            out.add("--tools");
+            StringBuilder b = new StringBuilder();
+            for (String name : names) { if (b.length() > 0) b.append(','); b.append(name); }
+            out.add(b.toString());
+        }
+        if (!mcp) out.add("--no-mcp");
+        return out;
     }
     private static String quote(String s) {
         if (s == null) s = "";
