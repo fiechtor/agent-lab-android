@@ -8,6 +8,18 @@ An on-device agent harness for Android, used by its owner on their own phone.
 A named configuration of an agent: its system prompt, model, granted phone tools, shell access, skills, extensions and MCP servers. It has only what it is explicitly granted.
 _Avoid_: Agent, persona, mode
 
+**Grant**:
+The permission for one agent profile to use one tool, set to either Ask or Allow. A tool without a grant is unavailable to that profile.
+_Avoid_: Permission (reserved for Android permissions)
+
+**Confirmation**:
+The owner's answer to a tool call under an Ask grant.
+_Avoid_: Approval (reserved for accepting a new extension)
+
+**Rule**:
+An exception on an Ask grant that lets a call with exactly matching argument values through without a confirmation.
+_Avoid_: Filter, allowlist
+
 **Session**:
 One conversation with one agent profile, with its own chat history. A profile has many sessions.
 _Avoid_: Chat, thread
@@ -17,4 +29,4 @@ An on-device addition that gives agent profiles new tools.
 _Avoid_: Plugin
 
 **Builder agent**:
-The agent profile specialised in writing extensions.
+The agent profile specialised in writing extensions. It can also propose changes to agent profiles, which apply only once the owner approves them.
