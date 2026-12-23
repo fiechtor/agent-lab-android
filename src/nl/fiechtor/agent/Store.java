@@ -1,6 +1,7 @@
 package nl.fiechtor.agent;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 // Pure-Java record store for providers and profiles. Android supplies Bytes and Secrets;
@@ -16,8 +17,10 @@ final class Store {
         String[] encrypt(String value) throws Exception;
         String decrypt(String iv, String data) throws Exception;
     }
-    static final String SCHEMA = "2";
+    static final String SCHEMA = "3";
     static final String DEFAULT_PROFILE_NAME = "Default";
+    static final String GRANT_ASK = "ask", GRANT_ALLOW = "allow";
+    static final int DEFAULT_CONFIRM_TIMEOUT = 60, MIN_CONFIRM_TIMEOUT = 5, MAX_CONFIRM_TIMEOUT = 600;
     static final String DEFAULT_PROMPT = "You are Agent Lab, a concise helpful assistant.";
     static final String DEFAULT_THINKING = "medium";
     static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
@@ -33,9 +36,19 @@ final class Store {
             this.id = id; this.preset = preset; this.base = base; this.key = key == null ? "" : key;
         }
     }
+    static final class Rule {
+        final String tool;
+        final LinkedHashMap<String,String> args;
+        Rule(String tool, Map<String,String> args) {
+            this.tool = tool;
+            this.args = new LinkedHashMap<>(args);
+        }
+    }
     static final class Profile {
         final String id;
         String name, systemPrompt, providerId, model, thinking;
+        final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
+        final ArrayList<Rule> rules = new ArrayList<>();
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
             this.id = id; this.name = name; this.systemPrompt = systemPrompt; this.providerId = providerId;
             this.model = model; this.thinking = thinking;
@@ -65,6 +78,7 @@ final class Store {
     final ArrayList<Provider> providers = new ArrayList<>();
     final ArrayList<Profile> profiles = new ArrayList<>();
     String activeProfileId = "";
+    int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -74,9 +88,15 @@ final class Store {
     static Store load(Bytes bytes, Secrets secrets, Legacy legacy) {
         Store store = new Store(bytes, secrets);
         store.read();
-        boolean current = SCHEMA.equals(bytes.get("schema", ""));
+        String schema = bytes.get("schema", "");
+        boolean current = SCHEMA.equals(schema);
         if (!current) {
-            if (legacy != null && legacy.configured) store.migrate(legacy);
+            if ("2".equals(schema)) {
+                Write w = new Write();
+                w.put("schema", SCHEMA);
+                w.commit(bytes);
+                store.retryLegacyKey(legacy);
+            } else if (legacy != null && legacy.configured) store.migrate(legacy);
             else {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
@@ -94,6 +114,78 @@ final class Store {
     private static String keyIv(String id) { return field(id, "key_iv"); }
     private static String keyData(String id) { return field(id, "key_data"); }
     private static String keyErrorKey(String id) { return field(id, "key_error"); }
+    private static String grantsKey(String id) { return "profile." + id + ".grants"; }
+    private static String rulesKey(String id) { return "profile." + id + ".rules"; }
+    private static String b64(String s) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+    private static String unb64(String s) {
+        int pad = (4 - s.length() % 4) % 4;
+        StringBuilder b = new StringBuilder(s); for (int i = 0; i < pad; i++) b.append('=');
+        return new String(Base64.getUrlDecoder().decode(b.toString()), StandardCharsets.UTF_8);
+    }
+    private static String encodeGrants(Map<String,String> grants) {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> e : grants.entrySet()) {
+            String level = normalizeGrantLevel(e.getValue());
+            if (level == null) continue;
+            if (b.length() > 0) b.append(',');
+            b.append(b64(e.getKey())).append(':').append(level);
+        }
+        return b.toString();
+    }
+    private static void decodeGrants(String s, Map<String,String> out) {
+        out.clear();
+        if (s == null || s.isEmpty()) return;
+        for (String part : s.split(",")) {
+            int i = part.indexOf(':');
+            if (i <= 0 || i + 1 >= part.length()) continue;
+            String level = normalizeGrantLevel(part.substring(i + 1));
+            if (level == null) continue;
+            try { out.put(unb64(part.substring(0, i)), level); } catch (IllegalArgumentException ignored) {}
+        }
+    }
+    private static String encodeRules(List<Rule> rules) {
+        StringBuilder b = new StringBuilder();
+        for (Rule r : rules) {
+            if (r == null || r.tool == null || r.args.isEmpty()) continue;
+            if (b.length() > 0) b.append(';');
+            b.append(b64(r.tool)).append('|');
+            boolean first = true;
+            for (Map.Entry<String,String> e : r.args.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                if (!first) b.append('&');
+                first = false;
+                b.append(b64(e.getKey())).append('=').append(b64(e.getValue()));
+            }
+        }
+        return b.toString();
+    }
+    private static ArrayList<Rule> decodeRules(String s) {
+        ArrayList<Rule> rules = new ArrayList<>();
+        if (s == null || s.isEmpty()) return rules;
+        for (String part : s.split(";")) {
+            int bar = part.indexOf('|');
+            if (bar <= 0) continue;
+            LinkedHashMap<String,String> args = new LinkedHashMap<>();
+            String argText = part.substring(bar + 1);
+            if (!argText.isEmpty()) for (String arg : argText.split("&")) {
+                int eq = arg.indexOf('=');
+                if (eq <= 0) continue;
+                try { args.put(unb64(arg.substring(0, eq)), unb64(arg.substring(eq + 1))); }
+                catch (IllegalArgumentException ignored) {}
+            }
+            if (args.isEmpty()) continue;
+            try { rules.add(new Rule(unb64(part.substring(0, bar)), args)); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        return rules;
+    }
+    private static String normalizeGrantLevel(String level) {
+        if (level == null || level.isEmpty() || "off".equals(level)) return null;
+        if (GRANT_ASK.equals(level) || GRANT_ALLOW.equals(level)) return level;
+        throw new IllegalArgumentException("Unknown grant level.");
+    }
 
     private void read() {
         String pids = bytes.get("provider_ids", "");
@@ -121,11 +213,19 @@ final class Store {
         if (!fids.isEmpty()) for (String id : fids.split(",")) {
             if (id.isEmpty()) continue;
             String prompt = bytes.get("profile." + id + ".prompt", DEFAULT_PROMPT);
-            profiles.add(new Profile(id, bytes.get("profile." + id + ".name", "Profile"), prompt,
+            Profile profile = new Profile(id, bytes.get("profile." + id + ".name", "Profile"), prompt,
                 bytes.get("profile." + id + ".provider", ""), bytes.get("profile." + id + ".model", ""),
-                normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING))));
+                normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING)));
+            decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
+            profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
+            profiles.add(profile);
         }
         activeProfileId = bytes.get("active_profile", "");
+        String timeout = bytes.get("confirm_timeout", "");
+        if (!timeout.isEmpty()) try {
+            int value = Integer.parseInt(timeout);
+            if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
+        } catch (NumberFormatException ignored) {}
     }
 
     private void migrate(Legacy legacy) {
@@ -231,6 +331,8 @@ final class Store {
         w.put("profile." + p.id + ".model", p.model);
         w.put("profile." + p.id + ".thinking", normalizeThinking(p.thinking));
     }
+    private void putGrants(Write w, Profile p) { w.put(grantsKey(p.id), encodeGrants(p.grants)); }
+    private void putRules(Write w, Profile p) { w.put(rulesKey(p.id), encodeRules(p.rules)); }
     private void putLists(Write w) {
         w.put("provider_ids", joinProviderIds(providers));
         w.put("profile_ids", joinProfileIds(profiles));
@@ -283,13 +385,25 @@ final class Store {
         existing.keyError = false;
     }
     Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
+        return addProfile(name, systemPrompt, providerId, model, thinking, null);
+    }
+    Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking,
+            Map<String,String> initialGrants) throws Exception {
         String n = checkName(name);
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         Profile profile = new Profile(UUID.randomUUID().toString(), n,
             systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
+        if (initialGrants != null) {
+            for (Map.Entry<String,String> e : initialGrants.entrySet()) {
+                if (e.getKey() == null || e.getKey().isEmpty()) continue;
+                String level = normalizeGrantLevel(e.getValue());
+                if (level != null) profile.grants.put(e.getKey(), level);
+            }
+        }
         Write w = new Write();
         putProfile(w, profile);
+        if (!profile.grants.isEmpty()) putGrants(w, profile);
         w.put("profile_ids", joinProfileIds(profiles).isEmpty() ? profile.id : joinProfileIds(profiles) + "," + profile.id);
         boolean first = activeProfileId.isEmpty();
         if (first) w.put("active_profile", profile.id);
@@ -314,6 +428,100 @@ final class Store {
         profile.model = staged.model;
         profile.thinking = staged.thinking;
     }
+    String grantFor(Profile profile, String tool) {
+        return profile == null || tool == null ? null : profile.grants.get(tool);
+    }
+    List<Rule> rulesFor(Profile profile, String tool) {
+        ArrayList<Rule> out = new ArrayList<>();
+        if (profile == null || tool == null) return out;
+        for (Rule r : profile.rules) if (tool.equals(r.tool)) out.add(r);
+        return out;
+    }
+    void setGrant(String profileId, String tool, String level) {
+        if (tool == null || tool.isEmpty()) throw new IllegalArgumentException("Tool not found.");
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        String nextLevel = normalizeGrantLevel(level);
+        LinkedHashMap<String,String> next = new LinkedHashMap<>(profile.grants);
+        if (nextLevel == null) next.remove(tool); else next.put(tool, nextLevel);
+        ArrayList<Rule> kept = new ArrayList<>(profile.rules);
+        if (nextLevel == null || !GRANT_ASK.equals(nextLevel)) kept.removeIf(r -> tool.equals(r.tool));
+        boolean grantsChanged = !next.equals(profile.grants);
+        boolean rulesChanged = kept.size() != profile.rules.size();
+        if (!grantsChanged && !rulesChanged) return;
+        Write w = new Write();
+        if (grantsChanged) w.put(grantsKey(profile.id), encodeGrants(next));
+        if (rulesChanged) w.put(rulesKey(profile.id), encodeRules(kept));
+        w.commit(bytes);
+        if (grantsChanged) { profile.grants.clear(); profile.grants.putAll(next); }
+        if (rulesChanged) { profile.rules.clear(); profile.rules.addAll(kept); }
+    }
+    void setGrants(String profileId, Map<String,String> levels) {
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        if (levels == null) return;
+        LinkedHashMap<String,String> next = new LinkedHashMap<>(profile.grants);
+        ArrayList<Rule> kept = new ArrayList<>(profile.rules);
+        for (Map.Entry<String,String> e : levels.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty()) throw new IllegalArgumentException("Tool not found.");
+            String level = normalizeGrantLevel(e.getValue());
+            if (level == null) next.remove(e.getKey()); else next.put(e.getKey(), level);
+            if (level == null || !GRANT_ASK.equals(level)) kept.removeIf(r -> e.getKey().equals(r.tool));
+        }
+        boolean grantsChanged = !next.equals(profile.grants);
+        boolean rulesChanged = kept.size() != profile.rules.size();
+        if (!grantsChanged && !rulesChanged) return;
+        Write w = new Write();
+        if (grantsChanged) w.put(grantsKey(profile.id), encodeGrants(next));
+        if (rulesChanged) w.put(rulesKey(profile.id), encodeRules(kept));
+        w.commit(bytes);
+        if (grantsChanged) { profile.grants.clear(); profile.grants.putAll(next); }
+        if (rulesChanged) { profile.rules.clear(); profile.rules.addAll(kept); }
+    }
+    Rule addRule(String profileId, String tool, Map<String,String> args) {
+        if (tool == null || tool.isEmpty()) throw new IllegalArgumentException("Tool not found.");
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        if (!GRANT_ASK.equals(profile.grants.get(tool)))
+            throw new IllegalArgumentException("Rules need an Ask grant.");
+        if (args == null || args.isEmpty()) throw new IllegalArgumentException("Choose at least one argument.");
+        LinkedHashMap<String,String> copy = new LinkedHashMap<>();
+        for (Map.Entry<String,String> e : args.entrySet()) {
+            if (e.getKey() == null || e.getValue() == null) throw new IllegalArgumentException("Invalid rule argument.");
+            copy.put(e.getKey(), e.getValue());
+        }
+        for (Rule existing : profile.rules) if (existing.tool.equals(tool) && existing.args.equals(copy)) return existing;
+        Rule rule = new Rule(tool, copy);
+        ArrayList<Rule> next = new ArrayList<>(profile.rules);
+        next.add(rule);
+        Write w = new Write();
+        w.put(rulesKey(profile.id), encodeRules(next));
+        w.commit(bytes);
+        profile.rules.add(rule);
+        return rule;
+    }
+    void deleteRule(String profileId, Rule rule) {
+        if (rule == null) return;
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        ArrayList<Rule> next = new ArrayList<>(profile.rules);
+        if (!next.remove(rule)) return;
+        Write w = new Write();
+        w.put(rulesKey(profile.id), encodeRules(next));
+        w.commit(bytes);
+        profile.rules.clear();
+        profile.rules.addAll(next);
+    }
+    void setConfirmTimeout(int seconds) {
+        if (seconds < MIN_CONFIRM_TIMEOUT || seconds > MAX_CONFIRM_TIMEOUT)
+            throw new IllegalArgumentException("Confirmation timeout must be between " + MIN_CONFIRM_TIMEOUT + " and " + MAX_CONFIRM_TIMEOUT + " seconds.");
+        if (seconds == confirmTimeoutSeconds) return;
+        Write w = new Write();
+        w.put("confirm_timeout", String.valueOf(seconds));
+        w.commit(bytes);
+        confirmTimeoutSeconds = seconds;
+    }
+
     void setActiveProfile(String id) {
         if (findProfile(id) == null) throw new IllegalArgumentException("Profile not found.");
         Write w = new Write();

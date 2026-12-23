@@ -7,17 +7,20 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import org.json.*;
-import java.util.ArrayList;
-import java.util.Locale;
+import java.util.*;
 
 public class MainActivity extends Activity {
-    private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,SELECTED=0xff21362c;
+    private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
+    private FrameLayout frame;
     private LinearLayout root,chatList;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant;
@@ -26,14 +29,23 @@ public class MainActivity extends Activity {
     private Store store;
     private Engine engine;
     private Engine.Config config;
-    private boolean ready,busy,settings,starting,authTesting;
+    private boolean ready,busy,settings,starting,authTesting,gateReady,bootOk;
     private int generation;
     private int selectedMessage=-1;
     private String state="Not configured";
     private final ArrayList<Entry> entries=new ArrayList<>();
     private static class Entry{String role,text;Entry(String r,String t){role=r;text=t;}}
+    private final Handler uiHandler=new Handler(Looper.getMainLooper());
+    private Confirmations confirmations;
+    private Confirmations.Request shownGate;
+    private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
+    private boolean pickingRule;
+    private FrameLayout confirmOverlay;
+    private TextView confirmCountdown;
+    private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        confirmations=new Confirmations(new Confirmations.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Confirmations.Responder(){public void answer(Confirmations.Request request,boolean allow,String reason){answerGate(request,allow,reason);}});
         prefs=getSharedPreferences("provider",MODE_PRIVATE);
         SharedPreferences saved=getSharedPreferences("agentlab",MODE_PRIVATE);
         store=new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
@@ -73,23 +85,27 @@ public class MainActivity extends Activity {
     private TextView heading(String s){TextView t=text(s.toUpperCase(Locale.ROOT),11,MUTED,true);t.setLetterSpacing(.08f);pad(t,2,10);return t;}
     private void alert(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
     private void base(){
-        root=column();root.setBackgroundColor(BG);
-        root.setOnApplyWindowInsetsListener((v,insets)->{
+        frame=new FrameLayout(this);frame.setBackgroundColor(BG);
+        frame.setOnApplyWindowInsetsListener((v,insets)->{
             int ime=0, bottom=insets.getSystemWindowInsetBottom();
             if(android.os.Build.VERSION.SDK_INT>=30) {
                 android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
                 ime=insets.getInsets(WindowInsets.Type.ime()).bottom;
-                root.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime));
-            } else root.setPadding(0,insets.getSystemWindowInsetTop(),0,bottom);
+                frame.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime));
+            } else frame.setPadding(0,insets.getSystemWindowInsetTop(),0,bottom);
             return insets;
         });
-        setContentView(root); root.requestApplyInsets();
+        root=column();root.setBackgroundColor(BG);
+        frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
+        setContentView(frame); frame.requestApplyInsets();
+        confirmOverlay=null; confirmCountdown=null;
+        if(confirmations!=null&&confirmations.hasPending()) showConfirmSheet();
     }
     private Engine.Config configFor(Store.Profile p){
         if(p==null)return null;
         Store.Provider provider=store.providerFor(p);
         if(provider==null||provider.keyError||p.model==null||p.model.isEmpty())return null;
-        return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking);
+        return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking,Grants.grantedTools(p));
     }
     private boolean activeKeyUnavailable(){
         if(store==null)return false;
@@ -110,18 +126,12 @@ public class MainActivity extends Activity {
         root.addView(header);
         LinearLayout runtime=row();pad(runtime,20,10);runtime.setBackgroundColor(PANEL);
         status=text(state,13,ready?GREEN:(activeKeyUnavailable()?RED:MUTED),false);expand(runtime,status);
-        TextView tool=text("1 LOCAL TOOL",11,GREEN,true);runtime.addView(tool);root.addView(runtime);
+        TextView tool=text("GRANTS ACTIVE",11,GREEN,true);runtime.addView(tool);root.addView(runtime);
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         chatList=column();pad(chatList,18,16);scroll.addView(chatList);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         renderChat();
         LinearLayout bottom=column();pad(bottom,16,12);
-        if(entries.isEmpty()){
-            TextView quick=button("Test local tool ↗",false,()->{
-                composer.setText("Call lab_receipt with label Android test and tell me the receipt.");
-                if(ready&&!busy)sendPrompt(); else if(config==null)showSettings();
-            }); bottom.addView(quick);space(bottom,8);
-        }
         LinearLayout input=row();
         composer=new EditText(this);composer.setTextColor(WHITE);composer.setHintTextColor(MUTED);composer.setTextSize(15);composer.setHint("Message agent…");composer.setBackground(shape(PANEL,LINE,14));pad(composer,14,12);
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -139,9 +149,9 @@ public class MainActivity extends Activity {
             space(chatList,30);
             TextView logo=text(">_",32,GREEN,true);logo.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);chatList.addView(logo);space(chatList,12);
             chatList.addView(text("Your local agent.",29,WHITE,true));space(chatList,8);
-            TextView sub=text("Connect a provider to chat with Pi-Bolt and test a tool running directly on your phone.",15,MUTED,false);sub.setLineSpacing(dp(3),1f);chatList.addView(sub);
+            TextView sub=text("Connect a provider, then grant the tools a profile may use. Calls under Ask appear here for confirmation.",15,MUTED,false);sub.setLineSpacing(dp(3),1f);chatList.addView(sub);
             space(chatList,22);
-            LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("lab_receipt",16,GREEN,true));space(card,6);card.addView(text("Generates a random receipt on-device. Observe the real call and result in chat.",14,MUTED,false));chatList.addView(card);
+            LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("Tools are granted per profile",16,GREEN,true));space(card,6);card.addView(text("Open a profile to switch on its tool areas. Reading defaults to Allow; changes default to Ask.",14,MUTED,false));chatList.addView(card);
             if(config==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
         }else for(int i=0;i<entries.size();i++) addRow(entries.get(i),i);
         scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
@@ -233,14 +243,39 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
+        space(form,24);form.addView(text("Confirmations",19,WHITE,true));space(form,10);
+        LinearLayout confirmCard=card();
+        confirmCard.addView(text("Confirmation timeout",15,WHITE,true));space(confirmCard,4);
+        confirmCard.addView(text("With no answer, an Ask call is refused after "+timeoutLabel(store.confirmTimeoutSeconds)+".",12,MUTED,false));space(confirmCard,6);
+        confirmCard.addView(text("Change · "+timeoutLabel(store.confirmTimeoutSeconds),13,GREEN,true));
+        confirmCard.setOnClickListener(v->chooseTimeout());
+        form.addView(confirmCard);
         space(form,24);form.addView(text("Runtime",19,WHITE,true));space(form,10);
         LinearLayout info=card();info.setClickable(false);
-        info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, one receipt tool. No Termux or MCP server required.",13,MUTED,false));space(info,8);
+        info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
         info.addView(text(state,13,WHITE,false));form.addView(info);
         space(form,14);form.addView(button("Third-party licenses",false,()->{
             try{String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();}
             catch(Exception e){toast("License files are included in APK assets.");}
         }));
+    }
+    private String timeoutLabel(int seconds){
+        if(seconds<60)return seconds+" seconds";
+        int minutes=seconds/60;
+        return minutes+" minute"+(minutes==1?"":"s");
+    }
+    private void chooseTimeout(){
+        final int[] values={15,30,60,120,300};
+        String[] labels=new String[values.length];
+        int selected=0;
+        for(int i=0;i<values.length;i++){labels[i]=timeoutLabel(values[i]);if(values[i]==store.confirmTimeoutSeconds)selected=i;}
+        new AlertDialog.Builder(this).setTitle("Confirmation timeout")
+            .setSingleChoiceItems(labels,selected,(d,which)->{
+                d.dismiss();
+                try{store.setConfirmTimeout(values[which]);}catch(Exception ex){toast(ex.getMessage());}
+                showSettings();
+            })
+            .setNegativeButton("Cancel",null).show();
     }
     private String testModelForProvider(String providerId,String preset){
         if(providerId!=null){
@@ -329,10 +364,12 @@ public class MainActivity extends Activity {
         settings=true;base();
         Store.Profile existing=id==null?null:store.findProfile(id);
         Store.Profile active=store.activeProfile();
+        final LinkedHashMap<String,String> grantsDraft=new LinkedHashMap<>(existing==null?Grants.defaultGrants():existing.grants);
+        final LinkedHashSet<String> openAreas=new LinkedHashSet<>();
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"New profile":"Profile",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         form.addView(text("Profile",24,WHITE,true));space(form,5);
-        form.addView(text("Profile settings. Grants and tools come in a later step.",14,MUTED,false));space(form,20);
+        form.addView(text("Profile settings and the tools this profile may use.",14,MUTED,false));space(form,20);
         EditText name=field(form,"Name","e.g. Default",existing==null?"":existing.name,false);
         EditText prompt=area(form,"System prompt","Instructions for this profile",existing==null?Store.DEFAULT_PROMPT:existing.systemPrompt);
         form.addView(text("Provider",14,WHITE,true));space(form,8);
@@ -379,7 +416,11 @@ public class MainActivity extends Activity {
             int pos=i<4?i:i-4;if(pos>0)lp.leftMargin=dp(6);
             target.addView(chip,lp);
         }
-        updateThinking.run();space(form,20);
+        updateThinking.run();space(form,22);
+        form.addView(text("Tools",14,WHITE,true));space(form,4);
+        form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
+        LinearLayout grantsBox=column();form.addView(grantsBox);space(form,18);
+        renderGrantCards(grantsBox,grantsDraft,existing,openAreas);
         form.addView(button("Save profile",true,()->{
             try{
                 String nm=Store.checkName(name.getText().toString());
@@ -389,8 +430,17 @@ public class MainActivity extends Activity {
                 String md=Store.checkModel(model.getText().toString());
                 String th=Store.normalizeThinking(thinking[0]);
                 Store.Profile saved;
-                if(existing==null)saved=store.addProfile(nm,pr,pid,md,th);
-                else{store.updateProfile(existing.id,nm,pr,pid,md,th);saved=existing;}
+                if(existing==null)saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
+                else{
+                    boolean grantsChanged=!existing.grants.equals(grantsDraft);
+                    store.updateProfile(existing.id,nm,pr,pid,md,th);
+                    if(grantsChanged){
+                        LinkedHashMap<String,String> changes=new LinkedHashMap<>(grantsDraft);
+                        for(String oldKey:existing.grants.keySet())if(!changes.containsKey(oldKey))changes.put(oldKey,"off");
+                        store.setGrants(existing.id,changes);
+                    }
+                    saved=existing;
+                }
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
                 boolean isActive=saved.id.equals(store.activeProfileId);
@@ -400,8 +450,82 @@ public class MainActivity extends Activity {
             }catch(Exception ex){alert("Profile error",ex.getMessage());}
         }));
     }
-    private void restart(){generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
+    private void renderGrantCards(LinearLayout box,LinkedHashMap<String,String> draft,Store.Profile existing,Set<String> openAreas){
+        box.removeAllViews();
+        for(String area:Grants.areas()){
+            List<Grants.Tool> readTools=Grants.areaTools(area,false);
+            List<Grants.Tool> writeTools=Grants.areaTools(area,true);
+            List<Grants.Tool> all=Grants.areaTools(area,null);
+            int on=0;for(Grants.Tool t:all)if(draft.get(t.name)!=null)on++;
+            boolean open=openAreas.contains(area);
+            LinearLayout card=column();pad(card,15,12);card.setBackground(shape(PANEL,LINE,12));
+            LinearLayout head=row();
+            LinearLayout titleCol=column();
+            String count=on==0?"Off":(on==all.size()?"All "+all.size()+" tools":on+" of "+all.size()+" tools");
+            titleCol.addView(text((open?"▾ ":"▸ ")+area,16,WHITE,true));
+            titleCol.addView(text(count,12,MUTED,false));
+            titleCol.setClickable(true);
+            titleCol.setOnClickListener(v->{if(!openAreas.remove(area))openAreas.add(area);renderGrantCards(box,draft,existing,openAreas);});
+            expand(head,titleCol);
+            for(int w=0;w<2;w++){
+                final List<Grants.Tool> list=w==0?readTools:writeTools;
+                if(list.isEmpty())continue;
+                boolean any=false;for(Grants.Tool t:list)if(draft.get(t.name)!=null)any=true;
+                LinearLayout col=column();col.setGravity(Gravity.CENTER_HORIZONTAL);
+                col.addView(text(w==0?"Read":"Write",11,MUTED,false));
+                Switch sw=new Switch(this);sw.setChecked(any);
+                sw.setOnCheckedChangeListener((v,checked)->{
+                    for(Grants.Tool t:list){
+                        if(checked){if(draft.get(t.name)==null)draft.put(t.name,t.defaultLevel());}
+                        else draft.remove(t.name);
+                    }
+                    renderGrantCards(box,draft,existing,openAreas);
+                });
+                col.addView(sw);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(10);head.addView(col,lp);
+            }
+            card.addView(head);
+            if(open){
+                space(card,4);
+                for(Grants.Tool t:all){
+                    String level=draft.get(t.name);
+                    LinearLayout toolBox=column();pad(toolBox,0,8);
+                    LinearLayout top=row();
+                    LinearLayout desc=column();desc.addView(text(t.name,15,WHITE,true));desc.addView(text(t.description,12,MUTED,false));expand(top,desc);
+                    LinearLayout seg=row();seg.setBackground(shape(BG,LINE,9));pad(seg,2,2);
+                    String[] values={null,Store.GRANT_ASK,Store.GRANT_ALLOW};
+                    String[] labels={"Off","Ask","Allow"};
+                    for(int i=0;i<values.length;i++){
+                        final String value=values[i];
+                        boolean selected=value==null?level==null:value.equals(level);
+                        TextView chip=text(labels[i],12,selected?INK:MUTED,true);pad(chip,9,6);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
+                        if(selected)chip.setBackground(shape(value==null?MUTED:value.equals(Store.GRANT_ASK)?AMBER:GREEN,0,7));
+                        else chip.setBackground(shape(BG,0,7));
+                        chip.setOnClickListener(v->{if(value==null)draft.remove(t.name);else draft.put(t.name,value);renderGrantCards(box,draft,existing,openAreas);});
+                        seg.addView(chip);
+                    }
+                    top.addView(seg);
+                    toolBox.addView(top);
+                    if(Store.GRANT_ASK.equals(level)&&existing!=null){
+                        for(Store.Rule rule:store.rulesFor(existing,t.name)){
+                            LinearLayout rr=row();pad(rr,0,6);
+                            TextView sentence=text("↷ "+Grants.ruleSentence(rule),12,GREEN,false);sentence.setLineSpacing(dp(1),1f);expand(rr,sentence);
+                            marginLeft(rr,button("Delete",false,()->{
+                                try{store.deleteRule(existing.id,rule);renderGrantCards(box,draft,existing,openAreas);}
+                                catch(Exception ex){toast(ex.getMessage());}
+                            }),8);
+                            toolBox.addView(rr);
+                        }
+                    }
+                    card.addView(toolBox);
+                }
+            }
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);box.addView(card,lp);
+        }
+    }
+    private void restart(){clearGateState();generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
     private void startEngine(){
+        clearGateState();bootOk=false;gateReady=false;
         final int gen=++generation;starting=true;ready=false;setState("Starting engine…");
         engine=new Engine(this,new Engine.Listener(){
             public void status(String s){runOnUiThread(()->{if(gen==generation)setState(s);});}
@@ -409,7 +533,203 @@ public class MainActivity extends Activity {
             public void failure(String s){runOnUiThread(()->{if(gen!=generation)return;ready=false;busy=false;starting=false;selectedMessage=-1;append("Error",redact(s));setState("Engine error");});}
         });
         engine.start(config);
-        new android.os.Handler(getMainLooper()).postDelayed(()->{if(gen==generation&&starting){engine.close();starting=false;ready=false;setState("Startup timeout");append("Error","Pi-Bolt did not respond to the runtime check within 60 seconds.");}},60000);
+        uiHandler.postDelayed(()->{
+            if(gen==generation&&starting){
+                if(engine!=null)engine.close();
+                starting=false;ready=false;
+                if(bootOk){setState("Gate not loaded");append("Error","The gate extension did not load, so the session did not start.");}
+                else{setState("Startup timeout");append("Error","Pi-Bolt did not respond to the runtime check within 60 seconds.");}
+            }
+        },60000);
+    }
+    private void maybeReady(){
+        if(!bootOk||!gateReady||ready)return;
+        ready=true;starting=false;setState("Engine ready");
+    }
+    private static String gateAnswer(boolean allow,String reason){
+        try{
+            JSONObject d=new JSONObject();d.put("allow",allow);
+            if(!allow&&reason!=null&&!reason.isEmpty())d.put("reason",reason);
+            return d.toString();
+        }catch(Exception e){return allow?"{\"allow\":true}":"{\"allow\":false}";}
+    }
+    private static Object plain(Object value){
+        if(value==null||value==JSONObject.NULL)return null;
+        if(value instanceof JSONObject){
+            JSONObject o=(JSONObject)value;LinkedHashMap<String,Object> map=new LinkedHashMap<>();
+            Iterator<String> keys=o.keys();
+            while(keys.hasNext()){String k=keys.next();map.put(k,plain(o.opt(k)));}
+            return map;
+        }
+        if(value instanceof JSONArray){
+            JSONArray a=(JSONArray)value;ArrayList<Object> list=new ArrayList<>();
+            for(int i=0;i<a.length();i++)list.add(plain(a.opt(i)));
+            return list;
+        }
+        return value;
+    }
+    private void handleExtensionUi(JSONObject e){
+        String method=e.optString("method");
+        String id=e.optString("id");
+        if(method.equals("notify")){
+            if(Grants.GATE_READY.equals(e.optString("message"))){gateReady=true;maybeReady();}
+            return;
+        }
+        if(method.equals("input")&&Grants.GATE_TAG.equals(e.optString("title"))){
+            try{
+                JSONObject payload=new JSONObject(e.optString("placeholder",""));
+                String tool=payload.optString("tool","");
+                Object raw=plain(payload.opt("args"));
+                Map<?,?> rawArgs=raw instanceof Map?(Map<?,?>)raw:Collections.emptyMap();
+                LinkedHashMap<String,String> canonical=Grants.canonicalArgs(rawArgs);
+                LinkedHashMap<String,String> display=new LinkedHashMap<>();
+                for(Map.Entry<String,String> entry:canonical.entrySet())display.put(entry.getKey(),Grants.display(entry.getValue()));
+                Store.Profile active=store.activeProfile();
+                String workspace=active!=null&&engine!=null?engine.workspaceFor(active.id):null;
+                String home=active!=null&&engine!=null?engine.homeFor(active.id):null;
+                confirmations.enqueue(new Confirmations.Request(id,tool,canonical,display),active,workspace,home,store.confirmTimeoutSeconds);
+                syncConfirmationUi();
+            }catch(Exception ex){
+                if(engine!=null)engine.respondExtension(id,gateAnswer(false,"The gate request was invalid."));
+            }
+            return;
+        }
+        if(method.equals("select")||method.equals("confirm")||method.equals("input")||method.equals("editor")){
+            if(engine!=null)engine.cancelExtension(id);
+        }
+    }
+    private void answerGate(Confirmations.Request request,boolean allow,String reason){
+        if(engine!=null)engine.respondExtension(request.id,gateAnswer(allow,reason));
+    }
+    private void syncConfirmationUi(){
+        Confirmations.Request request=confirmations!=null?confirmations.pending():null;
+        if(request==null){
+            shownGate=null;pickingRule=false;pickedArgs.clear();
+            uiHandler.removeCallbacks(confirmTickRunnable);
+            removeConfirmOverlay();
+            return;
+        }
+        if(request!=shownGate){
+            shownGate=request;pickingRule=false;pickedArgs.clear();
+            showConfirmSheet();
+            updateConfirmCountdown();
+            uiHandler.removeCallbacks(confirmTickRunnable);
+            uiHandler.postDelayed(confirmTickRunnable,200);
+        }else{
+            updateConfirmCountdown();
+        }
+    }
+    private void answerAlwaysRun(){
+        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        if(pending==null||pickedArgs.isEmpty())return;
+        Store.Profile profile=store.activeProfile();
+        if(profile==null){confirmations.deny("No agent profile is active.");syncConfirmationUi();return;}
+        LinkedHashMap<String,String> chosen=new LinkedHashMap<>();
+        for(Map.Entry<String,String> entry:pending.canonicalArgs.entrySet())
+            if(pickedArgs.contains(entry.getKey()))chosen.put(entry.getKey(),entry.getValue());
+        try{store.addRule(profile.id,pending.tool,chosen);}
+        catch(Exception ex){confirmations.deny(ex.getMessage()==null?"The confirmation could not be saved.":ex.getMessage());syncConfirmationUi();return;}
+        confirmations.allowOnce();
+        syncConfirmationUi();
+    }
+    private void startRulePicker(){
+        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        if(pending==null||pending.canonicalArgs.isEmpty())return;
+        pickingRule=true;pickedArgs.clear();rebuildConfirmSheet();
+    }
+    private void tickConfirm(){
+        if(confirmations==null||!confirmations.hasPending())return;
+        if(confirmations.tick()){syncConfirmationUi();return;}
+        updateConfirmCountdown();
+        uiHandler.postDelayed(confirmTickRunnable,200);
+    }
+    private void updateConfirmCountdown(){
+        if(confirmCountdown==null||confirmations==null||!confirmations.hasPending())return;
+        confirmCountdown.setText("Refused in "+confirmations.remainingSeconds()+" s if you don't answer");
+    }
+    private void clearGateState(){
+        uiHandler.removeCallbacks(confirmTickRunnable);
+        if(confirmations!=null)confirmations.clear();
+        shownGate=null;pickingRule=false;pickedArgs.clear();
+        removeConfirmOverlay();
+    }
+    private void removeConfirmOverlay(){
+        if(confirmOverlay!=null){
+            if(confirmOverlay.getParent() instanceof ViewGroup)((ViewGroup)confirmOverlay.getParent()).removeView(confirmOverlay);
+            confirmOverlay=null;
+        }
+        confirmCountdown=null;
+    }
+    private void rebuildConfirmSheet(){
+        if(frame!=null&&confirmations!=null&&confirmations.pending()!=null)showConfirmSheet();
+    }
+    private void showConfirmSheet(){
+        Confirmations.Request pending=confirmations==null?null:confirmations.pending();
+        if(frame==null||pending==null)return;
+        removeConfirmOverlay();
+        FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
+        ScrollView sv=new ScrollView(this);
+        LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
+        sv.addView(sheet);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        lp.setMargins(dp(8),0,dp(8),dp(8));
+        dim.addView(sv,lp);
+        frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
+        confirmOverlay=dim;
+        if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
+    }
+    private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
+        sheet.addView(text("Allow "+g.tool+"?",20,WHITE,true));space(sheet,4);
+        sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
+        if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
+        else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
+            sheet.addView(text(entry.getKey(),11,MUTED,true));space(sheet,4);
+            TextView value=text(entry.getValue().isEmpty()?"(empty)":entry.getValue(),16,WHITE,false);
+            value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
+            value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
+        }
+        space(sheet,4);
+        addFull(sheet,button("Once",true,()->{confirmations.allowOnce();syncConfirmationUi();}),6);
+        LinearLayout middle=row();
+        TextView forSession=button("For this session",false,()->{confirmations.allowForSession();syncConfirmationUi();});
+        TextView always=button("Always for…",false,()->{if(!pickingRule)startRulePicker();});
+        always.setAlpha(g.canonicalArgs.isEmpty()?.45f:1f);always.setEnabled(!g.canonicalArgs.isEmpty());
+        LinearLayout.LayoutParams p1=new LinearLayout.LayoutParams(0,-2,1);middle.addView(forSession,p1);
+        LinearLayout.LayoutParams p2=new LinearLayout.LayoutParams(0,-2,1);p2.leftMargin=dp(6);middle.addView(always,p2);
+        addFull(sheet,middle,6);
+        TextView deny=button("Deny",false,()->{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();});deny.setTextColor(RED);addFull(sheet,deny,4);
+        confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
+    }
+    private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){
+        sheet.addView(text("Always for "+g.tool+"?",19,WHITE,true));space(sheet,4);
+        sheet.addView(text("Tick the arguments that must match. Unticked arguments can be anything; a different value for a ticked argument still asks.",13,MUTED,false));space(sheet,10);
+        for(Map.Entry<String,String> entry:g.canonicalArgs.entrySet()){
+            final String key=entry.getKey();
+            CheckBox box=new CheckBox(this);
+            box.setText(key+" = "+oneLine(Grants.display(entry.getValue()),100));
+            box.setTextSize(14);box.setTextColor(WHITE);box.setChecked(pickedArgs.contains(key));
+            box.setOnCheckedChangeListener((v,on)->{
+                if(on)pickedArgs.add(key);else pickedArgs.remove(key);
+                uiHandler.post(this::rebuildConfirmSheet);
+            });
+            sheet.addView(box);
+        }
+        space(sheet,6);
+        String sentence=pickedArgs.isEmpty()?"Tick at least one argument.":Grants.alwaysSentence(g.tool,pickedArgs,g.canonicalArgs);
+        TextView info=text(sentence,13,pickedArgs.isEmpty()?MUTED:AMBER,false);info.setLineSpacing(dp(2),1f);sheet.addView(info);space(sheet,10);
+        TextView make=button("Make rule and run",true,this::answerAlwaysRun);
+        if(pickedArgs.isEmpty()){make.setAlpha(.45f);make.setEnabled(false);}
+        addFull(sheet,make,6);
+        addFull(sheet,button("Back",false,()->{pickingRule=false;rebuildConfirmSheet();}),0);
+        confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
+    }
+    private String oneLine(String value,int max){
+        if(value==null)return "";
+        String line=value.replace("\n"," ").replace("\r"," ");
+        return line.length()<=max?line:line.substring(0,max-1)+"…";
+    }
+    private void addFull(LinearLayout layout,View view,int bottom){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(bottom);layout.addView(view,p);
     }
     private String redact(String s){if(s==null)return "Unknown error";return config!=null&&!config.key.isEmpty()?s.replace(config.key,"[redacted]"):s;}
     private String content(JSONObject msg){
@@ -418,8 +738,13 @@ public class MainActivity extends Activity {
     }
     private void handle(JSONObject e){
         String type=e.optString("type");
+        if(type.equals("extension_ui_request")){handleExtensionUi(e);return;}
         if(type.equals("response")){
-            if("boot".equals(e.optString("id"))){starting=false;ready=e.optBoolean("success");setState(ready?"Engine ready":"Engine check failed");if(!ready)append("Error",redact(e.optString("error")));return;}
+            if("boot".equals(e.optString("id"))){
+                if(e.optBoolean("success")){bootOk=true;maybeReady();}
+                else{starting=false;ready=false;setState("Engine check failed");append("Error",redact(e.optString("error")));}
+                return;
+            }
             if(!e.optBoolean("success")&&e.optString("command").equals("prompt")){busy=false;selectedMessage=-1;append("Error",redact(e.optString("error")));setState("Engine ready");}
             return;
         }
@@ -445,6 +770,13 @@ public class MainActivity extends Activity {
         }
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
-    @Override public void onBackPressed(){if(settings)showChat();else super.onBackPressed();}
-    @Override protected void onDestroy(){generation++;if(engine!=null)engine.close();super.onDestroy();}
+    @Override public void onBackPressed(){
+        if(confirmations!=null&&confirmations.hasPending()){
+            if(pickingRule){pickingRule=false;rebuildConfirmSheet();}
+            else{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();}
+            return;
+        }
+        if(settings)showChat();else super.onBackPressed();
+    }
+    @Override protected void onDestroy(){clearGateState();generation++;if(engine!=null)engine.close();super.onDestroy();}
 }
