@@ -52,7 +52,6 @@ final class SessionNotifier {
         return base + ((prefix.hashCode() * 31 + (key == null ? 0 : key.hashCode())) & 0x0fffffff);
     }
 
-    static int confirmId(String runtimeId) { return id("c", runtimeId); }
     static int finishedId(String profileId, String sessionPath) { return id("f", profileId + "|" + sessionPath); }
 
     private static int flags() { return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE; }
@@ -95,7 +94,7 @@ final class SessionNotifier {
         return b.build();
     }
 
-    void showConfirmation(SessionRuntime runtime) {
+    void showConfirmation(SessionRuntime runtime, int notificationId) {
         String profileArg = runtime.profileId;
         String path = runtime.sessionPath;
         Intent open = new Intent(app, MainActivity.class);
@@ -110,7 +109,7 @@ final class SessionNotifier {
             .setContentText(SessionNotices.confirmText())
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
+            .setOnlyAlertOnce(false)
             .setContentIntent(content);
         Notification publicVersion = new Notification.Builder(app, CHANNEL_CONFIRM)
             .setSmallIcon(smallIcon)
@@ -120,11 +119,11 @@ final class SessionNotifier {
         b.setPublicVersion(publicVersion);
         long remaining = runtime.confirmations.remainingMs();
         if (remaining > 0) b.setTimeoutAfter(remaining);
-        nm.notify(confirmId(runtime.id), b.build());
+        nm.notify(notificationId, b.build());
     }
 
-    void cancelConfirmation(String runtimeId) {
-        nm.cancel(confirmId(runtimeId));
+    void cancelConfirmation(int notificationId) {
+        nm.cancel(notificationId);
     }
 
     void cancelProgress() {

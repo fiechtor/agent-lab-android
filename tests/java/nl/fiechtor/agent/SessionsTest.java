@@ -1,5 +1,6 @@
 package nl.fiechtor.agent;
 
+import java.nio.file.*;
 import java.util.*;
 
 public class SessionsTest {
@@ -12,11 +13,12 @@ public class SessionsTest {
         check(expected == null ? actual == null : expected.equals(actual), message + " (expected " + expected + ", got " + actual + ")");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         runQueueLimit();
         runQueueOrderAndCancel();
         notificationWording();
         visibilityDecisions();
+        sessionPathConfinement();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -63,6 +65,37 @@ public class SessionsTest {
         check(q.isRunning("d"), "oldest waiting session is running after slots free");
     }
 
+
+    static void sessionPathConfinement() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-session-path-test-");
+        try {
+            Path sessions = root.resolve("sessions");
+            Path sibling = root.resolve("sessions-extra");
+            Files.createDirectories(sessions);
+            Files.createDirectories(sibling);
+            Path inside = sessions.resolve("one.jsonl");
+            Path outside = sibling.resolve("other.jsonl");
+            Files.write(inside, new byte[]{1});
+            Files.write(outside, new byte[]{2});
+            Path linkOut = sessions.resolve("link-out.jsonl");
+            Files.createSymbolicLink(linkOut, outside);
+            Path linkIn = sessions.resolve("link-in.jsonl");
+            Files.createSymbolicLink(linkIn, inside);
+
+            check(SessionPaths.isInside(sessions.toFile(), inside.toString()), "session file inside sessions directory is allowed");
+            check(!SessionPaths.isInside(sessions.toFile(), outside.toString()), "session file in a sibling directory is refused");
+            check(!SessionPaths.isInside(sessions.toFile(), sessions.resolve("../sessions-extra/other.jsonl").toString()), "dot-dot escape is refused");
+            check(!SessionPaths.isInside(sessions.toFile(), linkOut.toString()), "symlink pointing outside is refused");
+            check(SessionPaths.isInside(sessions.toFile(), linkIn.toString()), "symlink staying inside is allowed");
+            check(!SessionPaths.isInside(sessions.toFile(), sessions.toString()), "sessions directory itself is not a session file");
+            check(!SessionPaths.isInside(sessions.toFile(), ""), "empty path is refused");
+            check(!SessionPaths.isInside(sessions.toFile(), null), "null path is refused");
+        } finally {
+            Files.walk(root).sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+            });
+        }
+    }
     static void notificationWording() {
         SessionNotices.Line one = new SessionNotices.Line("Default", SessionNotices.STATUS_WORKING);
         equal("Default", SessionNotices.progressTitle(Collections.singletonList(one)), "single progress title names the profile");

@@ -34,6 +34,7 @@ The engine runs directly from Android's nativeLibraryDir (APK extraction), with 
 - EngineFiles.java: pure-Java generation of the engine's models.json and settings.json, plus tool filter flags.
 - Quarantine.java: pure-Java quarantine for deleted profiles and sessions (move, list, restore, purge, size), never following symlinks.
 - SessionIndex.java: pure-Java index of a profile's saved sessions and their titles.
+- SessionPaths.java: pure-Java canonical path check that an opened session file stays inside the profile's sessions directory.
 - AppStorage.java: SharedPreferences and Keystore backing for Store.
 - Engine.java: runtime setup, per-profile engine files and directories, saved and resumed sessions, child process JSON-lines RPC.
 - SessionManager.java and SessionRuntime.java: process-wide open sessions, their engines and chat state, confirmation timeout ticking, foreground service and notification updates, and background keep-running behaviour.
@@ -48,7 +49,7 @@ The engine runs directly from Android's nativeLibraryDir (APK extraction), with 
 - Signed APK, archive integrity, manifest, native ABI, asset completeness verified. Version 0.1.1 was signed using the original 0.1.0 certificate for in-place upgrades.
 - Regression: reproduced literal AGENT_LAB_KEY credential resolution, verified the corrected $AGENT_LAB_KEY, confirmed the actual Authorization header on the mock provider for RPC chat and one-shot test, and confirmed rejection of a deliberately wrong key with HTTP 401.
 - Host-side smoke test: Pi-Bolt 1.6.0 on Linux x64 or macOS (separate from the APK engine) conversed with a mock SSE provider; confirmed exact tool exposure via `--tools`, gate readiness handshake, confirmation response, tool result fed back, refusal reason reaching the agent, session save/resume, streamed reply and agent_settled event. Run `python3 tests/test_rpc.py /path/to/pi`.
-- Java tests: pure-Java checks for provider/profile storage, validation, upgrade of today's settings and schema 2, grants, rules, workspace path confinement, confirmation queue/countdown, confirmation timeout, engine files/flags, profile deletion/restore, quarantine (move, restore, retention, symlink-safe size and purge), the session index, and the three-session run queue and notification wording/visibility. Run `tests/java-tests.sh`.
+- Java tests: pure-Java checks for provider/profile storage, validation, upgrade of today's settings and schema 2, grants, rules, workspace path confinement, confirmation queue/countdown, confirmation timeout, engine files/flags, profile deletion/restore, quarantine (move, restore, retention, symlink-safe size and purge), the session index, canonical session path confinement, and the three-session run queue and notification wording/visibility. Run `tests/java-tests.sh`.
 - Bundled engine: Pi-Bolt 1.6.0 (Pi 1.10.0). The owner installed 0.2.0 over the earlier app on their phone and it works. A prototype pack with the same engine was also checked in a separate probe app with a scripted model (#32). Prefix relocation is experimental. APK is a prototype, not a production-hardened app. Model availability/tool capabilities depend on provider.
 - No voice mode, external tools, or hardware permissions yet. Background sessions and notifications are Android-specific and are only verified on the phone.
 

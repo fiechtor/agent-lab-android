@@ -65,7 +65,11 @@ final class SessionRuntime {
         started.start(config);
         manager.main.postDelayed(() -> {
             if (closed || !starting) return;
-            if (engine != null) engine.close();
+            final Engine old = engine;
+            if (old != null) new Thread(() -> {
+                old.closeAndWait();
+                manager.main.post(() -> { if (engine == old) engine = null; });
+            }, "timeout-engine").start();
             starting = false;
             ready = false;
             if (bootOk) { status = "Gate not loaded"; appendEntry("Error", "The gate extension did not load, so the session did not start."); }
