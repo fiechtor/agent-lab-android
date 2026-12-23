@@ -8,5 +8,9 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/Store.java \
   src/nl/fiechtor/agent/EngineFiles.java \
   src/nl/fiechtor/agent/Grants.java \
-  tests/java/nl/fiechtor/agent/StoreTest.java
+  src/nl/fiechtor/agent/Workspace.java \
+  src/nl/fiechtor/agent/Confirmations.java \
+  tests/java/nl/fiechtor/agent/StoreTest.java \
+  tests/java/nl/fiechtor/agent/GateTest.java
 java -cp build/java-test-classes nl.fiechtor.agent.StoreTest
+java -cp build/java-test-classes nl.fiechtor.agent.GateTest
