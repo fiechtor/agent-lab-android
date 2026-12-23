@@ -105,6 +105,6 @@ Each release carries the signed APK, a source zip, the engine's GPL/LGPL source 
 
 ## Planning
 
-Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`; the first three are still on `research/*` branches.
+Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`.
 
 The wake router, which will launch agent profiles, is a separate project in `wakework-router-android`, a sibling of the main checkout.
