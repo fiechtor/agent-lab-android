@@ -6,6 +6,8 @@ args=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
 calls=[]
 auth_headers=[]
+# What the fake provider does next: the tool names it expects, a queue of tool calls, and the reply prefix.
+script={"tools":["read"],"calls":[],"text":"Read back: "}
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a): pass
     def text_of(self,message):
@@ -29,11 +31,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not body.get("tools"):
             chunk({"role":"assistant"});chunk({"content":"OK"});chunk({},"stop")
         elif last.get("role")=="tool":
-            chunk({"role":"assistant"});chunk({"content":"Read back: "+self.text_of(last)});chunk({},"stop")
+            chunk({"role":"assistant"});chunk({"content":script["text"]+self.text_of(last)});chunk({},"stop")
         else:
-            assert [x["function"]["name"] for x in body["tools"]]==["read"],body["tools"]
+            assert sorted(x["function"]["name"] for x in body["tools"])==sorted(script["tools"]),body["tools"]
+            name,arguments=script["calls"].pop(0) if script["calls"] else ("read",{"path":"note.txt"})
             chunk({"role":"assistant"})
-            chunk({"tool_calls":[{"index":0,"id":"call_read","type":"function","function":{"name":"read","arguments":"{\"path\":\"note.txt\"}"}}]})
+            chunk({"tool_calls":[{"index":0,"id":"call_"+name,"type":"function","function":{"name":name,"arguments":json.dumps(arguments)}}]})
             chunk({},"tool_calls")
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
@@ -164,4 +167,64 @@ with tempfile.TemporaryDirectory() as tmp:
     blob=json.dumps(history["data"]["messages"])
     assert "pineapple" in blob,blob
     print("PASS: engine saves a session file and --continue resumes it with its messages.")
+
+    # Extension tools the app loads: the vendored todo extension, ask and the session tools.
+    # Flags mirror Engine.start: gate plus each extension, and only the granted tools.
+    script["tools"]=["ask","search_sessions","read_session","todo"]
+    script["calls"]=[
+        ("todo",{"action":"create","subject":"Book the train"}),
+        ("ask",{"question":"Which colour?","choices":["Red","Blue"]}),
+        ("search_sessions",{"query":"pineapple"}),
+    ]
+    script["text"]="Tool said: "
+    extensions=[root/"assets/gate.js",root/"assets/ask.js",root/"assets/sessions.js",root/"assets/todo/dist-bun/index.js"]
+    cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+         "--no-extensions","--tools","ask,search_sessions,read_session,todo","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files"]
+    for extension in extensions: cmd+= ["-e",str(extension)]
+    cmd += ["--system-prompt","Use the tools."]
+    proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    def collect_extensions():
+        for l in proc.stdout:
+            try: events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        events.put(None)
+    threading.Thread(target=collect_extensions,daemon=True).start()
+    def send_extension(x):
+        proc.stdin.write(json.dumps(x)+"\n");proc.stdin.flush()
+    seen=[]
+    ask_requests=[]
+    session_requests=[]
+    def on_event(e):
+        if e.get("type")!="extension_ui_request" or e.get("method")!="input": return
+        if e.get("title")=="agentlab-gate:v1":
+            send_extension({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"allow":True})})
+        elif e.get("title")=="agentlab-ask:v1":
+            ask_requests.append(json.loads(e["placeholder"]))
+            send_extension({"type":"extension_ui_response","id":e["id"],"value":"Blue"})
+        elif e.get("title")=="agentlab-sessions:v1":
+            session_requests.append(json.loads(e["placeholder"]))
+            send_extension({"type":"extension_ui_response","id":e["id"],"value":"CANNED SESSION TEXT"})
+    def until_extension(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
+            seen.append(e);on_event(e)
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_extension({"id":"boot","type":"get_state"})
+        until_extension(lambda e:e.get("id")=="boot")
+        for prompt in ["Create a task.","Ask me.","Search my sessions."]:
+            send_extension({"id":"p","type":"prompt","message":prompt})
+            until_extension(lambda e:e.get("type")=="agent_settled")
+        assert ask_requests and ask_requests[0]["question"]=="Which colour?" and ask_requests[0]["choices"]==["Red","Blue"],ask_requests
+        assert session_requests and session_requests[0]["tool"]=="search_sessions" and session_requests[0]["params"]["query"]=="pineapple",session_requests
+        todo_end=next(e for e in seen if e.get("type")=="tool_execution_end" and e.get("toolName")=="todo")
+        assert todo_end["result"]["details"]["tasks"][0]["subject"]=="Book the train",todo_end
+        assert any(e.get("type")=="tool_execution_end" and e.get("toolName")=="ask" and "Blue" in json.dumps(e) for e in seen),seen
+        assert any(e.get("type")=="tool_execution_end" and e.get("toolName")=="search_sessions" and "CANNED SESSION TEXT" in json.dumps(e) for e in seen),seen
+        print("PASS: todo extension loads and returns details.tasks, ask and session tools bridge to the client and their answers reach the model.")
+    finally: proc.terminate();proc.wait(timeout=10)
 server.shutdown()

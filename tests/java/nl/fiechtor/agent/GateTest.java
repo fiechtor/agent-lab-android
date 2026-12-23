@@ -235,9 +235,29 @@ public class GateTest {
         }
     }
 
+    static void catalog() {
+        equal("allow", Grants.tool("ask").defaultLevel(), "ask is Allow on new profiles");
+        equal("allow", Grants.tool("todo").defaultLevel(), "todo is Allow on new profiles");
+        equal("allow", Grants.tool("search_sessions").defaultLevel(), "session search is Allow on new profiles");
+        equal("allow", Grants.tool("read_session").defaultLevel(), "session read is Allow on new profiles");
+        check(Grants.areas().contains("Sessions"), "the Sessions grant area exists");
+        equal(2, Grants.areaTools("Sessions", null).size(), "both session tools are in the Sessions area");
+        Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
+        for (String tool : new String[]{"ask", "todo", "search_sessions", "read_session"})
+            profile.grants.put(tool, Grants.tool(tool).defaultLevel());
+        for (String tool : new String[]{"ask", "todo", "search_sessions", "read_session"})
+            equal(Grants.ALLOW, Grants.check(profile, tool, Collections.emptyMap(), null).action, tool + " runs without a confirmation by default");
+        profile.grants.remove("todo");
+        equal(Grants.BLOCK, Grants.check(profile, "todo", Collections.emptyMap(), null).action, "a tool without a grant is blocked");
+        check(!Grants.grantedTools(profile).contains("todo"), "todo is not exposed without its grant");
+        profile.grants.put("todo", Grants.tool("todo").defaultLevel());
+        check(Grants.grantedTools(profile).contains("todo"), "todo is exposed with its grant");
+    }
+
     public static void main(String[] args) throws Exception {
         workspaceConfinement();
         confirmations();
+        catalog();
         System.out.println("PASS: " + checks + " checks");
     }
 }

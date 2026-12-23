@@ -15,11 +15,17 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/RunQueue.java \
   src/nl/fiechtor/agent/SessionNotices.java \
   src/nl/fiechtor/agent/SessionPaths.java \
+  src/nl/fiechtor/agent/Json.java \
+  src/nl/fiechtor/agent/Ask.java \
+  src/nl/fiechtor/agent/Todos.java \
+  src/nl/fiechtor/agent/SessionReader.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \
   tests/java/nl/fiechtor/agent/GateTest.java \
-  tests/java/nl/fiechtor/agent/SessionsTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest SessionsTest; do
+  tests/java/nl/fiechtor/agent/SessionsTest.java \
+  tests/java/nl/fiechtor/agent/AskTest.java \
+  tests/java/nl/fiechtor/agent/SessionReaderTest.java
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest SessionsTest AskTest SessionReaderTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done
