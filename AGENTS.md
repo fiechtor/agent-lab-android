@@ -71,13 +71,13 @@ Clean up once an issue is resolved and no work is left uncommitted or unmerged i
 
 ```sh
 git worktree remove .worktrees/14-droidmcp-build
-git branch -D 14-droidmcp-build              # -D because squash merges do not register as merged
+git branch -d 14-droidmcp-build              # run from an up-to-date master
 git fetch --prune
 ```
 
 ## Commits and releases
 
-Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `build:`, `ci:`, `refactor:`, `test:`, `chore:`). PRs are squash-merged under their title, and release-please builds `CHANGELOG.md` from these messages; do not edit it or `version.txt` by hand.
+Commit messages and PR titles follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `build:`, `ci:`, `refactor:`, `test:`, `chore:`). PRs are merged with a merge commit, so every commit on a branch reaches `master` and needs such a message; release-please builds `CHANGELOG.md` from them; do not edit it or `version.txt` by hand.
 
 CI builds the APK and runs the smoke test on every PR and push to `master`.
 
