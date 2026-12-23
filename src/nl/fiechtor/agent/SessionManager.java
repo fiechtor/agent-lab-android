@@ -496,6 +496,7 @@ final class SessionManager {
     }
 
     void confirmationChanged(SessionRuntime runtime) {
+        syncServiceAndProgress();
         syncConfirmNotifications();
         ensureTicker();
         if (observer != null) {
@@ -505,6 +506,7 @@ final class SessionManager {
     }
 
     void askChanged(SessionRuntime runtime) {
+        syncServiceAndProgress();
         syncAskNotifications();
         ensureTicker();
         if (observer != null) {

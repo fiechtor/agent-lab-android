@@ -15,6 +15,8 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/RunQueue.java \
   src/nl/fiechtor/agent/SessionNotices.java \
   src/nl/fiechtor/agent/SessionPaths.java \
+  src/nl/fiechtor/agent/AtomicFiles.java \
+  src/nl/fiechtor/agent/SessionWake.java \
   src/nl/fiechtor/agent/Json.java \
   src/nl/fiechtor/agent/Ask.java \
   src/nl/fiechtor/agent/Todos.java \

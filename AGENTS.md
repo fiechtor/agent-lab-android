@@ -19,10 +19,12 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
-  - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
+  - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
   - `SessionManager.java` and `SessionRuntime.java`: open sessions, per-session engines, running limit, confirmation ticks, foreground service and notifications.
-  - `AgentService.java`: special-use foreground service keeping sessions alive in the background.
-  - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation notices.
+  - `AgentService.java`: special-use foreground service keeping sessions alive in the background, holding one non-reference-counted partial wake lock (with a renewed safety timeout) while any session is active.
+  - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation/ask notices.
+  - `SessionWake.java`: pure-Java wake-lock policy (acquire, periodic renewal, idempotent release).
+  - `AtomicFiles.java`: pure-Java temp-file and atomic-rename writes for engine assets and config.
   - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
@@ -33,7 +35,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue and session path confinement; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
 
 ## Build
 
