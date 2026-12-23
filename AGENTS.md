@@ -1,0 +1,73 @@
+# AGENTS.md
+
+Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent engine on the phone, with inference from a remote OpenAI-compatible provider. It is for its owner's own sideloaded phone. See `README.md` for behaviour and known limits, and `CONTEXT.md` for the vocabulary (use those terms).
+
+## Layout
+
+`MainActivity` → `Engine.send` → engine child process (stdin/stdout, one JSON object per line) → events back to `MainActivity.handle`.
+
+- `src/nl/fiechtor/agent/`: the whole app, in plain Java with views built in code.
+  - `MainActivity.java`: chat and settings UI, RPC event handling.
+  - `Engine.java`: runtime setup, provider config, the engine child process (JSON lines RPC).
+  - `SecretStore.java`: Keystore encryption of the provider key.
+- `assets/dummy.js`: the one Pi extension, exposing the `lab_receipt` tool.
+- `prepare_engine.py`: extracts and relocates the engine from the pinned upstream APK.
+- `build.sh`: the whole build. There is no Gradle.
+- `tests/test_rpc.py`: desktop smoke test of the engine contract.
+- `upstream-engine-sources.tar`: corresponding source for the shipped GPL/LGPL binaries. Keep it.
+
+## Build
+
+```sh
+ANDROID_SDK_ROOT=/path/to/sdk ./build.sh    # writes build/AgentLab.apk
+```
+
+Needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
+
+## Test
+
+```sh
+python3 tests/test_rpc.py "$(which pi)"
+```
+
+It runs against a mock provider on localhost, so it needs no API key. It exercises the desktop `pi` binary, not the engine bundled in the APK, and no app code. Anything Android-specific is only verified by running it on the phone.
+
+## Device
+
+The phone is reachable over `adb` and already runs Agent Lab.
+
+```sh
+adb install -r build/AgentLab.apk   # upgrade, keeps app data
+adb logcat --pid="$(adb shell pidof nl.fiechtor.agent)"
+```
+
+Engine errors show in the chat, not necessarily in logcat.
+
+An APK only upgrades the installed app if signed with the same key. `build.sh` generates `build/debug.keystore` when it is missing, so a fresh checkout produces a different key. Never uninstall the app to get around a signature mismatch without the owner's agreement: it deletes the stored provider key and settings.
+
+## Gotchas
+
+- `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start`. Change both, or the test keeps passing against the old ones.
+- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `dummy.js`.
+
+## Git
+
+Commit straight to `master`; no feature branches or pull requests. The `research/*` branches only hold research notes.
+
+## Code conventions
+
+- Java source and target level 8, `minSdk` 28, `targetSdk` 35.
+- Match the surrounding code's compact style. There is no formatter or linter.
+- The engine's prefix relocation relies on the application ID keeping its length (`nl.fiechtor.agent`, 17 characters). Do not rename it.
+
+## Security
+
+- The provider key reaches the engine only through the `AGENT_LAB_KEY` environment variable. Never write it to `models.json`, logs or the UI, and never log the output of `auth check --credentials`.
+- Agent profiles get only what they are explicitly granted.
+- Shell access is to be restricted to the working directory. The mechanism is not decided yet.
+
+## Planning
+
+Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/` on `research/*` branches.
+
+The wake router, which will launch agent profiles, is a separate project in `../wakework-router-android`.
