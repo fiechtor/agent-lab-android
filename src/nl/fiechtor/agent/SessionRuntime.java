@@ -505,5 +505,5 @@ final class SessionRuntime {
         return SessionNotices.STATUS_WORKING;
     }
 
-    boolean isActive() { return running || queued; }
+    boolean isActive() { return running || queued || confirmations.hasPending() || asks.hasPending(); }
 }

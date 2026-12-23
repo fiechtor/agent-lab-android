@@ -4,13 +4,56 @@ import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
 
 // Keeps the process alive while replies run and owns the ongoing notification.
 public class AgentService extends Service {
     static final String ACTION_STOP = "nl.fiechtor.agent.STOP_SESSION";
     static final String EXTRA_RUNTIME = "runtime";
     private boolean foregroundShown;
+    private PowerManager.WakeLock wakeLock;
+    private final Handler wakeHandler = new Handler(Looper.getMainLooper());
+    private boolean wakeScheduled;
+
+    private final SessionWake wake = new SessionWake(new SessionWake.Handle() {
+        public void acquire(long timeoutMs) {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AgentLab:sessions");
+                wakeLock.setReferenceCounted(false);
+            }
+            wakeLock.acquire(timeoutMs);
+        }
+        public void release() {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        }
+    });
+
+    private final Runnable renewWake = new Runnable() {
+        public void run() {
+            wakeScheduled = false;
+            if (!wake.isHeld()) return;
+            wake.update(true, SystemClock.elapsedRealtime());
+            scheduleWakeRenewal();
+        }
+    };
+
+    private void scheduleWakeRenewal() {
+        if (wakeScheduled || !wake.isHeld()) return;
+        wakeScheduled = true;
+        wakeHandler.postDelayed(renewWake, SessionWake.RENEW_MS);
+    }
+
+    private void releaseWake() {
+        wakeHandler.removeCallbacks(renewWake);
+        wakeScheduled = false;
+        wake.release();
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -33,9 +76,12 @@ public class AgentService extends Service {
         if (Build.VERSION.SDK_INT >= 34) startForeground(SessionNotifier.FG_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(SessionNotifier.FG_ID, notification);
         foregroundShown = true;
+        wake.update(true, SystemClock.elapsedRealtime());
+        scheduleWakeRenewal();
     }
 
     void stopForegroundAndSelf() {
+        releaseWake();
         if (foregroundShown) {
             foregroundShown = false;
             if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
@@ -45,6 +91,7 @@ public class AgentService extends Service {
     }
 
     @Override public void onDestroy() {
+        releaseWake();
         SessionManager.INSTANCE.detachService(this);
         super.onDestroy();
     }

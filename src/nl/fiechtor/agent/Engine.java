@@ -50,8 +50,7 @@ final class Engine {
         JSONObject j=new JSONObject(); for(int i=0;i<fields.length;i+=2) j.put((String)fields[i],fields[i+1]); return j;
     }
     static void put(File f,String s) throws IOException {
-        f.getParentFile().mkdirs();
-        try(FileOutputStream stream=new FileOutputStream(f)) { stream.write(s.getBytes(StandardCharsets.UTF_8)); }
+        AtomicFiles.write(f,s);
     }
     static String read(InputStream is) throws IOException {
         try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()) {
@@ -60,10 +59,7 @@ final class Engine {
         }
     }
     private void copy(String asset,File dest) throws IOException {
-        dest.getParentFile().mkdirs();
-        try(InputStream in=app.getAssets().open(asset);OutputStream out=new FileOutputStream(dest)) {
-            byte[] buf=new byte[32768]; int n; while((n=in.read(buf))!=-1) out.write(buf,0,n);
-        }
+        try(InputStream in=app.getAssets().open(asset)) { AtomicFiles.copy(in,dest); }
     }
     // Copies a whole asset directory (the vendored todo extension), keeping its layout.
     private void copyTree(String assetDir,File dest) throws IOException {
