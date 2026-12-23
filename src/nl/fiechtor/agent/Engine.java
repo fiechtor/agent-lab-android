@@ -231,17 +231,21 @@ final class Engine {
                 if(closed)return;
                 File home=new File(prefix.getParentFile(),"home"), agent=new File(home,".pi/agent"), cwd=new File(home,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
-                File extension=new File(agent,"dummy.js");
-                copy("dummy.js",extension);
+                File extension=new File(agent,"droidmcp.js");
+                copy("droidmcp.js",extension);
+                DroidTools tools=new DroidTools(app);
+                File toolList=new File(agent,"droidmcp-tools.json");
+                put(toolList,tools.list());
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--no-session","--provider","lab","--model",cfg.model,
                     "--no-extensions","--no-builtin-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
                     "-e",extension.getPath(),
-                    "--system-prompt","You are Agent Lab, a concise helpful assistant. The only local tool is lab_receipt. When asked to test a tool, call lab_receipt and report the actual returned receipt. Never fabricate a tool result."
+                    "--system-prompt","You are Agent Lab, a concise helpful assistant. Use the phone file tools when asked. Never fabricate a tool result."
                 ));
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
+                pb.environment().put("AGENT_LAB_TOOLS",toolList.getPath());
                 listener.status("Starting Pi-Bolt…");
                 Process p=pb.start();
                 synchronized(this){if(closed){p.destroy();return;}process=p;writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));}
@@ -254,7 +258,14 @@ final class Engine {
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
                     String line;
                     while(!closed&&(line=r.readLine())!=null) {
-                        try { listener.event(new JSONObject(line)); }
+                        try { JSONObject ev=new JSONObject(line);
+                            if(ev.optString("type").startsWith("tool_execution")||ev.optString("type").startsWith("extension_"))android.util.Log.i("AgentProbe",line.length()>900?line.substring(0,900):line);
+                            if("extension_ui_request".equals(ev.optString("type"))&&ev.optString("title").startsWith("droidmcp:")){
+                                new Thread(()->{try{send(object("type","extension_ui_response","id",ev.getString("id"),"value",tools.call(ev.getString("title").substring(9),ev.getString("placeholder"))));}
+                                    catch(Throwable t){android.util.Log.e("AgentProbe","call failed",t);}},"droidmcp").start();
+                                continue;
+                            }
+                            listener.event(ev); }
                         catch(JSONException e) { /* non-RPC log, not chat */ }
                     }
                 }

@@ -28,6 +28,19 @@ else
   test -s build/engine-pack/lib/arm64-v8a/libpibolt.so
   test -s build/engine-pack/assets/engine/manifest.json
 fi
+# PROTOTYPE (issue #14): droid-mcp and its dependencies, pinned by hash.
+rm -rf build/deps-jar; mkdir -p build/deps build/deps-jar
+while read -r sha url; do
+  f=build/deps/${url##*/}
+  [ -f "$f" ] || curl -fsSL --retry 2 -o "$f" "$url"
+  echo "$sha  $f" | sha256sum -c --quiet
+  case $f in
+    *.aar) unzip -p "$f" classes.jar > "build/deps-jar/$(basename "$f" .aar).jar" ;;
+    *) cp "$f" build/deps-jar/ ;;
+  esac
+done < prototype/deps.lock
+DEPS=(build/deps-jar/*.jar)
+CP=$(IFS=:; echo "${DEPS[*]}")
 rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
 cp -a assets/. build/combined-assets/
@@ -35,15 +48,15 @@ cp -a build/engine-pack/assets/. build/combined-assets/
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A build/combined-assets --version-code "$VERSION_CODE" --version-name "$VERSION" --replace-version -o build/base.apk build/res.zip
 if command -v javac >/dev/null; then
-  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID:$BT/core-lambda-stubs.jar" -d build/classes $(find src -name '*.java')
+  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID:$BT/core-lambda-stubs.jar" -classpath "$CP" -d build/classes $(find src -name '*.java')
 else
   : "${ECJ_JAR:?Set ECJ_JAR when javac is unavailable}"
   java -jar "$ECJ_JAR" -encoding UTF-8 -source 8 -target 8 -proc:none -classpath "$ANDROID" -d build/classes $(find src -name '*.java')
 fi
 (cd build/classes && zip -qr ../classes.jar .)
-"$BT/d8" --min-api 28 --lib "$ANDROID" --output build/dex build/classes.jar
+"$BT/d8" --min-api 28 --lib "$ANDROID" --output build/dex build/classes.jar "${DEPS[@]}"
 cp build/base.apk build/unsigned.apk
-(cd build/dex && zip -q ../unsigned.apk classes.dex)
+(cd build/dex && zip -q ../unsigned.apk classes*.dex)
 (cd build/engine-pack && zip -qr ../unsigned.apk lib)
 "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
 if [ ! -f "$KEYSTORE" ]; then
