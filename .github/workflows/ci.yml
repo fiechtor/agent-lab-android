@@ -34,6 +34,11 @@ jobs:
         with:
           name: AgentLab-debug
           path: build/AgentLab.apk
+  java-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: tests/java-tests.sh
   smoke:
     runs-on: ubuntu-latest
     steps:
