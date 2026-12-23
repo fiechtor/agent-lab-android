@@ -1,4 +1,4 @@
-"""Desktop smoke test: real Pi-Bolt, fake provider emitting a tool call, real extension execution."""
+"""Desktop smoke test: real Pi-Bolt, fake provider emitting a tool call, real gate and extension execution."""
 import argparse, http.server, json, os, pathlib, queue, subprocess, tempfile, threading, time
 p=argparse.ArgumentParser()
 p.add_argument("binary",type=pathlib.Path)
@@ -8,6 +8,12 @@ calls=[]
 auth_headers=[]
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*a): pass
+    def text_of(self,message):
+        content=message.get("content")
+        if isinstance(content,str): return content
+        if isinstance(content,list):
+            return "\n".join(x.get("text","") for x in content if isinstance(x,dict) and x.get("type")=="text")
+        return ""
     def do_POST(self):
         body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         calls.append(body)
@@ -18,17 +24,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def chunk(delta,finish=None):
             data={"id":"chatcmpl-test","object":"chat.completion.chunk","created":int(time.time()),"model":"test-model","choices":[{"index":0,"delta":delta,"finish_reason":finish}]}
             self.wfile.write(("data: "+json.dumps(data)+"\n\n").encode())
-        tool_messages=[m for m in body["messages"] if m["role"]=="tool"]
-        chunk({"role":"assistant"})
-        if not body.get("tools") and not tool_messages:
-            chunk({"content":"OK"});chunk({},"stop")
-        elif not tool_messages:
-            assert [x["function"]["name"] for x in body["tools"]]==["lab_receipt"],body["tools"]
-            chunk({"tool_calls":[{"index":0,"id":"call_receipt","type":"function","function":{"name":"lab_receipt","arguments":"{\"label\":\"Android test\"}"}}]})
-            chunk({},"tool_calls")
+        messages=body.get("messages",[])
+        last=messages[-1] if messages else {}
+        if not body.get("tools"):
+            chunk({"role":"assistant"});chunk({"content":"OK"});chunk({},"stop")
+        elif last.get("role")=="tool":
+            chunk({"role":"assistant"});chunk({"content":"Read back: "+self.text_of(last)});chunk({},"stop")
         else:
-            assert "LAB-" in str(tool_messages[-1]),tool_messages
-            chunk({"content":"Receipt observed: "+str(tool_messages[-1]["content"])});chunk({},"stop")
+            assert [x["function"]["name"] for x in body["tools"]]==["read"],body["tools"]
+            chunk({"role":"assistant"})
+            chunk({"tool_calls":[{"index":0,"id":"call_read","type":"function","function":{"name":"read","arguments":"{\"path\":\"note.txt\"}"}}]})
+            chunk({},"tool_calls")
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
@@ -58,8 +64,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "401" in rejected.stdout or "Invalid API key" in rejected.stdout, (rejected.stdout,rejected.stderr)
     print("PASS: provider probe verifies actual Authorization header; bad key rejected by HTTP 401.")
     calls.clear();auth_headers.clear()
+    (path/"note.txt").write_text("GATE-OK-123\n")
 
-    cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model","--no-extensions","--no-builtin-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files","-e",str(root/"assets/dummy.js"),"--system-prompt","Call lab_receipt when asked."]
+    # Flags mirror Engine.start: gate loaded with -e, only granted tools exposed, --no-mcp.
+    cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+         "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+         "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked."]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect():
@@ -71,27 +81,45 @@ with tempfile.TemporaryDirectory() as tmp:
     def send(x):
         proc.stdin.write(json.dumps(x)+"\n");proc.stdin.flush()
     seen=[]
+    gate_requests=[]
+    gate_allow={"value":True}
+    def on_event(e):
+        if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-gate:v1":
+            payload=json.loads(e.get("placeholder","{}"))
+            gate_requests.append(payload)
+            decision={"allow":True} if gate_allow["value"] else {"allow":False,"reason":"Denied by smoke test"}
+            send({"type":"extension_ui_response","id":e["id"],"value":json.dumps(decision)})
     def until(pred,timeout=45):
         stop=time.monotonic()+timeout
         while time.monotonic()<stop:
             e=events.get(timeout=max(.01,stop-time.monotonic()))
             if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
-            seen.append(e)
+            seen.append(e);on_event(e)
             if pred(e):return e
         raise RuntimeError("timed out")
     try:
         send({"id":"boot","type":"get_state"})
         response=until(lambda e:e.get("id")=="boot")
         assert response["success"],response
-        send({"id":"prompt","type":"prompt","message":"Call lab_receipt with label Android test."})
+        assert any(e.get("type")=="extension_ui_request" and e.get("method")=="notify" and e.get("message")=="agentlab-gate:ready" for e in seen),seen
+        send({"id":"prompt-1","type":"prompt","message":"Read note.txt with the read tool."})
         until(lambda e:e.get("type")=="agent_settled")
-        assert any(e.get("type")=="tool_execution_start" and e.get("toolName")=="lab_receipt" for e in seen)
+        assert gate_requests and gate_requests[0]["tool"]=="read" and gate_requests[0]["args"]["path"]=="note.txt",gate_requests
+        assert any(e.get("type")=="tool_execution_start" and e.get("toolName")=="read" for e in seen),seen
         result=next(e for e in seen if e.get("type")=="tool_execution_end")
-        assert "LAB-" in json.dumps(result),result
-        assert any(e.get("type")=="message_update" and "Receipt observed" in json.dumps(e) for e in seen)
+        assert "GATE-OK-123" in json.dumps(result),result
+        assert any(e.get("type")=="message_update" and "Read back:" in json.dumps(e) for e in seen),seen
         assert len(calls)==2,calls
         assert auth_headers==["Bearer dummy","Bearer dummy"],auth_headers
-        print("PASS: real Pi-Bolt boot, only lab_receipt exposed, actual tool result, second provider turn, streamed reply and agent_settled.")
-        print("Result:",json.dumps(result))
+
+        # Refusal: the gate blocks the call and the agent's tool result carries the reason.
+        gate_allow["value"]=False
+        send({"id":"prompt-2","type":"prompt","message":"Try reading note.txt again."})
+        until(lambda e:e.get("type")=="agent_settled")
+        assert len(gate_requests)==2,gate_requests
+        assert any("Denied by smoke test" in json.dumps(e) for e in seen),seen
+        assert len(calls)==4,calls
+        print("PASS: real Pi-Bolt boot, gate ready handshake, only read exposed, gate confirms and blocks with reason, tool result returned, second provider turn, streamed reply and agent_settled.")
+        print("Gate requests:",json.dumps(gate_requests))
     finally: proc.terminate();proc.wait(timeout=10)
 server.shutdown()

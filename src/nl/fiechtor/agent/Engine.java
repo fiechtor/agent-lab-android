@@ -21,8 +21,13 @@ final class Engine {
     }
     static final class Config {
         final String profileId, profileName, provider, base, model, key, systemPrompt, thinking;
-        Config(String id,String name,String p,String b,String m,String k,String s,String t) {
+        final List<String> tools;
+        Config(String id,String name,String p,String b,String m,String k,String s,String t,List<String> tools) {
             profileId=id; profileName=name; provider=p; base=b; model=m; key=k; systemPrompt=s; thinking=t;
+            this.tools=tools==null?Collections.<String>emptyList():new ArrayList<>(tools);
+        }
+        Config(String id,String name,String p,String b,String m,String k,String s,String t) {
+            this(id,name,p,b,m,k,s,t,null);
         }
         Config(String p,String b,String m,String k) { this("", "", p, b, m, k, Store.DEFAULT_PROMPT, Store.DEFAULT_THINKING); }
     }
@@ -236,14 +241,17 @@ final class Engine {
                 File root=new File(new File(prefix.getParentFile(),"profiles"),safeId(cfg.profileId));
                 File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
-                File extension=new File(agent,"dummy.js");
-                copy("dummy.js",extension);
+                File gate=new File(agent,"gate.js");
+                copy("gate.js",gate);
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--no-session","--provider","lab","--model",cfg.model,
-                    "--no-extensions","--no-builtin-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
-                    "-e",extension.getPath(),
+                    "--no-extensions"));
+                cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
+                cmd.addAll(Arrays.asList(
+                    "--no-skills","--no-prompt-templates","--no-context-files",
+                    "-e",gate.getPath(),
                     "--system-prompt",cfg.systemPrompt==null?"":cfg.systemPrompt
                 ));
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
@@ -274,6 +282,18 @@ final class Engine {
     synchronized void send(JSONObject command) throws IOException {
         if(closed||writer==null)throw new IOException("Engine not started");
         writer.write(command.toString()); writer.newLine(); writer.flush();
+    }
+    void respondExtension(String id,String value){
+        try{
+            JSONObject r=new JSONObject();r.put("type","extension_ui_response");r.put("id",id);r.put("value",value);
+            new Thread(()->{try{send(r);}catch(Exception e){if(!closed)listener.failure("Extension response failed: "+e.getMessage());}},"pi-ui").start();
+        }catch(Exception e){if(!closed)listener.failure("Extension response failed: "+e.getMessage());}
+    }
+    void cancelExtension(String id){
+        try{
+            JSONObject r=new JSONObject();r.put("type","extension_ui_response");r.put("id",id);r.put("cancelled",true);
+            new Thread(()->{try{send(r);}catch(Exception e){if(!closed)listener.failure("Extension response failed: "+e.getMessage());}},"pi-ui").start();
+        }catch(Exception e){if(!closed)listener.failure("Extension response failed: "+e.getMessage());}
     }
     void prompt(String text) {
         new Thread(()->{try{dns();send(object("id",UUID.randomUUID().toString(),"type","prompt","message",text));}
