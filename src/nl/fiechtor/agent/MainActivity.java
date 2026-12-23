@@ -53,9 +53,23 @@ public class MainActivity extends Activity {
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
+    private Ask asks;
+    private Ask.Request shownAsk;
+    private FrameLayout askOverlay;
+    private TextView askCountdown;
+    private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
+    private boolean resumed;
+    private List<Todos.Task> todoTasks=new ArrayList<>();
+    private boolean todoExpanded;
+    private LinearLayout todoBox;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         confirmations=new Confirmations(new Confirmations.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Confirmations.Responder(){public void answer(Confirmations.Request request,boolean allow,String reason){answerGate(request,allow,reason);}});
+        asks=new Ask(new Ask.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Ask.Responder(){public void answer(Ask.Request request,String answer,boolean cancelled){
+            if(engine==null)return;
+            if(cancelled)engine.cancelExtension(request.id);
+            else engine.respondExtension(request.id,answer);
+        }});
         prefs=getSharedPreferences("provider",MODE_PRIVATE);
         SharedPreferences saved=getSharedPreferences("agentlab",MODE_PRIVATE);
         records=saved;
@@ -113,7 +127,9 @@ public class MainActivity extends Activity {
         frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
         setContentView(frame); frame.requestApplyInsets();
         confirmOverlay=null; confirmCountdown=null;
+        askOverlay=null; askCountdown=null; todoBox=null;
         if(confirmations!=null&&confirmations.hasPending()) showConfirmSheet();
+        if(asks!=null&&asks.hasPending()) showAskSheet();
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
@@ -159,6 +175,7 @@ public class MainActivity extends Activity {
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         renderChat();
         LinearLayout bottom=column();pad(bottom,16,12);
+        todoBox=column();bottom.addView(todoBox);renderTodo();
         LinearLayout input=row();
         composer=new EditText(this);composer.setTextColor(WHITE);composer.setHintTextColor(MUTED);composer.setTextSize(15);composer.setHint("Message agent…");composer.setBackground(shape(PANEL,LINE,14));pad(composer,14,12);
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -294,7 +311,12 @@ public class MainActivity extends Activity {
         info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
         info.addView(text(state,13,WHITE,false));form.addView(info);
         space(form,14);form.addView(button("Third-party licenses",false,()->{
-            try{String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();}
+            try{
+                String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
+                notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
+                    +"\nThe full Apache-2.0 text is bundled at assets/todo/LICENSE.";
+                new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
+            }
             catch(Exception e){toast("License files are included in APK assets.");}
         }));
     }
@@ -748,6 +770,7 @@ public class MainActivity extends Activity {
     private void restart(){
         if(deleting)return;
         clearGateState();
+        todoTasks=new ArrayList<>();todoExpanded=false;renderTodo();
         openSessionPath=null;startNewSession=false;generation++;
         if(engine!=null)engine.close();
         engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;
@@ -823,12 +846,154 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if(method.equals("input")&&Grants.ASK_TAG.equals(e.optString("title"))){
+            JSONObject payload=null;
+            try{payload=new JSONObject(e.optString("placeholder",""));}catch(JSONException ignored){}
+            if(payload==null){if(engine!=null)engine.cancelExtension(id);return;}
+            ArrayList<String> choices=new ArrayList<>();
+            JSONArray raw=payload.optJSONArray("choices");
+            if(raw!=null)for(int i=0;i<raw.length();i++){
+                String choice=raw.optString(i,"");
+                if(!choice.isEmpty())choices.add(choice);
+            }
+            asks.enqueue(new Ask.Request(id,payload.optString("question",""),choices),store.confirmTimeoutSeconds);
+            syncAskUi();
+            return;
+        }
+        if(method.equals("input")&&Grants.SESSIONS_TAG.equals(e.optString("title"))){
+            handleSessionTool(id,e.optString("placeholder",""));
+            return;
+        }
         if(method.equals("select")||method.equals("confirm")||method.equals("input")||method.equals("editor")){
             if(engine!=null)engine.cancelExtension(id);
         }
     }
     private void answerGate(Confirmations.Request request,boolean allow,String reason){
         if(engine!=null)engine.respondExtension(request.id,gateAnswer(allow,reason));
+    }
+    // Reads the profile's own session files off the UI thread and answers the extension tool.
+    private void handleSessionTool(final String id,String payloadText){
+        JSONObject payload;
+        try{payload=new JSONObject(payloadText);}catch(JSONException ex){
+            if(engine!=null)engine.respondExtension(id,"Error: invalid session request.");
+            return;
+        }
+        final Store.Profile profile=store.activeProfile();
+        if(profile==null){if(engine!=null)engine.respondExtension(id,"Error: no agent profile is active.");return;}
+        final String tool=payload.optString("tool");
+        final JSONObject params=payload.optJSONObject("params");
+        final String current=currentSessionFile;
+        new Thread(()->{
+            String result;
+            try{
+                File dir=sessionDir(profile);
+                SessionIndex index=SessionIndex.load(indexFile(profile));
+                if("search_sessions".equals(tool))
+                    result=SessionReader.search(dir,index,params==null?"":params.optString("query",""),params==null?0:params.optInt("limit",0),current);
+                else if("read_session".equals(tool))
+                    result=SessionReader.read(dir,index,params==null?"":params.optString("session",""),params==null?1:params.optInt("part",1),current);
+                else result="Error: unknown session tool.";
+            }catch(Exception ex){result="Error: "+(ex.getMessage()==null?ex.getClass().getSimpleName():ex.getMessage());}
+            final String value=result;
+            runOnUiThread(()->{if(engine!=null)engine.respondExtension(id,value);});
+        },"session-tool").start();
+    }
+    private void syncAskUi(){
+        Ask.Request request=asks==null?null:asks.pending();
+        if(request==null){
+            shownAsk=null;
+            uiHandler.removeCallbacks(askTickRunnable);
+            removeAskOverlay();
+            return;
+        }
+        if(request!=shownAsk){
+            shownAsk=request;
+            showAskSheet();
+            updateAskCountdown();
+            uiHandler.removeCallbacks(askTickRunnable);
+            uiHandler.postDelayed(askTickRunnable,200);
+            if(!resumed)notifyAskAway(request);
+        }else updateAskCountdown();
+    }
+    private void tickAsk(){
+        if(asks==null||!asks.hasPending())return;
+        if(asks.tick()){syncAskUi();return;}
+        updateAskCountdown();
+        uiHandler.postDelayed(askTickRunnable,200);
+    }
+    private void updateAskCountdown(){
+        if(askCountdown==null||asks==null||!asks.hasPending())return;
+        askCountdown.setText("No answer in "+asks.remainingSeconds()+" s is taken as no answer");
+    }
+    private void removeAskOverlay(){
+        if(askOverlay!=null){
+            if(askOverlay.getParent() instanceof ViewGroup)((ViewGroup)askOverlay.getParent()).removeView(askOverlay);
+            askOverlay=null;
+        }
+        askCountdown=null;
+    }
+    private void showAskSheet(){
+        Ask.Request pending=asks==null?null:asks.pending();
+        if(frame==null||pending==null)return;
+        removeAskOverlay();
+        FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
+        ScrollView sv=new ScrollView(this);
+        LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
+        sv.addView(sheet);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        lp.setMargins(dp(8),0,dp(8),dp(8));
+        dim.addView(sv,lp);
+        frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
+        askOverlay=dim;
+        sheet.addView(text("The agent asks",11,MUTED,true));space(sheet,4);
+        sheet.addView(text(pending.question.isEmpty()?"(no question)":pending.question,18,WHITE,false));space(sheet,12);
+        for(String choice:pending.choices)
+            addFull(sheet,button(choice,false,()->{asks.answer(choice);syncAskUi();}),6);
+        EditText answer=new EditText(this);answer.setHint("Type an answer");answer.setTextColor(WHITE);answer.setHintTextColor(MUTED);
+        answer.setBackground(shape(BG,LINE,10));pad(answer,12,10);answer.setMaxLines(4);
+        answer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        addFull(sheet,answer,6);
+        addFull(sheet,button("Send answer",true,()->{
+            String typed=answer.getText().toString().trim();
+            if(typed.isEmpty()){toast("Type an answer or pick a choice");return;}
+            asks.answer(typed);syncAskUi();
+        }),6);
+        addFull(sheet,button("Dismiss",false,()->{asks.cancel();syncAskUi();}),0);
+        askCountdown=text("",12,MUTED,false);askCountdown.setGravity(Gravity.CENTER);pad(askCountdown,0,8);sheet.addView(askCountdown);
+    }
+    // #41 hooks its notification in here: the question arrived while the owner is not looking at the app.
+    private void notifyAskAway(Ask.Request request){}
+    private static List<Todos.Task> parseTasks(JSONArray array){
+        ArrayList<Todos.Task> out=new ArrayList<>();
+        if(array==null)return out;
+        for(int i=0;i<array.length();i++){
+            JSONObject task=array.optJSONObject(i);
+            if(task==null)continue;
+            out.add(new Todos.Task(task.optInt("id"),task.optString("subject",""),task.optString("status","")));
+        }
+        return out;
+    }
+    private void setTodoTasks(List<Todos.Task> tasks){
+        todoTasks=tasks==null?new ArrayList<>():tasks;
+        renderTodo();
+    }
+    private void renderTodo(){
+        if(todoBox==null)return;
+        todoBox.removeAllViews();
+        String line=Todos.line(todoTasks);
+        if(line.isEmpty())return;
+        TextView head=text((todoExpanded?"\u25BE ":"\u25B8 ")+line,12,GREEN,true);pad(head,2,6);head.setClickable(true);
+        head.setOnClickListener(v->{todoExpanded=!todoExpanded;renderTodo();});
+        todoBox.addView(head);
+        if(!todoExpanded)return;
+        for(Todos.Task task:Todos.visible(todoTasks)){
+            LinearLayout r=row();pad(r,4,3);
+            r.addView(text(Todos.mark(task),12,task.done()?GREEN:(task.active()?AMBER:MUTED),true));
+            TextView subject=text(task.subject.isEmpty()?"(untitled)":task.subject,13,task.done()?MUTED:WHITE,false);
+            subject.setMaxLines(1);subject.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(6);r.addView(subject,lp);
+            todoBox.addView(r);
+        }
     }
     private void syncConfirmationUi(){
         Confirmations.Request request=confirmations!=null?confirmations.pending():null;
@@ -878,9 +1043,13 @@ public class MainActivity extends Activity {
     }
     private void clearGateState(){
         uiHandler.removeCallbacks(confirmTickRunnable);
+        uiHandler.removeCallbacks(askTickRunnable);
         if(confirmations!=null)confirmations.clear();
+        if(asks!=null)asks.clear();
         shownGate=null;pickingRule=false;pickedArgs.clear();
+        shownAsk=null;
         removeConfirmOverlay();
+        removeAskOverlay();
     }
     private void removeConfirmOverlay(){
         if(confirmOverlay!=null){
@@ -978,6 +1147,11 @@ public class MainActivity extends Activity {
             if("boot".equals(id)){
                 JSONObject data=e.optJSONObject("data");
                 if(data!=null)currentSessionFile=data.optString("sessionFile","");
+                final String sessionFile=currentSessionFile;
+                if(!sessionFile.isEmpty()) new Thread(()->{
+                    List<Todos.Task> tasks=SessionReader.lastTodoTasks(new File(sessionFile));
+                    runOnUiThread(()->{if(sessionFile.equals(currentSessionFile)&&todoTasks.isEmpty())setTodoTasks(tasks);});
+                },"todo-restore").start();
                 if(e.optBoolean("success")){bootOk=true;maybeReady();}
                 else{starting=false;ready=false;setState("Engine check failed");append("Error",redact(e.optString("error")));}
                 return;
@@ -1002,12 +1176,18 @@ public class MainActivity extends Activity {
         }else if(type.equals("tool_execution_end")){
             JSONObject result=e.optJSONObject("result");String value=content(result);if(value.isEmpty())value=String.valueOf(e.opt("result"));
             append(e.optBoolean("isError")?"Error":"Tool result",redact(value));setState("Generating…");
+            if("todo".equals(e.optString("toolName"))&&result!=null){
+                JSONObject details=result.optJSONObject("details");
+                JSONArray tasks=details==null?null:details.optJSONArray("tasks");
+                if(tasks!=null)setTodoTasks(parseTasks(tasks));
+            }
         }else if(type.equals("agent_settled")){
             selectedMessage=-1;busy=false;setState("Engine ready");
         }
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override public void onBackPressed(){
+        if(asks!=null&&asks.hasPending()){asks.cancel();syncAskUi();return;}
         if(confirmations!=null&&confirmations.hasPending()){
             if(pickingRule){pickingRule=false;rebuildConfirmSheet();}
             else{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();}
@@ -1015,5 +1195,7 @@ public class MainActivity extends Activity {
         }
         if(settings)showChat();else super.onBackPressed();
     }
+    @Override protected void onResume(){super.onResume();resumed=true;}
+    @Override protected void onPause(){resumed=false;super.onPause();}
     @Override protected void onDestroy(){clearGateState();generation++;if(engine!=null)engine.close();super.onDestroy();}
 }
