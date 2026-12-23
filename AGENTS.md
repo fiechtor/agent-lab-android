@@ -55,14 +55,15 @@ An APK only upgrades the installed app if signed with the same key. `build.sh` g
 Every issue is picked up on a new branch in a new worktree, both named `<issue-number>-<short-kebab-desc>`:
 
 ```sh
-git worktree add .worktrees/14-droidmcp-build -b 14-droidmcp-build master
+tools/new-worktree.sh 14 droidmcp-build      # .worktrees/14-droidmcp-build
+tools/new-worktree.sh 14 droidmcp-build 1    # .worktrees/14-droidmcp-build-1
 ```
 
-When several subagents work on the same issue, the coordinating agent creates their worktrees before starting them, with a number appended to branch and worktree alike: `14-droidmcp-build-1`, `14-droidmcp-build-2`.
+The script branches from `master` and clones the untracked build inputs, including the signing key, from the main checkout.
 
-No pull requests: finished work goes straight into `master`. Work that belongs to no issue is committed on `master` directly.
+When several subagents work on the same issue, the coordinating agent creates their numbered worktrees before starting them.
 
-A new worktree has no `build/`. Before building for the phone, copy `build/debug.keystore` from the main checkout, if it has one, so the APK keeps the same signing key.
+An issue is resolved in one of two ways: a pull request that closes it (`Closes #14`), or closing it with a comment that records the outcome. The owner merges pull requests. Work that belongs to no issue is committed on `master` directly.
 
 ## Code conventions
 
