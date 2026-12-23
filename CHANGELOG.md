@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0](https://github.com/fiechtor/agent-lab-android/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### Features
+
+* add the ask tool, todo line and session tools ([5e5ca7a](https://github.com/fiechtor/agent-lab-android/commit/5e5ca7a0d06cded8af8f681cf9fa822113953e5b))
+* add the ask tool, todo line and session tools ([#42](https://github.com/fiechtor/agent-lab-android/issues/42)) ([a05c98f](https://github.com/fiechtor/agent-lab-android/commit/a05c98fda50ff52edb9fa0193af59b37c3e095be))
+* keep sessions running with a foreground service and notifications ([521681c](https://github.com/fiechtor/agent-lab-android/commit/521681c805b675d2f33808de5ae4e6af13cc7cf6))
+* keep sessions running with a foreground service and notifications ([9759a2c](https://github.com/fiechtor/agent-lab-android/commit/9759a2cc4713e11070d4c64ef928bd7f075ebe2d))
+* wire ask, todo and session tools into running sessions ([05ba797](https://github.com/fiechtor/agent-lab-android/commit/05ba797c65c207a3b6063dbabdb49d4c55209a0c))
+
+
+### Bug Fixes
+
+* declare wake lock permission ([d9d857d](https://github.com/fiechtor/agent-lab-android/commit/d9d857d189ffb60b7ea0b4fe1341662a4b7c66c4))
+* harden background sessions and notifications ([8d42f35](https://github.com/fiechtor/agent-lab-android/commit/8d42f359db7625a7b86058f87e91c96f3a4eb404))
+* hold wake lock, refresh waiting notification and write engine files atomically ([de2f29d](https://github.com/fiechtor/agent-lab-android/commit/de2f29d133f01c03196cde60b95fe047b12f1247))
+* split long session parts, gate the todo extension, show its licence ([#42](https://github.com/fiechtor/agent-lab-android/issues/42)) ([f67a816](https://github.com/fiechtor/agent-lab-android/commit/f67a816ebaddcd28817a7fb8ddfc4ab7fa7c960f))
+
 ## [0.3.0](https://github.com/fiechtor/agent-lab-android/compare/v0.2.0...v0.3.0) (2026-12-23)
 
 
