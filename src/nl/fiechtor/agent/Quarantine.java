@@ -43,7 +43,6 @@ final class Quarantine {
     Item put(File source, String kind, String label, Map<String,String> extra, long now) throws IOException {
         if (!source.exists() && !Files.isSymbolicLink(source.toPath()))
             throw new IOException("Nothing to quarantine: " + source.getName());
-        if (!sameStore(source, root)) throw new IOException("Quarantine is on another file system.");
         String id = now + "-" + Long.toHexString(UUID.randomUUID().getMostSignificantBits() & 0xffffffffL);
         File dir = new File(root, id);
         if (!dir.mkdirs()) throw new IOException("Could not create quarantine entry.");
@@ -57,7 +56,7 @@ final class Quarantine {
         try {
             // The manifest goes first: a crash then leaves a listed entry, not an unreadable orphan.
             writeManifest(dir, manifest);
-            Files.move(source.toPath(), new File(dir, PAYLOAD).toPath());
+            move(source.toPath(), new File(dir, PAYLOAD).toPath());
         } catch (IOException | RuntimeException e) {
             deleteTree(dir);
             throw e instanceof IOException ? (IOException) e : new IOException(e);
@@ -93,12 +92,10 @@ final class Quarantine {
         File payload = item.payload();
         if (!payload.exists() && !Files.isSymbolicLink(payload.toPath()))
             throw new IOException("Quarantined files are missing.");
-        if (!sameStore(target.getParentFile() == null ? target : target.getParentFile(), root))
-            throw new IOException("Target is on another file system.");
         File parent = target.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs())
             throw new IOException("Could not create the target folder.");
-        Files.move(payload.toPath(), target.toPath());
+        move(payload.toPath(), target.toPath());
         Files.deleteIfExists(new File(item.dir, MANIFEST).toPath());
         Files.deleteIfExists(item.dir.toPath());
     }
@@ -154,15 +151,13 @@ final class Quarantine {
             manifest.store(out, null);
         }
     }
-    // Refuses a move that would make Files.move copy instead of rename, since a copy could follow links.
-    private static boolean sameStore(File source, File root) throws IOException {
-        Path a = nearestExisting(source.toPath());
-        Path b = nearestExisting(root.toPath());
-        return a == null || b == null || Files.getFileStore(a).equals(Files.getFileStore(b));
-    }
-    private static Path nearestExisting(Path path) {
-        Path p = path;
-        while (p != null && !Files.exists(p, LinkOption.NOFOLLOW_LINKS)) p = p.getParent();
-        return p;
+    // A rename only: an atomic move never falls back to a recursive copy, which could follow links.
+    // Android's SELinux denies getFileStore on app data, so the file system is not inspected directly.
+    private static void move(Path from, Path to) throws IOException {
+        try {
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            throw new IOException("Quarantine and its data must be on the same file system.", e);
+        }
     }
 }
