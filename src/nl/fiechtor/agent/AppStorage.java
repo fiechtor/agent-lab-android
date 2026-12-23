@@ -1,6 +1,8 @@
 package nl.fiechtor.agent;
 
 import android.content.SharedPreferences;
+import java.util.Map;
+import java.util.Set;
 
 // Android backing for the pure-Java record store.
 final class AppStorage {
@@ -8,25 +10,16 @@ final class AppStorage {
         private final SharedPreferences prefs;
         Prefs(SharedPreferences prefs) { this.prefs = prefs; }
         public String get(String key, String def) { return prefs.getString(key, def); }
-        public void put(String key, String value) { if(!prefs.edit().putString(key, value).commit()) throw new IllegalStateException("Could not save settings"); }
-        public void remove(String key) { if(!prefs.edit().remove(key).commit()) throw new IllegalStateException("Could not save settings"); }
+        public void commit(Map<String,String> puts, Set<String> removals) {
+            SharedPreferences.Editor editor = prefs.edit();
+            for (Map.Entry<String,String> entry : puts.entrySet()) editor.putString(entry.getKey(), entry.getValue());
+            for (String key : removals) editor.remove(key);
+            if (!editor.commit()) throw new IllegalStateException("Could not save settings");
+        }
     }
     static final class Keys implements Store.Secrets {
         private final SecretStore store = new SecretStore();
-        public void save(Store.Bytes bytes, String slot, String value) throws Exception {
-            if (value == null || value.isEmpty()) {
-                bytes.remove(slot + "_iv");
-                bytes.remove(slot + "_data");
-                return;
-            }
-            String[] pair = store.encrypt(value);
-            bytes.put(slot + "_iv", pair[0]);
-            bytes.put(slot + "_data", pair[1]);
-        }
-        public String load(Store.Bytes bytes, String slot) throws Exception {
-            String data = bytes.get(slot + "_data", "");
-            if (data.isEmpty()) return "";
-            return store.decrypt(bytes.get(slot + "_iv", ""), data);
-        }
+        public String[] encrypt(String value) throws Exception { return store.encrypt(value); }
+        public String decrypt(String iv, String data) throws Exception { return store.decrypt(iv, data); }
     }
 }

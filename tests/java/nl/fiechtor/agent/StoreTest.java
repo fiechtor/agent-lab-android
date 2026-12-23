@@ -15,29 +15,32 @@ public class StoreTest {
 
     static final class MapBytes implements Store.Bytes {
         final LinkedHashMap<String, String> map = new LinkedHashMap<>();
+        int commits = 0;
+        boolean failCommit = false;
         public String get(String key, String def) { return map.containsKey(key) ? map.get(key) : def; }
-        public void put(String key, String value) { map.put(key, value); }
-        public void remove(String key) { map.remove(key); }
-    }
-    static final class FakeSecrets implements Store.Secrets {
-        public void save(Store.Bytes bytes, String slot, String value) {
-            if (value == null || value.isEmpty()) {
-                bytes.remove(slot + "_iv");
-                bytes.remove(slot + "_data");
-                return;
+        public void commit(Map<String, String> puts, Set<String> removals) {
+            if (failCommit) {
+                failCommit = false;
+                throw new IllegalStateException("commit failed");
             }
-            bytes.put(slot + "_iv", "iv");
-            bytes.put(slot + "_data", Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)));
+            commits++;
+            for (Map.Entry<String, String> entry : puts.entrySet()) map.put(entry.getKey(), entry.getValue());
+            for (String key : removals) map.remove(key);
         }
-        public String load(Store.Bytes bytes, String slot) {
-            String data = bytes.get(slot + "_data", "");
-            if (data.isEmpty()) return "";
+    }
+    static class FakeSecrets implements Store.Secrets {
+        public String[] encrypt(String value) {
+            return new String[]{"iv", Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8))};
+        }
+        public String decrypt(String iv, String data) {
             return new String(Base64.getDecoder().decode(data), StandardCharsets.UTF_8);
         }
     }
-    static final class BrokenSecrets implements Store.Secrets {
-        public void save(Store.Bytes bytes, String slot, String value) { throw new IllegalStateException("broken"); }
-        public String load(Store.Bytes bytes, String slot) { throw new IllegalStateException("broken"); }
+    static final class FailEncryptSecrets extends FakeSecrets {
+        public String[] encrypt(String value) { throw new IllegalStateException("encrypt failed"); }
+    }
+    static final class ThrowingDecryptSecrets extends FakeSecrets {
+        public String decrypt(String iv, String data) { throw new IllegalStateException("decrypt failed"); }
     }
 
     public static void main(String[] args) throws Exception {
@@ -46,7 +49,12 @@ public class StoreTest {
         providerAndProfileCrud();
         validation();
         engineFiles();
-        brokenKeyOnUpgrade();
+        failedDecryptPersistsAcrossReload();
+        unreadableStoredKeyIsPersistedAndCleared();
+        failedKeyWriteRecoversFromLegacy();
+        retryDoesNotOverwriteOwnerSavedKey();
+        unwritableUpdateKeepsOldKey();
+        commitFailureLeavesOldProvider();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -56,6 +64,7 @@ public class StoreTest {
         Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
             "openai/gpt-4.1-mini", "sk-secret", false);
         Store store = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "upgrade commits the whole record set once");
         equal(1, store.providers.size(), "one provider from today's settings");
         Store.Provider provider = store.providers.get(0);
         equal("OpenRouter", provider.preset, "legacy provider preset");
@@ -70,8 +79,11 @@ public class StoreTest {
         equal(Store.DEFAULT_PROMPT, profile.systemPrompt, "default system prompt");
         equal(profile.id, store.activeProfileId, "default profile is active");
         check(!bytes.map.toString().contains("sk-secret"), "raw stored data does not contain the key");
+        check(bytes.map.containsKey("provider." + provider.id + ".key_iv")
+            && bytes.map.containsKey("provider." + provider.id + ".key_data"), "key pair written in the same commit");
 
         Store again = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "reload writes nothing");
         equal(1, again.providers.size(), "reload does not duplicate providers");
         equal(1, again.profiles.size(), "reload does not duplicate profiles");
         equal("sk-secret", again.providers.get(0).key, "key survives reload");
@@ -81,6 +93,7 @@ public class StoreTest {
     static void freshInstall() {
         MapBytes bytes = new MapBytes();
         Store store = Store.load(bytes, new FakeSecrets(), null);
+        equal(1, bytes.commits, "fresh install records schema once");
         check(store.providers.isEmpty(), "fresh install has no providers");
         check(store.profiles.isEmpty(), "fresh install has no profiles");
         check(store.activeProfile() == null, "fresh install has no active profile");
@@ -91,27 +104,46 @@ public class StoreTest {
         MapBytes bytes = new MapBytes();
         FakeSecrets secrets = new FakeSecrets();
         Store store = Store.load(bytes, secrets, null);
+        int before = bytes.commits;
         Store.Provider provider = store.addProvider("OpenCode Go", "https://opencode.ai/inference/go/openai/v1/", "k2");
+        equal(before + 1, bytes.commits, "adding a provider and key is one commit");
         equal("OpenCode Go", provider.preset, "provider preset saved");
         equal("https://opencode.ai/inference/go/openai/v1", provider.base, "trailing slash stripped");
         check(!bytes.map.toString().contains("k2"), "key is not stored as plain text");
+        check(bytes.map.containsKey("provider." + provider.id + ".key_iv")
+            && bytes.map.containsKey("provider." + provider.id + ".key_data"), "new key pair written together");
+
+        before = bytes.commits;
         Store.Profile profile = store.addProfile("Work", "Be brief.", provider.id, "kimi-k3", "high");
+        equal(before + 1, bytes.commits, "adding the first profile and active pointer is one commit");
         equal(profile.id, store.activeProfileId, "first profile becomes active");
+        before = bytes.commits;
         Store.Profile second = store.addProfile("Other", "", provider.id, "other-model", "off");
+        equal(before + 1, bytes.commits, "adding a second profile is one commit");
         equal(profile.id, store.activeProfileId, "adding a second profile keeps the active one");
 
+        before = bytes.commits;
         Store reloaded = Store.load(bytes, secrets, null);
+        equal(before, bytes.commits, "reload writes nothing");
         equal(2, reloaded.profiles.size(), "two profiles reload");
         equal("kimi-k3", reloaded.findProfile(profile.id).model, "profile model reloads");
         equal("high", reloaded.findProfile(profile.id).thinking, "profile thinking reloads");
         equal("k2", reloaded.findProvider(provider.id).key, "provider key reloads");
 
+        before = bytes.commits;
         reloaded.updateProvider(provider.id, "Custom", "https://example.com/v1", "");
+        equal(before + 1, bytes.commits, "provider fields and key removal are one commit");
         equal("Custom", reloaded.findProvider(provider.id).preset, "provider updated");
         equal("", reloaded.findProvider(provider.id).key, "cleared key stays empty");
+        check(!bytes.map.containsKey("provider." + provider.id + ".key_iv")
+            && !bytes.map.containsKey("provider." + provider.id + ".key_data"), "cleared key pair removed together");
 
+        before = bytes.commits;
         reloaded.updateProfile(second.id, "Renamed", "New prompt.", provider.id, "model-2", "low");
+        equal(before + 1, bytes.commits, "updating a profile is one commit");
+        before = bytes.commits;
         reloaded.setActiveProfile(second.id);
+        equal(before + 1, bytes.commits, "changing active profile is one commit");
         Store finalStore = Store.load(bytes, secrets, null);
         equal(second.id, finalStore.activeProfileId, "active profile persisted");
         equal("Renamed", finalStore.findProfile(second.id).name, "profile update persisted");
@@ -167,12 +199,134 @@ public class StoreTest {
         check(EngineFiles.settingsJson("m", "bogus").contains("\"defaultThinkingLevel\": \"medium\""), "settings.json invalid level falls back");
     }
 
-    static void brokenKeyOnUpgrade() {
+    static void failedDecryptPersistsAcrossReload() {
         MapBytes bytes = new MapBytes();
-        Store store = Store.load(bytes, new BrokenSecrets(),
-            new Store.Legacy(true, "OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "secret", false));
-        equal(1, store.providers.size(), "provider still upgraded when key storage fails");
-        equal("", store.providers.get(0).key, "unavailable key becomes blank");
-        check(store.providers.get(0).keyError, "key error is surfaced");
+        FakeSecrets secrets = new FakeSecrets();
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "", true);
+        Store first = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "upgrade with unreadable legacy key is one commit");
+        check(first.providers.get(0).keyError, "unreadable legacy key is marked unavailable");
+        equal("", first.providers.get(0).key, "unreadable legacy key is not invented");
+        equal("1", bytes.map.get("provider.legacy-p.key_error"), "key error marker is persisted");
+        equal("2", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
+
+        Store again = Store.load(bytes, secrets, legacy);
+        check(again.providers.get(0).keyError, "key error survives a restart");
+        equal("", again.providers.get(0).key, "key stays empty while still unavailable");
+        equal(1, bytes.commits, "a persisted error marker needs no extra write");
+    }
+
+    static void unreadableStoredKeyIsPersistedAndCleared() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets good = new FakeSecrets();
+        Store store = Store.load(bytes, good, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk-secret");
+        Store loaded = Store.load(bytes, new ThrowingDecryptSecrets(), null);
+        check(loaded.findProvider(provider.id).keyError, "unreadable stored key is marked unavailable");
+        equal("", loaded.findProvider(provider.id).key, "unreadable stored key is not silently blank");
+        equal("1", bytes.map.get("provider." + provider.id + ".key_error"), "read failure marker is persisted");
+        Store brokenAgain = Store.load(bytes, new ThrowingDecryptSecrets(), null);
+        check(brokenAgain.findProvider(provider.id).keyError, "read failure survives restart");
+        Store recovered = Store.load(bytes, good, null);
+        check(!recovered.findProvider(provider.id).keyError, "readable key clears the error");
+        equal("sk-secret", recovered.findProvider(provider.id).key, "stored key still readable");
+        check(!bytes.map.containsKey("provider." + provider.id + ".key_error"), "stale error marker is cleared");
+    }
+
+    static void failedKeyWriteRecoversFromLegacy() throws Exception {
+        MapBytes bytes = new MapBytes();
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "sk-old", false);
+        Store failed = Store.load(bytes, new FailEncryptSecrets(), legacy);
+        equal(1, bytes.commits, "failed key write still commits one complete record set");
+        check(failed.providers.get(0).keyError, "failed key write is marked unavailable");
+        equal("", failed.providers.get(0).key, "failed key write is not reported as saved");
+        equal("1", bytes.map.get("provider.legacy-p.key_error"), "failed key write marker is persisted");
+        equal("2", bytes.map.get("schema"), "schema is written with the failed key");
+        check(!bytes.map.containsKey("provider.legacy-p.key_data"), "no partial key data is stored");
+
+        FakeSecrets good = new FakeSecrets();
+        int before = bytes.commits;
+        Store recovered = Store.load(bytes, good, legacy);
+        equal(before + 1, bytes.commits, "legacy retry saves key atomically");
+        check(!recovered.providers.get(0).keyError, "legacy retry clears the error");
+        equal("sk-old", recovered.providers.get(0).key, "legacy key is recovered");
+        check(!bytes.map.containsKey("provider.legacy-p.key_error"), "recovered key clears the error marker");
+        Store reloaded = Store.load(bytes, good, legacy);
+        check(!reloaded.providers.get(0).keyError, "recovered key stays available");
+        equal("sk-old", reloaded.providers.get(0).key, "recovered key survives restart");
+    }
+
+    static void retryDoesNotOverwriteOwnerSavedKey() throws Exception {
+        MapBytes bytes = new MapBytes();
+        Store.Legacy legacyOld = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "sk-old", false);
+        Store failed = Store.load(bytes, new FailEncryptSecrets(), legacyOld);
+        equal("legacy-p", failed.providers.get(0).id, "migrated provider id");
+
+        FakeSecrets good = new FakeSecrets();
+        Store owner = Store.load(bytes, good, new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "", true));
+        check(owner.providers.get(0).keyError, "unavailable legacy key leaves the warning in place");
+        owner.updateProvider("legacy-p", "OpenRouter", "https://openrouter.ai/api/v1", "sk-new");
+        check(!owner.providers.get(0).keyError, "owner saving a key clears the error");
+
+        Store after = Store.load(bytes, good, legacyOld);
+        equal("sk-new", after.providers.get(0).key, "legacy retry does not overwrite the owner's key");
+        check(!after.providers.get(0).keyError, "owner's key stays available");
+
+        // Even when the owner's saved key later fails to decrypt, the legacy copy must not replace it.
+        String savedData = bytes.map.get("provider.legacy-p.key_data");
+        Store unreadable = Store.load(bytes, new ThrowingDecryptSecrets(), legacyOld);
+        check(unreadable.providers.get(0).keyError, "unreadable owner's key is marked unavailable");
+        equal("", unreadable.providers.get(0).key, "unreadable owner's key is not replaced by legacy");
+        equal(savedData, bytes.map.get("provider.legacy-p.key_data"), "legacy retry did not overwrite stored key data");
+        equal("1", bytes.map.get("provider.legacy-p.key_error"), "unreadable owner's key marker is persisted");
+        Store back = Store.load(bytes, good, legacyOld);
+        equal("sk-new", back.providers.get(0).key, "owner's saved key decrypts again later");
+        check(!back.providers.get(0).keyError, "owner's key becomes available again");
+    }
+
+    static void unwritableUpdateKeepsOldKey() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets good = new FakeSecrets();
+        Store store = Store.load(bytes, good, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "old-key");
+        Store failing = Store.load(bytes, new FailEncryptSecrets(), null);
+        int before = bytes.commits;
+        boolean threw = false;
+        try {
+            failing.updateProvider(provider.id, "OpenRouter", "https://new.example.com/v1", "new-key");
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        check(threw, "unwritable key fails the update instead of dropping it");
+        equal(before, bytes.commits, "failed update commits nothing");
+        equal("old-key", failing.findProvider(provider.id).key, "in-memory key unchanged");
+        equal("https://openrouter.ai/api/v1", failing.findProvider(provider.id).base, "in-memory base unchanged");
+        Store reloaded = Store.load(bytes, good, null);
+        equal("old-key", reloaded.findProvider(provider.id).key, "old key survives failed update");
+        equal("https://openrouter.ai/api/v1", reloaded.findProvider(provider.id).base, "old base survives failed update");
+    }
+
+    static void commitFailureLeavesOldProvider() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "old-key");
+        bytes.failCommit = true;
+        boolean threw = false;
+        try {
+            store.updateProvider(provider.id, "Custom", "https://example.com/v1", "new-key");
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        check(threw, "failed commit surfaces an error");
+        equal("old-key", store.findProvider(provider.id).key, "memory is unchanged after failed commit");
+        equal("OpenRouter", store.findProvider(provider.id).preset, "preset unchanged after failed commit");
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal("old-key", reloaded.findProvider(provider.id).key, "persisted key unchanged after failed commit");
+        equal("OpenRouter", reloaded.findProvider(provider.id).preset, "persisted preset unchanged after failed commit");
     }
 }

@@ -17,6 +17,7 @@ import java.util.Locale;
 
 public class MainActivity extends Activity {
     private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,SELECTED=0xff21362c;
+    private static final String KEY_WARNING="Stored key unavailable — configure again";
     private LinearLayout root,chatList;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant;
@@ -46,7 +47,7 @@ public class MainActivity extends Activity {
             store=Store.load(new AppStorage.Prefs(saved),new AppStorage.Keys(),legacy);
             Store.Profile active=store.activeProfile();
             Store.Provider provider=store.providerFor(active);
-            if(provider!=null&&provider.keyError)state="Stored key unavailable — configure again";
+            if(provider!=null&&provider.keyError)state=KEY_WARNING;
             config=configFor(active);
         }catch(Exception e){state="Stored settings unavailable";}
         showChat();
@@ -87,8 +88,14 @@ public class MainActivity extends Activity {
     private Engine.Config configFor(Store.Profile p){
         if(p==null)return null;
         Store.Provider provider=store.providerFor(p);
-        if(provider==null||p.model==null||p.model.isEmpty())return null;
+        if(provider==null||provider.keyError||p.model==null||p.model.isEmpty())return null;
         return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking);
+    }
+    private boolean activeKeyUnavailable(){
+        if(store==null)return false;
+        Store.Profile active=store.activeProfile();
+        Store.Provider provider=store.providerFor(active);
+        return provider!=null&&provider.keyError;
     }
     private void showChat(){
         settings=false;base();
@@ -102,7 +109,7 @@ public class MainActivity extends Activity {
         marginLeft(header,button("Settings",false,()->{if(busy){toast("Stop the current response first");return;}showSettings();}),8);
         root.addView(header);
         LinearLayout runtime=row();pad(runtime,20,10);runtime.setBackgroundColor(PANEL);
-        status=text(state,13,ready?GREEN:MUTED,false);expand(runtime,status);
+        status=text(state,13,ready?GREEN:(activeKeyUnavailable()?RED:MUTED),false);expand(runtime,status);
         TextView tool=text("1 LOCAL TOOL",11,GREEN,true);runtime.addView(tool);root.addView(runtime);
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         chatList=column();pad(chatList,18,16);scroll.addView(chatList);
@@ -159,7 +166,7 @@ public class MainActivity extends Activity {
         Entry e=entries.get(selectedMessage);e.text+=d;
         if(!settings&&currentAssistant!=null){currentAssistant.setText(e.text);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
     }
-    private void setState(String s){state=s;if(!settings&&status!=null){status.setText(s);status.setTextColor(ready?GREEN:MUTED);}updateControls();}
+    private void setState(String s){if(activeKeyUnavailable())s=KEY_WARNING;state=s;if(!settings&&status!=null){status.setText(s);status.setTextColor(ready?GREEN:(activeKeyUnavailable()?RED:MUTED));}updateControls();}
     private void updateControls(){
         if(settings||send==null)return;
         send.setVisibility(busy?View.GONE:View.VISIBLE);stop.setVisibility(busy?View.VISIBLE:View.GONE);
@@ -197,7 +204,7 @@ public class MainActivity extends Activity {
         else for(Store.Provider p:store.providers){
             LinearLayout c=card();
             c.addView(text(p.preset,16,WHITE,true));space(c,4);
-            TextView sub=text(p.base,12,MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
+            TextView sub=text(p.base+(p.keyError?" · Key unavailable":""),12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
             c.setOnClickListener(v->showProviderForm(p.id));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(c,lp);
         }
@@ -256,6 +263,7 @@ public class MainActivity extends Activity {
         LinearLayout presets=row();form.addView(presets);space(form,16);
         EditText url=field(form,"Base URL","https://api.example.com/v1",existing==null?Store.presetBase(providers[choice[0]]):existing.base,false);
         EditText key=field(form,"API key","Paste your provider key",existing==null?"":existing.key,true);
+        if(existing!=null&&existing.keyError){form.addView(text("Stored key is unavailable. Enter it again or leave blank for a keyless endpoint.",12,RED,false));space(form,10);}
         TextView[] chips=new TextView[providers.length];
         for(int i=0;i<providers.length;i++){
             final int index=i;
