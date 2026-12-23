@@ -12,14 +12,22 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
+  - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
+  - `SessionNotices.java`: pure-Java notification wording and visibility decisions.
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
-  - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC).
+  - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
+  - `SessionManager.java` and `SessionRuntime.java`: open sessions, per-session engines, running limit, confirmation ticks, foreground service and notifications.
+  - `AgentService.java`: special-use foreground service keeping sessions alive in the background, holding one non-reference-counted partial wake lock (with a renewed safety timeout) while any session is active.
+  - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation/ask notices.
+  - `SessionWake.java`: pure-Java wake-lock policy (acquire, periodic renewal, idempotent release).
+  - `AtomicFiles.java`: pure-Java temp-file and atomic-rename writes for engine assets and config.
   - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
+  - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `SecretStore.java`: Keystore encryption of provider keys.
 - `assets/gate.js`: the Pi extension that checks every tool call with the app and signals readiness. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
@@ -27,7 +35,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries and engine files; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
 
 ## Build
 

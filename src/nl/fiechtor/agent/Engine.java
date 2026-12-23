@@ -50,8 +50,7 @@ final class Engine {
         JSONObject j=new JSONObject(); for(int i=0;i<fields.length;i+=2) j.put((String)fields[i],fields[i+1]); return j;
     }
     static void put(File f,String s) throws IOException {
-        f.getParentFile().mkdirs();
-        try(FileOutputStream stream=new FileOutputStream(f)) { stream.write(s.getBytes(StandardCharsets.UTF_8)); }
+        AtomicFiles.write(f,s);
     }
     static String read(InputStream is) throws IOException {
         try(InputStream in=is;ByteArrayOutputStream out=new ByteArrayOutputStream()) {
@@ -60,10 +59,7 @@ final class Engine {
         }
     }
     private void copy(String asset,File dest) throws IOException {
-        dest.getParentFile().mkdirs();
-        try(InputStream in=app.getAssets().open(asset);OutputStream out=new FileOutputStream(dest)) {
-            byte[] buf=new byte[32768]; int n; while((n=in.read(buf))!=-1) out.write(buf,0,n);
-        }
+        try(InputStream in=app.getAssets().open(asset)) { AtomicFiles.copy(in,dest); }
     }
     // Copies a whole asset directory (the vendored todo extension), keeping its layout.
     private void copyTree(String assetDir,File dest) throws IOException {
@@ -342,13 +338,26 @@ final class Engine {
     }
     // Bounded wait for the child to exit, so its session file is no longer written when it is moved.
     // Call off the UI thread: it can block for a few seconds.
+    private Thread closer;
     void closeAndWait(){
-        Process p=detach();
-        if(p==null)return;
+        Process p;
+        synchronized(this){
+            p=detach();
+            if(p!=null)closer=Thread.currentThread();
+        }
+        if(p==null){
+            Thread waiting;
+            synchronized(this){waiting=closer;}
+            if(waiting!=null&&waiting!=Thread.currentThread()){
+                try{waiting.join(6000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            }
+            return;
+        }
         p.destroy();
         try{
             if(!p.waitFor(3,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(2,TimeUnit.SECONDS);}
         }catch(InterruptedException e){Thread.currentThread().interrupt();}
+        synchronized(this){if(closer==Thread.currentThread())closer=null;}
     }
     private synchronized Process detach(){
         closed=true;

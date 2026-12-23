@@ -1,6 +1,7 @@
 package nl.fiechtor.agent;
 
 import android.app.*;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.Context;
 import android.graphics.Color;
@@ -24,52 +25,62 @@ import java.util.*;
 public class MainActivity extends Activity {
     private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
+    static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH";
     private FrameLayout frame;
-    private LinearLayout root,chatList;
+    private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
-    private TextView status,modelLabel,send,stop,currentAssistant;
+    private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
     private EditText composer;
     private SharedPreferences prefs, records;
     private Store store;
-    private Engine engine;
-    private Engine.Config config;
+    private SessionManager sessions;
+    private SessionRuntime runtime;
+    private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
-    private String currentSessionFile="";
-    private String openSessionPath=null;
-    private boolean startNewSession=false;
+    private String currentSessionPath="";
+    private boolean newSessionSelected=false;
     private boolean deleting=false;
     private int retentionDays;
-    private boolean ready,busy,settings,starting,authTesting,gateReady,bootOk;
-    private int generation;
+    private boolean settings,authTesting;
     private int selectedMessage=-1;
     private String state="Not configured";
-    private final ArrayList<Entry> entries=new ArrayList<>();
-    private static class Entry{String role,text;Entry(String r,String t){role=r;text=t;}}
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
-    private Confirmations confirmations;
     private Confirmations.Request shownGate;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
     private boolean pickingRule;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
-    private Ask asks;
     private Ask.Request shownAsk;
     private FrameLayout askOverlay;
     private TextView askCountdown;
     private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
-    private boolean resumed;
-    private List<Todos.Task> todoTasks=new ArrayList<>();
-    private boolean todoExpanded;
     private LinearLayout todoBox;
+    private final SessionManager.Observer sessionObserver=new SessionManager.Observer(){
+        public void runtimeChanged(SessionRuntime r){
+            if(runtime==r){
+                if(r.sessionPath!=null&&!r.sessionPath.isEmpty()){currentSessionPath=r.sessionPath;newSessionSelected=false;}
+                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();}
+                updateBanner();
+            }else updateBanner();
+        }
+        public void runtimeDelta(SessionRuntime r){
+            if(runtime!=r||settings)return;
+            if(r.streamingIndex>=0&&currentAssistant!=null&&selectedMessage==r.streamingIndex){
+                currentAssistant.setText(r.entries.get(r.streamingIndex).text);
+                if(scroll!=null)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+            }else renderChat();
+        }
+        public void sessionsChanged(){
+            if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
+            if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
+            updateBanner();
+            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
+        }
+    };
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        confirmations=new Confirmations(new Confirmations.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Confirmations.Responder(){public void answer(Confirmations.Request request,boolean allow,String reason){answerGate(request,allow,reason);}});
-        asks=new Ask(new Ask.Clock(){public long nowMs(){return SystemClock.elapsedRealtime();}},new Ask.Responder(){public void answer(Ask.Request request,String answer,boolean cancelled){
-            if(engine==null)return;
-            if(cancelled)engine.cancelExtension(request.id);
-            else engine.respondExtension(request.id,answer);
-        }});
+        sessions=SessionManager.INSTANCE;
         prefs=getSharedPreferences("provider",MODE_PRIVATE);
         SharedPreferences saved=getSharedPreferences("agentlab",MODE_PRIVATE);
         records=saved;
@@ -88,10 +99,24 @@ public class MainActivity extends Activity {
             Store.Profile active=store.activeProfile();
             Store.Provider provider=store.providerFor(active);
             if(provider!=null&&provider.keyError)state=KEY_WARNING;
-            config=configFor(active);
         }catch(Exception e){state="Stored settings unavailable";}
+        sessions.init(this,store);
+        sessions.attachObserver(sessionObserver);
+        Intent launch=getIntent();
+        String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
+        String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
+        if(launchProfile!=null&&store.findProfile(launchProfile)!=null){try{store.setActiveProfile(launchProfile);}catch(Exception ignored){}}
+        Store.Profile launchActive=store.activeProfile();
+        currentSessionPath=launchSession!=null&&sessions.isSessionPath(launchActive==null?"":launchActive.id,launchSession)?launchSession:"";
+        newSessionSelected=false;
+        if(activeKeyUnavailable())state=KEY_WARNING;
+        openCurrentSelection();
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED
+            &&!records.getBoolean("asked_notifications",false)){
+            records.edit().putBoolean("asked_notifications",true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
+        }
         showChat();
-        if(config!=null) startEngine();
     }
     private int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     private GradientDrawable shape(int color,int border,int radius){
@@ -126,10 +151,12 @@ public class MainActivity extends Activity {
         root=column();root.setBackgroundColor(BG);
         frame.addView(root,new FrameLayout.LayoutParams(-1,-1));
         setContentView(frame); frame.requestApplyInsets();
-        confirmOverlay=null; confirmCountdown=null;
-        askOverlay=null; askCountdown=null; todoBox=null;
-        if(confirmations!=null&&confirmations.hasPending()) showConfirmSheet();
-        if(asks!=null&&asks.hasPending()) showAskSheet();
+        uiHandler.removeCallbacks(confirmTickRunnable);
+        uiHandler.removeCallbacks(askTickRunnable);
+        shownGate=null;pickingRule=false;pickedArgs.clear();
+        shownAsk=null;
+        confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
+        bannerRow=null; bannerLabel=null; bannerRuntime=null;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
@@ -137,17 +164,70 @@ public class MainActivity extends Activity {
     private SessionIndex indexFor(Store.Profile p){return SessionIndex.load(indexFile(p));}
     private void saveIndex(Store.Profile p,SessionIndex index){try{index.save(indexFile(p));}catch(IOException ignored){}}
     private String date(long time){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(time));}
-    private Engine.Config configFor(Store.Profile p){
-        if(p==null)return null;
-        Store.Provider provider=store.providerFor(p);
-        if(provider==null||provider.keyError||p.model==null||p.model.isEmpty())return null;
-        String resume=openSessionPath;
-        if(resume==null&&!startNewSession&&currentSessionFile!=null&&!currentSessionFile.isEmpty()
-            &&new File(currentSessionFile).isFile())resume=currentSessionFile;
-        boolean last=false;
-        if(resume==null&&!startNewSession)last=!indexFor(p).scan(sessionDir(p)).isEmpty();
-        return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking,
-            Grants.grantedTools(p),sessionDir(p).getPath(),resume,last);
+    private SessionRuntime currentConfirmationsRuntime(){return runtime!=null&&!runtime.closed?runtime:null;}
+    private Confirmations currentConfirmations(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.confirmations;}
+    private Ask currentAsks(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.asks;}
+    private void resetConfirmUiState(){
+        uiHandler.removeCallbacks(confirmTickRunnable);
+        shownGate=null;pickingRule=false;pickedArgs.clear();
+        removeConfirmOverlay();
+        uiHandler.removeCallbacks(askTickRunnable);
+        shownAsk=null;
+        removeAskOverlay();
+    }
+    private void openCurrentSelection(){
+        resetConfirmUiState();
+        Store.Profile active=store==null?null:store.activeProfile();
+        if(active==null){runtime=null;state=activeKeyUnavailable()?KEY_WARNING:"Not configured";sessions.focus(null);sessions.setLooking(null);return;}
+        SessionRuntime next;
+        if(newSessionSelected)next=sessions.openNew(active.id);
+        else if(currentSessionPath!=null&&!currentSessionPath.isEmpty())next=sessions.openExisting(active.id,currentSessionPath);
+        else next=sessions.openForProfile(active.id);
+        runtime=next;
+        if(next==null){state=activeKeyUnavailable()?KEY_WARNING:"Not configured";sessions.focus(null);sessions.setLooking(null);return;}
+        currentSessionPath=next.sessionPath==null?"":next.sessionPath;
+        newSessionSelected=next.sessionPath==null;
+        selectedMessage=next.streamingIndex;
+        sessions.focus(next);
+        if(!settings)sessions.setLooking(next);
+    }
+    private void setRuntime(SessionRuntime next){
+        resetConfirmUiState();
+        runtime=next;
+        selectedMessage=next==null?-1:next.streamingIndex;
+        if(next!=null){
+            currentSessionPath=next.sessionPath==null?"":next.sessionPath;
+            newSessionSelected=next.sessionPath==null;
+            sessions.focus(next);
+            if(!settings)sessions.setLooking(next);
+        }else{
+            sessions.focus(null);
+            sessions.setLooking(null);
+        }
+    }
+    private String runtimeState(){
+        if(runtime!=null){
+            if(runtime.status!=null&&!runtime.status.isEmpty())return runtime.status;
+            return runtime.ready?"Engine ready":(runtime.starting?"Starting engine…":"Engine");
+        }
+        if(activeKeyUnavailable())return KEY_WARNING;
+        return state;
+    }
+    private void updateStatus(){
+        if(status==null)return;
+        String s=runtimeState();status.setText(s);
+        boolean bad=activeKeyUnavailable()||s.contains("error")||s.contains("Error")||s.contains("timeout")||s.contains("failed")||s.contains("not loaded");
+        boolean good=runtime!=null&&(runtime.ready||runtime.running||runtime.queued)&&!activeKeyUnavailable();
+        status.setTextColor(bad?RED:(good?GREEN:MUTED));
+    }
+    private void applyProfileChange(String profileId,boolean restartRunning,Runnable after){
+        deleting=true;resetConfirmUiState();
+        sessions.applyProfileChange(profileId,restartRunning,()->{
+            deleting=false;
+            if(runtime==null||runtime.closed)openCurrentSelection();
+            else sessions.focus(runtime);
+            if(after!=null)after.run();
+        });
     }
     private boolean activeKeyUnavailable(){
         if(store==null)return false;
@@ -163,13 +243,16 @@ public class MainActivity extends Activity {
         Store.Profile active=store.activeProfile();
         modelLabel=text(active==null?"Pi-Bolt · No profile":"Pi-Bolt · "+active.name+" · "+active.model,12,MUTED,false);modelLabel.setMaxLines(1);modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);name.addView(modelLabel);
         expand(header,name);
-        marginLeft(header,button("New",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
-        marginLeft(header,button("Sessions",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}if(busy){toast("Stop the current response first");return;}showSessions();}),8);
-        marginLeft(header,button("Settings",false,()->{if(busy){toast("Stop the current response first");return;}showSettings();}),8);
+        marginLeft(header,button("New",false,this::newSessionClicked),8);
+        marginLeft(header,button("Sessions",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}showSessions();}),8);
+        marginLeft(header,button("Settings",false,()->{if(deleting){toast("Wait for the deletion to finish");return;}showSettings();}),8);
         root.addView(header);
-        LinearLayout runtime=row();pad(runtime,20,10);runtime.setBackgroundColor(PANEL);
-        status=text(state,13,ready?GREEN:(activeKeyUnavailable()?RED:MUTED),false);expand(runtime,status);
-        TextView tool=text("GRANTS ACTIVE",11,GREEN,true);runtime.addView(tool);root.addView(runtime);
+        bannerRow=row();pad(bannerRow,20,10);bannerRow.setBackground(shape(0xff2b2416,LINE,10));bannerLabel=text("",13,AMBER,true);expand(bannerRow,bannerLabel);
+        TextView openBanner=button("Open",false,this::openBannerRuntime);openBanner.setTextSize(12);marginLeft(bannerRow,openBanner,8);
+        bannerRow.setVisibility(View.GONE);root.addView(bannerRow);
+        LinearLayout statusBar=row();pad(statusBar,20,10);statusBar.setBackgroundColor(PANEL);
+        status=text(runtimeState(),13,MUTED,false);expand(statusBar,status);
+        TextView tool=text("GRANTS ACTIVE",11,GREEN,true);statusBar.addView(tool);root.addView(statusBar);
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         chatList=column();pad(chatList,18,16);scroll.addView(chatList);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -181,14 +264,52 @@ public class MainActivity extends Activity {
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         expand(input,composer);
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
-        stop=button("Stop",false,()->{if(engine!=null)engine.abort();setState("Stopping…");});marginLeft(input,stop,8);
+        stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
-        root.addView(bottom);updateControls();
+        root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
+    }
+    private void newSessionClicked(){
+        if(deleting){toast("Wait for the deletion to finish");return;}
+        Store.Profile active=store.activeProfile();
+        if(active==null){showSettings();return;}
+        newSessionSelected=true;currentSessionPath="";
+        SessionRuntime next=sessions.openNew(active.id);
+        setRuntime(next);
+        if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
+        showChat();
+    }
+    private void stopCurrent(){if(runtime!=null)sessions.stop(runtime);}
+    private void updateBanner(){
+        if(bannerRow==null||settings)return;
+        SessionRuntime first=null;boolean firstAsk=false;int count=0;
+        for(SessionRuntime r:sessions.pendingConfirmations()){
+            if(runtime!=null&&r==runtime&&sessions.isLookingAt(r))continue;
+            if(first==null)first=r;count++;
+        }
+        for(SessionRuntime r:sessions.pendingAsks()){
+            if(runtime!=null&&r==runtime&&sessions.isLookingAt(r))continue;
+            if(first==null){first=r;firstAsk=true;}count++;
+        }
+        if(first==null||count==0){bannerRow.setVisibility(View.GONE);bannerRuntime=null;return;}
+        bannerRuntime=first;
+        bannerLabel.setText(count==1?(firstAsk?SessionNotices.askBannerText(first.profileName):SessionNotices.bannerText(first.profileName)):SessionNotices.bannerTextMultiple(count));
+        bannerRow.setVisibility(View.VISIBLE);
+    }
+    private void openBannerRuntime(){
+        SessionRuntime r=bannerRuntime;
+        if(r==null||r.closed){updateBanner();return;}
+        Store.Profile profile=store.findProfile(r.profileId);
+        if(profile==null){updateBanner();return;}
+        try{store.setActiveProfile(profile.id);}catch(Exception ignored){}
+        currentSessionPath=r.sessionPath==null?"":r.sessionPath;newSessionSelected=r.sessionPath==null;
+        setRuntime(r);showChat();
     }
     private void renderChat(){
         if(settings||chatList==null)return;
         chatList.removeAllViews();currentAssistant=null;
+        selectedMessage=runtime==null?-1:runtime.streamingIndex;
+        ArrayList<SessionRuntime.Entry> entries=runtime==null?new ArrayList<>():runtime.entries;
         if(entries.isEmpty()){
             space(chatList,30);
             TextView logo=text(">_",32,GREEN,true);logo.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);chatList.addView(logo);space(chatList,12);
@@ -196,11 +317,11 @@ public class MainActivity extends Activity {
             TextView sub=text("Connect a provider, then grant the tools a profile may use. Calls under Ask appear here for confirmation.",15,MUTED,false);sub.setLineSpacing(dp(3),1f);chatList.addView(sub);
             space(chatList,22);
             LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("Tools are granted per profile",16,GREEN,true));space(card,6);card.addView(text("Open a profile to switch on its tool areas. Reading defaults to Allow; changes default to Ask.",14,MUTED,false));chatList.addView(card);
-            if(config==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
+            if(runtime==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
         }else for(int i=0;i<entries.size();i++) addRow(entries.get(i),i);
         scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
-    private void addRow(Entry e,int idx){
+    private void addRow(SessionRuntime.Entry e,int idx){
         LinearLayout card=column();pad(card,14,12);
         boolean user=e.role.equals("You"),tool=e.role.startsWith("Tool");
         card.setBackground(shape(user?SELECTED:PANEL,user?0:LINE,12));
@@ -211,36 +332,28 @@ public class MainActivity extends Activity {
         chatList.addView(card,params);
         if(idx==selectedMessage)currentAssistant=body;
     }
-    private void append(String role,String body){
-        entries.add(new Entry(role,body));
-        if(!settings){renderChat();}
-    }
-    private void delta(String d){
-        if(selectedMessage<0){selectedMessage=entries.size();entries.add(new Entry("Assistant",""));renderChat();}
-        Entry e=entries.get(selectedMessage);e.text+=d;
-        if(!settings&&currentAssistant!=null){currentAssistant.setText(e.text);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}
-    }
-    private void setState(String s){if(activeKeyUnavailable())s=KEY_WARNING;state=s;if(!settings&&status!=null){status.setText(s);status.setTextColor(ready?GREEN:(activeKeyUnavailable()?RED:MUTED));}updateControls();}
     private void updateControls(){
         if(settings||send==null)return;
-        send.setVisibility(busy?View.GONE:View.VISIBLE);stop.setVisibility(busy?View.VISIBLE:View.GONE);
-        send.setAlpha(ready?1f:.5f);
+        boolean active=runtime!=null&&(runtime.running||runtime.queued);
+        send.setVisibility(active?View.GONE:View.VISIBLE);stop.setVisibility(active?View.VISIBLE:View.GONE);
+        send.setAlpha(runtime!=null&&runtime.ready?1f:.5f);
     }
     private void sendPrompt(){
-        if(config==null){showSettings();return;}
-        if(!ready||engine==null){toast(starting?"Engine is starting":"Engine unavailable; open Settings to reconnect");return;}
-        if(busy)return;
+        Store.Profile active=store.activeProfile();
+        if(runtime==null||runtime.closed){
+            if(!sessions.canConfigure(active==null?"":active.id)){showSettings();return;}
+            openCurrentSelection();
+            if(runtime==null){showSettings();return;}
+            showChat();
+        }
+        if(!runtime.ready){toast(runtime.starting?"Engine is starting":"Engine unavailable; open Settings to reconnect");return;}
+        if(runtime.running||runtime.queued)return;
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
-        selectedMessage=-1;busy=true;append("You",t);recordTitle(t);setState("Generating…");engine.prompt(t);
-    }
-    // The session file exists once the engine has booted; its title is the first prompt in it.
-    private void recordTitle(String prompt){
-        Store.Profile active=store.activeProfile();
-        if(active==null||currentSessionFile==null||currentSessionFile.isEmpty())return;
-        SessionIndex index=indexFor(active);
-        index.touch(new File(currentSessionFile).getName(),prompt,System.currentTimeMillis());
-        saveIndex(active,index);
+        selectedMessage=-1;
+        boolean waited=sessions.submitPrompt(runtime,t);
+        if(waited)toast("3 sessions are running — this prompt waits for a free slot");
+        updateStatus();updateControls();updateBanner();
     }
     private EditText field(LinearLayout form,String label,String hint,String value,boolean secret){
         form.addView(text(label,14,WHITE,true));space(form,7);
@@ -256,7 +369,7 @@ public class MainActivity extends Activity {
     private void hideKeyboard(EditText e){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(e.getWindowToken(),0);}
 
     private void showSettings(){
-        settings=true;base();
+        settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Settings",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         form.addView(text("Inference",24,WHITE,true));space(form,5);
@@ -287,8 +400,8 @@ public class MainActivity extends Activity {
                 TextView use=button("Use",false,()->{
                     if(deleting){toast("Wait for the deletion to finish");return;}
                     try{
-                        store.setActiveProfile(p.id);currentSessionFile="";config=configFor(store.activeProfile());
-                        entries.clear();selectedMessage=-1;showChat();restart();
+                        store.setActiveProfile(p.id);currentSessionPath="";newSessionSelected=false;
+                        openCurrentSelection();showChat();
                     }catch(Exception ex){toast(ex.getMessage());}
                 });
                 marginLeft(r,use,8);
@@ -309,7 +422,7 @@ public class MainActivity extends Activity {
         space(form,24);form.addView(text("Runtime",19,WHITE,true));space(form,10);
         LinearLayout info=card();info.setClickable(false);
         info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
-        info.addView(text(state,13,WHITE,false));form.addView(info);
+        info.addView(text(runtimeState(),13,WHITE,false));form.addView(info);
         space(form,14);form.addView(button("Third-party licenses",false,()->{
             try{
                 String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
@@ -347,7 +460,7 @@ public class MainActivity extends Activity {
         return Store.presetModel(preset);
     }
     private void showProviderForm(String id){
-        settings=true;base();
+        settings=true;base();sessions.setLooking(null);
         Store.Provider existing=id==null?null:store.findProvider(id);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"Add provider":"Provider",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -383,9 +496,8 @@ public class MainActivity extends Activity {
                 hideKeyboard(key);
                 Store.Profile active=store.activeProfile();
                 boolean affects=active!=null&&saved.id.equals(active.providerId);
-                if(affects)config=configFor(active);
-                showSettings();
-                if(affects){entries.clear();selectedMessage=-1;restart();}
+                if(affects)applyProfileChange(active.id,false,this::showSettings);
+                else showSettings();
             }catch(Exception ex){alert("Provider error",ex.getMessage());}
         }));
         space(form,12);
@@ -422,7 +534,7 @@ public class MainActivity extends Activity {
         return Character.toUpperCase(level.charAt(0))+level.substring(1);
     }
     private void showProfileEditor(String id){
-        settings=true;base();
+        settings=true;base();sessions.setLooking(null);
         Store.Profile existing=id==null?null:store.findProfile(id);
         Store.Profile active=store.activeProfile();
         final LinkedHashMap<String,String> grantsDraft=new LinkedHashMap<>(existing==null?Grants.defaultGrants():existing.grants);
@@ -491,9 +603,11 @@ public class MainActivity extends Activity {
                 String md=Store.checkModel(model.getText().toString());
                 String th=Store.normalizeThinking(thinking[0]);
                 Store.Profile saved;
+                boolean removedGrant=false;
                 if(existing==null)saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
                 else{
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
+                    for(String oldKey:existing.grants.keySet())if(!grantsDraft.containsKey(oldKey))removedGrant=true;
                     store.updateProfile(existing.id,nm,pr,pid,md,th);
                     if(grantsChanged){
                         LinkedHashMap<String,String> changes=new LinkedHashMap<>(grantsDraft);
@@ -505,40 +619,17 @@ public class MainActivity extends Activity {
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
                 boolean isActive=saved.id.equals(store.activeProfileId);
-                if(isActive)config=configFor(saved);
-                showSettings();
-                if(isActive){entries.clear();selectedMessage=-1;restart();}
+                if(isActive)applyProfileChange(saved.id,removedGrant,this::showSettings);
+                else showSettings();
             }catch(Exception ex){alert("Profile error",ex.getMessage());}
         }));
-    }
-    private void loadHistory(JSONArray messages){
-        if(messages==null||busy)return;
-        ArrayList<Entry> loaded=new ArrayList<>();
-        for(int i=0;i<messages.length();i++){
-            JSONObject m=messages.optJSONObject(i);if(m==null)continue;
-            String role=m.optString("role");
-            if("user".equals(role))loaded.add(new Entry("You",content(m)));
-            else if("assistant".equals(role)){
-                String text=content(m);
-                if(!text.isEmpty())loaded.add(new Entry("Assistant",text));
-                JSONArray blocks=m.optJSONArray("content");
-                if(blocks!=null)for(int j=0;j<blocks.length();j++){
-                    JSONObject block=blocks.optJSONObject(j);
-                    if(block!=null&&"toolCall".equals(block.optString("type")))loaded.add(new Entry("Tool · "+block.optString("name"),String.valueOf(block.opt("arguments"))));
-                }
-            }else if("toolResult".equals(role))loaded.add(new Entry(m.optBoolean("isError")?"Error":"Tool result",content(m)));
-        }
-        if(loaded.isEmpty())return;
-        entries.addAll(0,loaded);
-        selectedMessage=-1;
-        if(!settings)renderChat();
     }
     private void confirm(String title,String message,Runnable action){
         new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("Cancel",null)
             .setPositiveButton("Delete",(dialog,which)->action.run()).show();
     }
     private void showSessions(){
-        settings=true;base();
+        settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Sessions",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         Store.Profile active=store.activeProfile();
@@ -547,19 +638,25 @@ public class MainActivity extends Activity {
         form.addView(text("All sessions are saved. A resumed session uses the profile's current settings.",14,MUTED,false));space(form,16);
         form.addView(button("New session",true,()->{
             if(deleting){toast("Wait for the deletion to finish");return;}
-            startNewSession=true;openSessionPath=null;currentSessionFile="";entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+            newSessionSelected=true;currentSessionPath="";
+            SessionRuntime next=sessions.openNew(active.id);setRuntime(next);
+            if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
+            showChat();
         }));space(form,16);
-        List<SessionIndex.Session> sessions=indexFor(active).scan(sessionDir(active));
-        if(sessions.isEmpty()){form.addView(text("No saved sessions yet.",14,MUTED,false));space(form,10);return;}
-        for(SessionIndex.Session session:sessions){
-            boolean current=session.file.getPath().equals(currentSessionFile);
+        List<SessionIndex.Session> savedSessions=indexFor(active).scan(sessionDir(active));
+        if(savedSessions.isEmpty()){form.addView(text("No saved sessions yet.",14,MUTED,false));space(form,10);return;}
+        for(SessionIndex.Session session:savedSessions){
+            boolean current=runtime!=null&&runtime.sessionPath!=null&&session.file.getPath().equals(runtime.sessionPath);
             LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
             r.addView(text(session.displayTitle(),15,WHITE,true));space(r,3);
             r.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));space(r,8);
             LinearLayout actions=row();
             actions.addView(button("Open",false,()->{
                 if(deleting){toast("Wait for the deletion to finish");return;}
-                openSessionPath=session.file.getPath();startNewSession=false;currentSessionFile=session.file.getPath();entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+                newSessionSelected=false;currentSessionPath=session.file.getPath();
+                SessionRuntime next=sessions.openExisting(active.id,currentSessionPath);setRuntime(next);
+                if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
+                showChat();
             }));
             marginLeft(actions,button("Delete",false,()->deleteSession(active,session,current)),6);
             r.addView(actions);
@@ -567,9 +664,10 @@ public class MainActivity extends Activity {
         }
     }
     private void deleteSession(Store.Profile profile,SessionIndex.Session session,boolean current){
-        if(starting){toast("Wait for the engine to start");return;}
+        if(deleting){toast("Wait for the deletion to finish");return;}
         confirm("Delete session?","\""+session.displayTitle()+"\" moves to quarantine. No agent can read it.",()->{
-            Runnable work=()->{
+            deleting=true;resetConfirmUiState();
+            sessions.closeSession(profile.id,session.file.getPath(),true,()->{
                 try{
                     Map<String,String> extra=new LinkedHashMap<>();
                     extra.put("profileId",profile.id);extra.put("title",session.title);
@@ -577,22 +675,24 @@ public class MainActivity extends Activity {
                     quarantine.put(session.file,Quarantine.KIND_SESSION,session.displayTitle(),extra);
                     SessionIndex index=indexFor(profile);index.forget(session.file.getName());saveIndex(profile,index);
                 }catch(IOException ex){
+                    deleting=false;
                     alert("Delete error",ex.getMessage());
-                    // The engine was closed for the move; bring it back rather than leaving it dead.
-                    if(current){currentSessionFile="";config=configFor(profile);restart();}
+                    if(current){currentSessionPath="";newSessionSelected=true;openCurrentSelection();}
                     showSessions();
                     return;
                 }
-                if(current){entries.clear();selectedMessage=-1;currentSessionFile="";startNewSession=true;config=configFor(profile);restart();}
+                if(current){currentSessionPath="";newSessionSelected=true;openCurrentSelection();}
+                deleting=false;
                 showSessions();
-            };
-            if(current)closeEngineThen(work);else work.run();
+            });
         });
     }
     private void deleteProfile(Store.Profile profile){
+        if(deleting){toast("Wait for the deletion to finish");return;}
         confirm("Delete profile?","\""+profile.name+"\" and its sessions move to quarantine. No agent can read it.",()->{
             boolean active=profile.id.equals(store.activeProfileId);
-            Runnable work=()->{
+            deleting=true;resetConfirmUiState();
+            sessions.closeProfile(profile.id,true,()->{
                 Quarantine.Item item=null;
                 try{
                     Map<String,String> extra=new LinkedHashMap<>();
@@ -603,23 +703,17 @@ public class MainActivity extends Activity {
                     store.removeProfile(profile.id);
                 }catch(Exception ex){
                     if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
+                    deleting=false;
                     alert("Delete error",ex.getMessage());
-                    if(active){config=configFor(profile);restart();}
+                    if(active){openCurrentSelection();}
+                    showSettings();
                     return;
                 }
-                if(active){entries.clear();selectedMessage=-1;currentSessionFile="";config=store.activeProfile()==null?null:configFor(store.activeProfile());restart();}
+                if(active){currentSessionPath="";newSessionSelected=false;runtime=null;openCurrentSelection();}
+                deleting=false;
                 showSettings();
-            };
-            if(active)closeEngineThen(work);else work.run();
+            });
         });
-    }
-    // Closing waits for the engine process, so the files are moved only after it has exited, off the UI thread.
-    // User actions that would start an engine are ignored until the deferred work has run.
-    private void closeEngineThen(Runnable next){
-        final Engine old=engine;engine=null;ready=false;busy=false;starting=false;generation++;deleting=true;
-        Runnable finish=()->{try{next.run();}finally{deleting=false;}};
-        if(old==null){finish.run();return;}
-        new Thread(()->{old.closeAndWait();runOnUiThread(finish);},"close-engine").start();
     }
     private void quarantineSection(LinearLayout form){
         form.addView(heading("Quarantine"));
@@ -675,8 +769,9 @@ public class MainActivity extends Activity {
                 alert("Restore error",ex.getMessage());showSettings();return;
             }
             Store.Profile active=store.activeProfile();
-            if(active!=null&&active.id.equals(id)&&(config==null||engine==null)){
-                currentSessionFile="";config=configFor(active);restart();
+            if(active!=null&&active.id.equals(id)&&(runtime==null||runtime.closed)){
+                newSessionSelected=false;currentSessionPath="";
+                openCurrentSelection();
             }
             showSettings();
         }catch(IOException ex){alert("Restore error",ex.getMessage());}
@@ -767,289 +862,70 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);box.addView(card,lp);
         }
     }
-    private void restart(){
-        if(deleting)return;
-        clearGateState();
-        todoTasks=new ArrayList<>();todoExpanded=false;renderTodo();
-        openSessionPath=null;startNewSession=false;generation++;
-        if(engine!=null)engine.close();
-        engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;
-        if(config!=null)startEngine();else setState("Not configured");
-    }
-    private void startEngine(){
-        clearGateState();bootOk=false;gateReady=false;
-        final int gen=++generation;starting=true;ready=false;setState("Starting engine…");
-        engine=new Engine(this,new Engine.Listener(){
-            public void status(String s){runOnUiThread(()->{if(gen==generation)setState(s);});}
-            public void event(JSONObject e){runOnUiThread(()->{if(gen==generation)handle(e);});}
-            public void failure(String s){runOnUiThread(()->{if(gen!=generation)return;ready=false;busy=false;starting=false;selectedMessage=-1;append("Error",redact(s));setState("Engine error");});}
-        });
-        engine.start(config);
-        uiHandler.postDelayed(()->{
-            if(gen==generation&&starting){
-                if(engine!=null)engine.close();
-                starting=false;ready=false;
-                if(bootOk){setState("Gate not loaded");append("Error","The gate extension did not load, so the session did not start.");}
-                else{setState("Startup timeout");append("Error","Pi-Bolt did not respond to the runtime check within 60 seconds.");}
-            }
-        },60000);
-    }
-    private void maybeReady(){
-        if(!bootOk||!gateReady||ready)return;
-        ready=true;starting=false;setState("Engine ready");
-    }
-    private static String gateAnswer(boolean allow,String reason){
-        try{
-            JSONObject d=new JSONObject();d.put("allow",allow);
-            if(!allow&&reason!=null&&!reason.isEmpty())d.put("reason",reason);
-            return d.toString();
-        }catch(Exception e){return allow?"{\"allow\":true}":"{\"allow\":false}";}
-    }
-    private static Object plain(Object value){
-        if(value==null||value==JSONObject.NULL)return null;
-        if(value instanceof JSONObject){
-            JSONObject o=(JSONObject)value;LinkedHashMap<String,Object> map=new LinkedHashMap<>();
-            Iterator<String> keys=o.keys();
-            while(keys.hasNext()){String k=keys.next();map.put(k,plain(o.opt(k)));}
-            return map;
-        }
-        if(value instanceof JSONArray){
-            JSONArray a=(JSONArray)value;ArrayList<Object> list=new ArrayList<>();
-            for(int i=0;i<a.length();i++)list.add(plain(a.opt(i)));
-            return list;
-        }
-        return value;
-    }
-    private void handleExtensionUi(JSONObject e){
-        String method=e.optString("method");
-        String id=e.optString("id");
-        if(method.equals("notify")){
-            if(Grants.GATE_READY.equals(e.optString("message"))){gateReady=true;maybeReady();}
-            return;
-        }
-        if(method.equals("input")&&Grants.GATE_TAG.equals(e.optString("title"))){
-            try{
-                JSONObject payload=new JSONObject(e.optString("placeholder",""));
-                String tool=payload.optString("tool","");
-                Object raw=plain(payload.opt("args"));
-                Map<?,?> rawArgs=raw instanceof Map?(Map<?,?>)raw:Collections.emptyMap();
-                LinkedHashMap<String,String> canonical=Grants.canonicalArgs(rawArgs);
-                LinkedHashMap<String,String> display=new LinkedHashMap<>();
-                for(Map.Entry<String,String> entry:canonical.entrySet())display.put(entry.getKey(),Grants.display(entry.getValue()));
-                Store.Profile active=store.activeProfile();
-                String workspace=active!=null&&engine!=null?engine.workspaceFor(active.id):null;
-                String home=active!=null&&engine!=null?engine.homeFor(active.id):null;
-                confirmations.enqueue(new Confirmations.Request(id,tool,canonical,display),active,workspace,home,store.confirmTimeoutSeconds);
-                syncConfirmationUi();
-            }catch(Exception ex){
-                if(engine!=null)engine.respondExtension(id,gateAnswer(false,"The gate request was invalid."));
-            }
-            return;
-        }
-        if(method.equals("input")&&Grants.ASK_TAG.equals(e.optString("title"))){
-            JSONObject payload=null;
-            try{payload=new JSONObject(e.optString("placeholder",""));}catch(JSONException ignored){}
-            if(payload==null){if(engine!=null)engine.cancelExtension(id);return;}
-            ArrayList<String> choices=new ArrayList<>();
-            JSONArray raw=payload.optJSONArray("choices");
-            if(raw!=null)for(int i=0;i<raw.length();i++){
-                String choice=raw.optString(i,"");
-                if(!choice.isEmpty())choices.add(choice);
-            }
-            asks.enqueue(new Ask.Request(id,payload.optString("question",""),choices),store.confirmTimeoutSeconds);
-            syncAskUi();
-            return;
-        }
-        if(method.equals("input")&&Grants.SESSIONS_TAG.equals(e.optString("title"))){
-            handleSessionTool(id,e.optString("placeholder",""));
-            return;
-        }
-        if(method.equals("select")||method.equals("confirm")||method.equals("input")||method.equals("editor")){
-            if(engine!=null)engine.cancelExtension(id);
-        }
-    }
-    private void answerGate(Confirmations.Request request,boolean allow,String reason){
-        if(engine!=null)engine.respondExtension(request.id,gateAnswer(allow,reason));
-    }
-    // Reads the profile's own session files off the UI thread and answers the extension tool.
-    private void handleSessionTool(final String id,String payloadText){
-        JSONObject payload;
-        try{payload=new JSONObject(payloadText);}catch(JSONException ex){
-            if(engine!=null)engine.respondExtension(id,"Error: invalid session request.");
-            return;
-        }
-        final Store.Profile profile=store.activeProfile();
-        if(profile==null){if(engine!=null)engine.respondExtension(id,"Error: no agent profile is active.");return;}
-        final String tool=payload.optString("tool");
-        final JSONObject params=payload.optJSONObject("params");
-        final String current=currentSessionFile;
-        new Thread(()->{
-            String result;
-            try{
-                File dir=sessionDir(profile);
-                SessionIndex index=SessionIndex.load(indexFile(profile));
-                if("search_sessions".equals(tool))
-                    result=SessionReader.search(dir,index,params==null?"":params.optString("query",""),params==null?0:params.optInt("limit",0),current);
-                else if("read_session".equals(tool))
-                    result=SessionReader.read(dir,index,params==null?"":params.optString("session",""),params==null?1:params.optInt("part",1),current);
-                else result="Error: unknown session tool.";
-            }catch(Exception ex){result="Error: "+(ex.getMessage()==null?ex.getClass().getSimpleName():ex.getMessage());}
-            final String value=result;
-            runOnUiThread(()->{if(engine!=null)engine.respondExtension(id,value);});
-        },"session-tool").start();
-    }
-    private void syncAskUi(){
-        Ask.Request request=asks==null?null:asks.pending();
-        if(request==null){
-            shownAsk=null;
-            uiHandler.removeCallbacks(askTickRunnable);
-            removeAskOverlay();
-            return;
-        }
-        if(request!=shownAsk){
-            shownAsk=request;
-            showAskSheet();
-            updateAskCountdown();
-            uiHandler.removeCallbacks(askTickRunnable);
-            uiHandler.postDelayed(askTickRunnable,200);
-            if(!resumed)notifyAskAway(request);
-        }else updateAskCountdown();
-    }
-    private void tickAsk(){
-        if(asks==null||!asks.hasPending())return;
-        if(asks.tick()){syncAskUi();return;}
-        updateAskCountdown();
-        uiHandler.postDelayed(askTickRunnable,200);
-    }
-    private void updateAskCountdown(){
-        if(askCountdown==null||asks==null||!asks.hasPending())return;
-        askCountdown.setText("No answer in "+asks.remainingSeconds()+" s is taken as no answer");
-    }
-    private void removeAskOverlay(){
-        if(askOverlay!=null){
-            if(askOverlay.getParent() instanceof ViewGroup)((ViewGroup)askOverlay.getParent()).removeView(askOverlay);
-            askOverlay=null;
-        }
-        askCountdown=null;
-    }
-    private void showAskSheet(){
-        Ask.Request pending=asks==null?null:asks.pending();
-        if(frame==null||pending==null)return;
-        removeAskOverlay();
-        FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
-        ScrollView sv=new ScrollView(this);
-        LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
-        sv.addView(sheet);
-        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
-        lp.setMargins(dp(8),0,dp(8),dp(8));
-        dim.addView(sv,lp);
-        frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
-        askOverlay=dim;
-        sheet.addView(text("The agent asks",11,MUTED,true));space(sheet,4);
-        sheet.addView(text(pending.question.isEmpty()?"(no question)":pending.question,18,WHITE,false));space(sheet,12);
-        for(String choice:pending.choices)
-            addFull(sheet,button(choice,false,()->{asks.answer(choice);syncAskUi();}),6);
-        EditText answer=new EditText(this);answer.setHint("Type an answer");answer.setTextColor(WHITE);answer.setHintTextColor(MUTED);
-        answer.setBackground(shape(BG,LINE,10));pad(answer,12,10);answer.setMaxLines(4);
-        answer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        addFull(sheet,answer,6);
-        addFull(sheet,button("Send answer",true,()->{
-            String typed=answer.getText().toString().trim();
-            if(typed.isEmpty()){toast("Type an answer or pick a choice");return;}
-            asks.answer(typed);syncAskUi();
-        }),6);
-        addFull(sheet,button("Dismiss",false,()->{asks.cancel();syncAskUi();}),0);
-        askCountdown=text("",12,MUTED,false);askCountdown.setGravity(Gravity.CENTER);pad(askCountdown,0,8);sheet.addView(askCountdown);
-    }
-    // #41 hooks its notification in here: the question arrived while the owner is not looking at the app.
-    private void notifyAskAway(Ask.Request request){}
-    private static List<Todos.Task> parseTasks(JSONArray array){
-        ArrayList<Todos.Task> out=new ArrayList<>();
-        if(array==null)return out;
-        for(int i=0;i<array.length();i++){
-            JSONObject task=array.optJSONObject(i);
-            if(task==null)continue;
-            out.add(new Todos.Task(task.optInt("id"),task.optString("subject",""),task.optString("status","")));
-        }
-        return out;
-    }
-    private void setTodoTasks(List<Todos.Task> tasks){
-        todoTasks=tasks==null?new ArrayList<>():tasks;
-        renderTodo();
-    }
-    private void renderTodo(){
-        if(todoBox==null)return;
-        todoBox.removeAllViews();
-        String line=Todos.line(todoTasks);
-        if(line.isEmpty())return;
-        TextView head=text((todoExpanded?"\u25BE ":"\u25B8 ")+line,12,GREEN,true);pad(head,2,6);head.setClickable(true);
-        head.setOnClickListener(v->{todoExpanded=!todoExpanded;renderTodo();});
-        todoBox.addView(head);
-        if(!todoExpanded)return;
-        for(Todos.Task task:Todos.visible(todoTasks)){
-            LinearLayout r=row();pad(r,4,3);
-            r.addView(text(Todos.mark(task),12,task.done()?GREEN:(task.active()?AMBER:MUTED),true));
-            TextView subject=text(task.subject.isEmpty()?"(untitled)":task.subject,13,task.done()?MUTED:WHITE,false);
-            subject.setMaxLines(1);subject.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(6);r.addView(subject,lp);
-            todoBox.addView(r);
-        }
-    }
     private void syncConfirmationUi(){
-        Confirmations.Request request=confirmations!=null?confirmations.pending():null;
-        if(request==null){
+        Confirmations c=currentConfirmations();
+        Confirmations.Request request=c!=null?c.pending():null;
+        if(request==null||settings){
             shownGate=null;pickingRule=false;pickedArgs.clear();
             uiHandler.removeCallbacks(confirmTickRunnable);
             removeConfirmOverlay();
             return;
         }
-        if(request!=shownGate){
+        if(frame==null)return;
+        if(request!=shownGate||confirmOverlay==null){
             shownGate=request;pickingRule=false;pickedArgs.clear();
             showConfirmSheet();
             updateConfirmCountdown();
             uiHandler.removeCallbacks(confirmTickRunnable);
             uiHandler.postDelayed(confirmTickRunnable,200);
-        }else{
-            updateConfirmCountdown();
-        }
+        }else updateConfirmCountdown();
+    }
+    private void afterDecision(){
+        if(runtime!=null)sessions.confirmationChanged(runtime);
+        syncConfirmationUi();
+    }
+    private void allowOnce(){
+        Confirmations c=currentConfirmations();if(c==null)return;
+        c.allowOnce();afterDecision();
+    }
+    private void allowForSession(){
+        Confirmations c=currentConfirmations();if(c==null)return;
+        c.allowForSession();afterDecision();
+    }
+    private void denyCurrent(){
+        Confirmations c=currentConfirmations();if(c==null)return;
+        c.deny(Confirmations.DENY_REASON);afterDecision();
     }
     private void answerAlwaysRun(){
-        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        Confirmations c=currentConfirmations();
+        Confirmations.Request pending=c==null?null:c.pending();
         if(pending==null||pickedArgs.isEmpty())return;
-        Store.Profile profile=store.activeProfile();
-        if(profile==null){confirmations.deny("No agent profile is active.");syncConfirmationUi();return;}
+        Store.Profile profile=runtime==null?null:store.findProfile(runtime.profileId);
+        if(profile==null){c.deny("No agent profile is active.");afterDecision();return;}
         LinkedHashMap<String,String> chosen=new LinkedHashMap<>();
         for(Map.Entry<String,String> entry:pending.canonicalArgs.entrySet())
             if(pickedArgs.contains(entry.getKey()))chosen.put(entry.getKey(),entry.getValue());
         try{store.addRule(profile.id,pending.tool,chosen);}
-        catch(Exception ex){confirmations.deny(ex.getMessage()==null?"The confirmation could not be saved.":ex.getMessage());syncConfirmationUi();return;}
-        confirmations.allowOnce();
-        syncConfirmationUi();
+        catch(Exception ex){c.deny(ex.getMessage()==null?"The confirmation could not be saved.":ex.getMessage());afterDecision();return;}
+        c.allowOnce();
+        afterDecision();
     }
     private void startRulePicker(){
-        Confirmations.Request pending=confirmations!=null?confirmations.pending():null;
+        Confirmations c=currentConfirmations();
+        Confirmations.Request pending=c==null?null:c.pending();
         if(pending==null||pending.canonicalArgs.isEmpty())return;
         pickingRule=true;pickedArgs.clear();rebuildConfirmSheet();
     }
     private void tickConfirm(){
-        if(confirmations==null||!confirmations.hasPending())return;
-        if(confirmations.tick()){syncConfirmationUi();return;}
+        Confirmations c=currentConfirmations();
+        if(c==null||!c.hasPending()){syncConfirmationUi();return;}
         updateConfirmCountdown();
         uiHandler.postDelayed(confirmTickRunnable,200);
     }
     private void updateConfirmCountdown(){
-        if(confirmCountdown==null||confirmations==null||!confirmations.hasPending())return;
-        confirmCountdown.setText("Refused in "+confirmations.remainingSeconds()+" s if you don't answer");
-    }
-    private void clearGateState(){
-        uiHandler.removeCallbacks(confirmTickRunnable);
-        uiHandler.removeCallbacks(askTickRunnable);
-        if(confirmations!=null)confirmations.clear();
-        if(asks!=null)asks.clear();
-        shownGate=null;pickingRule=false;pickedArgs.clear();
-        shownAsk=null;
-        removeConfirmOverlay();
-        removeAskOverlay();
+        Confirmations c=currentConfirmations();
+        if(confirmCountdown==null||c==null||!c.hasPending())return;
+        confirmCountdown.setText("Refused in "+c.remainingSeconds()+" s if you don't answer");
     }
     private void removeConfirmOverlay(){
         if(confirmOverlay!=null){
@@ -1059,11 +935,13 @@ public class MainActivity extends Activity {
         confirmCountdown=null;
     }
     private void rebuildConfirmSheet(){
-        if(frame!=null&&confirmations!=null&&confirmations.pending()!=null)showConfirmSheet();
+        Confirmations c=currentConfirmations();
+        if(frame!=null&&c!=null&&c.pending()!=null)showConfirmSheet();
     }
     private void showConfirmSheet(){
-        Confirmations.Request pending=confirmations==null?null:confirmations.pending();
-        if(frame==null||pending==null)return;
+        Confirmations c=currentConfirmations();
+        Confirmations.Request pending=c==null?null:c.pending();
+        if(frame==null||pending==null||settings)return;
         removeConfirmOverlay();
         FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
         ScrollView sv=new ScrollView(this);
@@ -1087,15 +965,15 @@ public class MainActivity extends Activity {
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
         space(sheet,4);
-        addFull(sheet,button("Once",true,()->{confirmations.allowOnce();syncConfirmationUi();}),6);
+        addFull(sheet,button("Once",true,this::allowOnce),6);
         LinearLayout middle=row();
-        TextView forSession=button("For this session",false,()->{confirmations.allowForSession();syncConfirmationUi();});
+        TextView forSession=button("For this session",false,this::allowForSession);
         TextView always=button("Always for…",false,()->{if(!pickingRule)startRulePicker();});
         always.setAlpha(g.canonicalArgs.isEmpty()?.45f:1f);always.setEnabled(!g.canonicalArgs.isEmpty());
         LinearLayout.LayoutParams p1=new LinearLayout.LayoutParams(0,-2,1);middle.addView(forSession,p1);
         LinearLayout.LayoutParams p2=new LinearLayout.LayoutParams(0,-2,1);p2.leftMargin=dp(6);middle.addView(always,p2);
         addFull(sheet,middle,6);
-        TextView deny=button("Deny",false,()->{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();});deny.setTextColor(RED);addFull(sheet,deny,4);
+        TextView deny=button("Deny",false,this::denyCurrent);deny.setTextColor(RED);addFull(sheet,deny,4);
         confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
     }
     private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){
@@ -1129,75 +1007,148 @@ public class MainActivity extends Activity {
     private void addFull(LinearLayout layout,View view,int bottom){
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(bottom);layout.addView(view,p);
     }
-    private String redact(String s){if(s==null)return "Unknown error";return config!=null&&!config.key.isEmpty()?s.replace(config.key,"[redacted]"):s;}
-    private String content(JSONObject msg){
-        if(msg==null)return "";Object content=msg.opt("content");if(content instanceof String)return (String)content;
-        JSONArray arr=msg.optJSONArray("content");if(arr==null)return "";StringBuilder out=new StringBuilder();for(int i=0;i<arr.length();i++){JSONObject x=arr.optJSONObject(i);if(x!=null&&"text".equals(x.optString("type"))){if(out.length()>0)out.append('\n');out.append(x.optString("text"));}}return out.toString();
-    }
-    private void handle(JSONObject e){
-        String type=e.optString("type");
-        if(type.equals("extension_ui_request")){handleExtensionUi(e);return;}
-        if(type.equals("response")){
-            String id=e.optString("id");
-            if("history".equals(id)){
-                JSONObject data=e.optJSONObject("data");
-                if(e.optBoolean("success")&&data!=null)loadHistory(data.optJSONArray("messages"));
-                return;
-            }
-            if("boot".equals(id)){
-                JSONObject data=e.optJSONObject("data");
-                if(data!=null)currentSessionFile=data.optString("sessionFile","");
-                final String sessionFile=currentSessionFile;
-                Store.Profile active=store.activeProfile();
-                boolean todoGranted=active!=null&&Grants.grantedTools(active).contains("todo");
-                if(!sessionFile.isEmpty()&&todoGranted) new Thread(()->{
-                    List<Todos.Task> tasks=SessionReader.lastTodoTasks(new File(sessionFile));
-                    runOnUiThread(()->{if(sessionFile.equals(currentSessionFile)&&todoTasks.isEmpty())setTodoTasks(tasks);});
-                },"todo-restore").start();
-                if(e.optBoolean("success")){bootOk=true;maybeReady();}
-                else{starting=false;ready=false;setState("Engine check failed");append("Error",redact(e.optString("error")));}
-                return;
-            }
-            if(!e.optBoolean("success")&&e.optString("command").equals("prompt")){busy=false;selectedMessage=-1;append("Error",redact(e.optString("error")));setState("Engine ready");}
+    private void syncAskUi(){
+        Ask a=currentAsks();
+        Ask.Request request=a==null?null:a.pending();
+        if(request==null||settings){
+            shownAsk=null;
+            uiHandler.removeCallbacks(askTickRunnable);
+            removeAskOverlay();
             return;
         }
-        if(type.equals("message_update")){
-            JSONObject update=e.optJSONObject("assistantMessageEvent");
-            if(update!=null&&update.optString("type").equals("text_delta"))delta(update.optString("delta"));
-        }else if(type.equals("message_end")){
-            JSONObject msg=e.optJSONObject("message");
-            if(msg!=null&&msg.optString("role").equals("assistant")){
-                String err=msg.optString("errorMessage","");
-                String complete=content(msg);
-                if(selectedMessage<0&&!complete.isEmpty())delta(complete);
-                if(!err.isEmpty()){selectedMessage=-1;append("Error",redact(err));}
-                selectedMessage=-1;
-            }
-        }else if(type.equals("tool_execution_start")){
-            selectedMessage=-1;append("Tool · "+e.optString("toolName"),String.valueOf(e.opt("args")));setState("Running local tool…");
-        }else if(type.equals("tool_execution_end")){
-            JSONObject result=e.optJSONObject("result");String value=content(result);if(value.isEmpty())value=String.valueOf(e.opt("result"));
-            append(e.optBoolean("isError")?"Error":"Tool result",redact(value));setState("Generating…");
-            if("todo".equals(e.optString("toolName"))&&result!=null){
-                JSONObject details=result.optJSONObject("details");
-                JSONArray tasks=details==null?null:details.optJSONArray("tasks");
-                if(tasks!=null)setTodoTasks(parseTasks(tasks));
-            }
-        }else if(type.equals("agent_settled")){
-            selectedMessage=-1;busy=false;setState("Engine ready");
+        if(frame==null)return;
+        if(request!=shownAsk||askOverlay==null){
+            shownAsk=request;
+            showAskSheet();
+            updateAskCountdown();
+            uiHandler.removeCallbacks(askTickRunnable);
+            uiHandler.postDelayed(askTickRunnable,200);
+        }else updateAskCountdown();
+    }
+    private void afterAskDecision(){
+        if(runtime!=null)sessions.askChanged(runtime);
+        syncAskUi();
+    }
+    private void answerAsk(String text){
+        Ask a=currentAsks();
+        if(a==null)return;
+        if(text==null)a.cancel();else a.answer(text);
+        afterAskDecision();
+    }
+    private void tickAsk(){
+        Ask a=currentAsks();
+        if(a==null||!a.hasPending()){syncAskUi();return;}
+        updateAskCountdown();
+        uiHandler.postDelayed(askTickRunnable,200);
+    }
+    private void updateAskCountdown(){
+        Ask a=currentAsks();
+        if(askCountdown==null||a==null||!a.hasPending())return;
+        askCountdown.setText("No answer in "+a.remainingSeconds()+" s is taken as no answer");
+    }
+    private void removeAskOverlay(){
+        if(askOverlay!=null){
+            if(askOverlay.getParent() instanceof ViewGroup)((ViewGroup)askOverlay.getParent()).removeView(askOverlay);
+            askOverlay=null;
+        }
+        askCountdown=null;
+    }
+    private void showAskSheet(){
+        Ask a=currentAsks();
+        Ask.Request pending=a==null?null:a.pending();
+        if(frame==null||pending==null||settings)return;
+        removeAskOverlay();
+        FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
+        ScrollView sv=new ScrollView(this);
+        LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
+        sv.addView(sheet);
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        lp.setMargins(dp(8),0,dp(8),dp(8));
+        dim.addView(sv,lp);
+        frame.addView(dim,new FrameLayout.LayoutParams(-1,-1));
+        askOverlay=dim;
+        sheet.addView(text("The agent asks",11,MUTED,true));space(sheet,4);
+        sheet.addView(text(pending.question.isEmpty()?"(no question)":pending.question,18,WHITE,false));space(sheet,12);
+        for(String choice:pending.choices)
+            addFull(sheet,button(choice,false,()->answerAsk(choice)),6);
+        EditText answer=new EditText(this);answer.setHint("Type an answer");answer.setTextColor(WHITE);answer.setHintTextColor(MUTED);
+        answer.setBackground(shape(BG,LINE,10));pad(answer,12,10);answer.setMaxLines(4);
+        answer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        addFull(sheet,answer,6);
+        addFull(sheet,button("Send answer",true,()->{
+            String typed=answer.getText().toString().trim();
+            if(typed.isEmpty()){toast("Type an answer or pick a choice");return;}
+            answerAsk(typed);
+        }),6);
+        addFull(sheet,button("Dismiss",false,()->answerAsk(null)),0);
+        askCountdown=text("",12,MUTED,false);askCountdown.setGravity(Gravity.CENTER);pad(askCountdown,0,8);sheet.addView(askCountdown);
+    }
+    private void renderTodo(){
+        if(todoBox==null)return;
+        todoBox.removeAllViews();
+        if(runtime==null||settings)return;
+        String line=Todos.line(runtime.todoTasks);
+        if(line.isEmpty())return;
+        TextView head=text((runtime.todoExpanded?"\u25BE ":"\u25B8 ")+line,12,GREEN,true);pad(head,2,6);head.setClickable(true);
+        head.setOnClickListener(v->{if(runtime!=null){runtime.todoExpanded=!runtime.todoExpanded;renderTodo();}});
+        todoBox.addView(head);
+        if(!runtime.todoExpanded)return;
+        for(Todos.Task task:Todos.visible(runtime.todoTasks)){
+            LinearLayout r=row();pad(r,4,3);
+            r.addView(text(Todos.mark(task),12,task.done()?GREEN:(task.active()?AMBER:MUTED),true));
+            TextView subject=text(task.subject.isEmpty()?"(untitled)":task.subject,13,task.done()?MUTED:WHITE,false);
+            subject.setMaxLines(1);subject.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(6);r.addView(subject,lp);
+            todoBox.addView(r);
         }
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    @Override public void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);
+        if(store==null)return;
+        String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
+        String path=intent.getStringExtra(EXTRA_SESSION_PATH);
+        // The ongoing notification only brings the app forward; keep the open session and draft.
+        if(profileId==null&&path==null)return;
+        if(profileId!=null&&store.findProfile(profileId)!=null){try{store.setActiveProfile(profileId);}catch(Exception ignored){}}
+        Store.Profile active=store.activeProfile();
+        currentSessionPath=path!=null&&sessions.isSessionPath(active==null?"":active.id,path)?path:"";
+        newSessionSelected=false;
+        openCurrentSelection();showChat();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        sessions.setAppVisible(true);
+        if(runtime==null||runtime.closed){openCurrentSelection();if(!settings)showChat();}
+        else if(!settings)sessions.setLooking(runtime);
+        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
+    }
+    @Override protected void onStop(){
+        super.onStop();
+        sessions.setLooking(null);
+        sessions.setAppVisible(false);
+    }
     @Override public void onBackPressed(){
-        if(asks!=null&&asks.hasPending()){asks.cancel();syncAskUi();return;}
-        if(confirmations!=null&&confirmations.hasPending()){
+        if(!settings){
+            Ask a=currentAsks();
+            if(a!=null&&a.hasPending()){answerAsk(null);return;}
+        }
+        Confirmations c=!settings?currentConfirmations():null;
+        if(c!=null&&c.hasPending()){
             if(pickingRule){pickingRule=false;rebuildConfirmSheet();}
-            else{confirmations.deny(Confirmations.DENY_REASON);syncConfirmationUi();}
+            else denyCurrent();
             return;
         }
         if(settings)showChat();else super.onBackPressed();
     }
-    @Override protected void onResume(){super.onResume();resumed=true;}
-    @Override protected void onPause(){resumed=false;super.onPause();}
-    @Override protected void onDestroy(){clearGateState();generation++;if(engine!=null)engine.close();super.onDestroy();}
+    @Override protected void onDestroy(){
+        sessions.detachObserver(sessionObserver);
+        uiHandler.removeCallbacks(confirmTickRunnable);
+        uiHandler.removeCallbacks(askTickRunnable);
+        resetConfirmUiState();
+        sessions.setLooking(null);
+        sessions.setAppVisible(false);
+        sessions.focus(null);
+        super.onDestroy();
+    }
 }
