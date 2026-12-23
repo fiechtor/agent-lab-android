@@ -40,12 +40,11 @@ for p in z.namelist():
         emit(p,z.read(p))
 
 # The engine comes from the release, not the APK.
-t=tarfile.open(release)
-members={x.name.split("/",1)[1]:x for x in t.getmembers() if x.isfile()}
-def member(name): return t.extractfile(members[name]).read()
+# Read it in one pass: seeking back in a gzip stream decompresses it again from the start.
+with tarfile.open(release) as t: files={x.name.split("/",1)[1]:t.extractfile(x).read() for x in t if x.isfile()}
 
 # Rewrite PT_INTERP inside its existing room, as upstream's Android assembler does.
-binary=bytearray(member("pi"))
+binary=bytearray(files["pi"])
 loader=(m["prefix"].encode().replace(old,new))+b"/lib/ld-linux-aarch64.so.1"
 phoff=struct.unpack_from("<Q",binary,32)[0]; size,count=struct.unpack_from("<HH",binary,54)
 for header in range(phoff,phoff+size*count,size):
@@ -59,12 +58,12 @@ emit("lib/arm64-v8a/libpibolt.so",binary)
 
 # aapt2 drops hidden files and directories starting with "_".
 tops={"theme","export-html","assets","package.json","README.md","docs","examples","photon_rs_bg.wasm"}
-m["package"]=sorted(n for n in members if n.split("/")[0] in tops
+m["package"]=sorted(n for n in files if n.split("/")[0] in tops
     and not any(p.startswith(".") for p in n.split("/")) and not any(p.startswith("_") for p in n.split("/")[:-1]))
-for f in m["package"]: emit("assets/engine/package/"+f,member(f))
+for f in m["package"]: emit("assets/engine/package/"+f,files[f])
 
 licenses="assets/engine/licenses/"
-for f in ("LICENSE","LICENSE.pi","THIRD_PARTY_NOTICES.md"): emit(licenses+"pi-bolt/"+f,member(f))
+for f in ("LICENSE","LICENSE.pi","THIRD_PARTY_NOTICES.md"): emit(licenses+"pi-bolt/"+f,files[f])
 emit(licenses+"texts/LGPL-2.0",(root/"licenses/LGPL-2.0").read_bytes())
 versions,replaced=re.subn(r"^Pi-Bolt engine .*$",f"Pi-Bolt engine {VERSION}, Pi {PI_VERSION} ({URL}, sha256 {SHA256})\nWebKit/JavaScriptCore {WEBKIT} (https://github.com/oven-sh/WebKit) + Pi-Bolt's patches/webkit.patch",
     (out/licenses/"VERSIONS.txt").read_text(),flags=re.M)
