@@ -12,8 +12,16 @@ import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import org.json.*;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,SELECTED=0xff21362c;
@@ -22,10 +30,15 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant;
     private EditText composer;
-    private SharedPreferences prefs;
+    private SharedPreferences prefs, records;
     private Store store;
     private Engine engine;
     private Engine.Config config;
+    private Quarantine quarantine;
+    private String currentSessionFile="";
+    private String openSessionPath=null;
+    private boolean startNewSession=false;
+    private int retentionDays;
     private boolean ready,busy,settings,starting,authTesting;
     private int generation;
     private int selectedMessage=-1;
@@ -36,6 +49,10 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs=getSharedPreferences("provider",MODE_PRIVATE);
         SharedPreferences saved=getSharedPreferences("agentlab",MODE_PRIVATE);
+        records=saved;
+        quarantine=new Quarantine(new File(getFilesDir(),"quarantine"));
+        retentionDays=saved.getInt("quarantine_retention_days",0);
+        if(retentionDays>0){try{quarantine.purgeBefore(System.currentTimeMillis()-retentionDays*86400000L);}catch(IOException ignored){}}
         store=new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
         try{
             Store.Legacy legacy=null;
@@ -85,11 +102,21 @@ public class MainActivity extends Activity {
         });
         setContentView(root); root.requestApplyInsets();
     }
+    private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
+    private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
+    private File indexFile(Store.Profile p){return new File(sessionDir(p),".index");}
+    private SessionIndex indexFor(Store.Profile p){return SessionIndex.load(indexFile(p));}
+    private void saveIndex(Store.Profile p,SessionIndex index){try{index.save(indexFile(p));}catch(IOException ignored){}}
+    private String date(long time){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(time));}
     private Engine.Config configFor(Store.Profile p){
         if(p==null)return null;
         Store.Provider provider=store.providerFor(p);
         if(provider==null||provider.keyError||p.model==null||p.model.isEmpty())return null;
-        return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking);
+        String resume=openSessionPath;
+        boolean last=false;
+        if(resume==null&&!startNewSession)last=!indexFor(p).scan(sessionDir(p)).isEmpty();
+        return new Engine.Config(p.id,p.name,provider.preset,provider.base,p.model,provider.key,p.systemPrompt,p.thinking,
+            sessionDir(p).getPath(),resume,last);
     }
     private boolean activeKeyUnavailable(){
         if(store==null)return false;
@@ -105,7 +132,8 @@ public class MainActivity extends Activity {
         Store.Profile active=store.activeProfile();
         modelLabel=text(active==null?"Pi-Bolt · No profile":"Pi-Bolt · "+active.name+" · "+active.model,12,MUTED,false);modelLabel.setMaxLines(1);modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);name.addView(modelLabel);
         expand(header,name);
-        marginLeft(header,button("New",false,()->{if(busy){toast("Stop the current response first");return;}entries.clear();selectedMessage=-1;restart();showChat();}),8);
+        marginLeft(header,button("New",false,()->{if(busy){toast("Stop the current response first");return;}startNewSession=true;openSessionPath=null;entries.clear();selectedMessage=-1;config=configFor(store.activeProfile());restart();showChat();}),8);
+        marginLeft(header,button("Sessions",false,()->{if(busy){toast("Stop the current response first");return;}showSessions();}),8);
         marginLeft(header,button("Settings",false,()->{if(busy){toast("Stop the current response first");return;}showSettings();}),8);
         root.addView(header);
         LinearLayout runtime=row();pad(runtime,20,10);runtime.setBackgroundColor(PANEL);
@@ -129,7 +157,7 @@ public class MainActivity extends Activity {
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
         stop=button("Stop",false,()->{if(engine!=null)engine.abort();setState("Stopping…");});marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
-        bottom.addView(text("Remote inference · Local execution · Temporary chat",11,MUTED,false));
+        bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
         root.addView(bottom);updateControls();
     }
     private void renderChat(){
@@ -178,7 +206,15 @@ public class MainActivity extends Activity {
         if(busy)return;
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
-        selectedMessage=-1;busy=true;append("You",t);setState("Generating…");engine.prompt(t);
+        selectedMessage=-1;busy=true;append("You",t);recordTitle(t);setState("Generating…");engine.prompt(t);
+    }
+    // The session file exists once the engine has booted; its title is the first prompt in it.
+    private void recordTitle(String prompt){
+        Store.Profile active=store.activeProfile();
+        if(active==null||currentSessionFile==null||currentSessionFile.isEmpty())return;
+        SessionIndex index=indexFor(active);
+        index.touch(new File(currentSessionFile).getName(),prompt,System.currentTimeMillis());
+        saveIndex(active,index);
     }
     private EditText field(LinearLayout form,String label,String hint,String value,boolean secret){
         form.addView(text(label,14,WHITE,true));space(form,7);
@@ -230,9 +266,12 @@ public class MainActivity extends Activity {
                 });
                 marginLeft(r,use,8);
             }
+            TextView del=button("Delete",false,()->deleteProfile(p));del.setTextSize(12);marginLeft(r,del,6);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
+        space(form,24);
+        quarantineSection(form);
         space(form,24);form.addView(text("Runtime",19,WHITE,true));space(form,10);
         LinearLayout info=card();info.setClickable(false);
         info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, one receipt tool. No Termux or MCP server required.",13,MUTED,false));space(info,8);
@@ -400,7 +439,158 @@ public class MainActivity extends Activity {
             }catch(Exception ex){alert("Profile error",ex.getMessage());}
         }));
     }
-    private void restart(){generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
+    private void loadHistory(JSONArray messages){
+        if(messages==null||busy)return;
+        ArrayList<Entry> loaded=new ArrayList<>();
+        for(int i=0;i<messages.length();i++){
+            JSONObject m=messages.optJSONObject(i);if(m==null)continue;
+            String role=m.optString("role");
+            if("user".equals(role))loaded.add(new Entry("You",content(m)));
+            else if("assistant".equals(role)){
+                String text=content(m);
+                if(!text.isEmpty())loaded.add(new Entry("Assistant",text));
+                JSONArray blocks=m.optJSONArray("content");
+                if(blocks!=null)for(int j=0;j<blocks.length();j++){
+                    JSONObject block=blocks.optJSONObject(j);
+                    if(block!=null&&"toolCall".equals(block.optString("type")))loaded.add(new Entry("Tool · "+block.optString("name"),String.valueOf(block.opt("arguments"))));
+                }
+            }else if("toolResult".equals(role))loaded.add(new Entry(m.optBoolean("isError")?"Error":"Tool result",content(m)));
+        }
+        if(loaded.isEmpty())return;
+        entries.addAll(0,loaded);
+        selectedMessage=-1;
+        if(!settings)renderChat();
+    }
+    private void confirm(String title,String message,Runnable action){
+        new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("Cancel",null)
+            .setPositiveButton("Delete",(dialog,which)->action.run()).show();
+    }
+    private void showSessions(){
+        settings=true;base();
+        LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Sessions",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
+        ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+        Store.Profile active=store.activeProfile();
+        if(active==null){form.addView(text("Add a profile first.",14,MUTED,false));return;}
+        form.addView(text(active.name,24,WHITE,true));space(form,5);
+        form.addView(text("All sessions are saved. A resumed session uses the profile's current settings.",14,MUTED,false));space(form,16);
+        form.addView(button("New session",true,()->{
+            startNewSession=true;openSessionPath=null;entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+        }));space(form,16);
+        List<SessionIndex.Session> sessions=indexFor(active).scan(sessionDir(active));
+        if(sessions.isEmpty()){form.addView(text("No saved sessions yet.",14,MUTED,false));space(form,10);return;}
+        for(SessionIndex.Session session:sessions){
+            boolean current=session.file.getPath().equals(currentSessionFile);
+            LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
+            r.addView(text(session.displayTitle(),15,WHITE,true));space(r,3);
+            r.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));space(r,8);
+            LinearLayout actions=row();
+            actions.addView(button("Open",false,()->{
+                openSessionPath=session.file.getPath();startNewSession=false;entries.clear();selectedMessage=-1;config=configFor(active);restart();showChat();
+            }));
+            marginLeft(actions,button("Delete",false,()->deleteSession(active,session,current)),6);
+            r.addView(actions);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
+        }
+    }
+    private void deleteSession(Store.Profile profile,SessionIndex.Session session,boolean current){
+        confirm("Delete session?","\""+session.displayTitle()+"\" moves to quarantine. No agent can read it.",()->{
+            if(current&&engine!=null){engine.close();engine=null;ready=false;busy=false;currentSessionFile="";}
+            try{
+                Map<String,String> extra=new LinkedHashMap<>();
+                extra.put("profileId",profile.id);extra.put("title",session.title);
+                quarantine.put(session.file,Quarantine.KIND_SESSION,session.displayTitle(),extra);
+                SessionIndex index=indexFor(profile);index.forget(session.file.getName());saveIndex(profile,index);
+            }catch(IOException ex){alert("Delete error",ex.getMessage());return;}
+            if(current){startNewSession=true;config=configFor(profile);restart();}
+            showSessions();
+        });
+    }
+    private void deleteProfile(Store.Profile profile){
+        confirm("Delete profile?","\""+profile.name+"\" and its sessions move to quarantine. No agent can read it.",()->{
+            boolean active=profile.id.equals(store.activeProfileId);
+            if(active&&engine!=null){engine.close();engine=null;ready=false;busy=false;}
+            Quarantine.Item item=null;
+            try{
+                File dir=profileDir(profile);
+                if(dir.exists()||Files.isSymbolicLink(dir.toPath())){
+                    Map<String,String> extra=new LinkedHashMap<>();
+                    extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
+                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);
+                    item=quarantine.put(dir,Quarantine.KIND_PROFILE,profile.name,extra);
+                }
+                store.removeProfile(profile.id);
+            }catch(Exception ex){
+                if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
+                alert("Delete error",ex.getMessage());
+                if(active){config=configFor(profile);restart();}
+                return;
+            }
+            if(active){entries.clear();selectedMessage=-1;currentSessionFile="";config=store.activeProfile()==null?null:configFor(store.activeProfile());restart();}
+            showSettings();
+        });
+    }
+    private void quarantineSection(LinearLayout form){
+        form.addView(heading("Quarantine"));
+        LinearLayout info=card();info.setClickable(false);
+        info.addView(text(Quarantine.formatSize(quarantine.size())+" held",15,WHITE,true));space(info,4);
+        info.addView(text("Deleted profiles and sessions. No agent can read them. Kept "+(retentionDays==0?"forever":"for "+retentionDays+" days")+".",12,MUTED,false));
+        form.addView(info);space(form,8);
+        LinearLayout retention=row();
+        int[] options={0,30,90,365};
+        for(int i=0;i<options.length;i++){
+            final int days=options[i];
+            TextView chip=button(days==0?"Forever":days+" days",days==retentionDays,()->{
+                retentionDays=days;records.edit().putInt("quarantine_retention_days",days).apply();
+                if(days>0){try{quarantine.purgeBefore(System.currentTimeMillis()-days*86400000L);}catch(IOException ignored){}}
+                showSettings();
+            });
+            chip.setTextSize(12);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);if(i>0)lp.leftMargin=dp(6);
+            retention.addView(chip,lp);
+        }
+        form.addView(retention);space(form,10);
+        List<Quarantine.Item> items=quarantine.list();
+        if(items.isEmpty()){form.addView(text("Nothing deleted yet.",14,MUTED,false));space(form,10);return;}
+        for(Quarantine.Item item:items){
+            LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
+            r.addView(text(item.label.isEmpty()?"Untitled":item.label,15,WHITE,true));space(r,3);
+            r.addView(text((Quarantine.KIND_PROFILE.equals(item.kind)?"Profile":"Session")+" · "+date(item.time),12,MUTED,false));space(r,8);
+            LinearLayout actions=row();
+            actions.addView(button("Restore",false,()->restore(item)));
+            marginLeft(actions,button("Delete forever",false,()->{
+                try{quarantine.purge(item);showSettings();}catch(IOException ex){alert("Delete error",ex.getMessage());}
+            }),6);
+            r.addView(actions);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
+        }
+        space(form,14);
+    }
+    private void restore(Quarantine.Item item){
+        if(Quarantine.KIND_PROFILE.equals(item.kind))restoreProfile(item);
+        else restoreSession(item);
+    }
+    private void restoreProfile(Quarantine.Item item){
+        String id=item.extra("profileId"), provider=item.extra("provider");
+        if(store.findProfile(id)!=null){alert("Restore error","That profile record still exists.");return;}
+        if(store.findProvider(provider)==null){alert("Restore error","Its provider no longer exists. Add the provider first.");return;}
+        try{
+            quarantine.restore(item);
+            store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"));
+            showSettings();
+        }catch(Exception ex){alert("Restore error",ex.getMessage());}
+    }
+    private void restoreSession(Quarantine.Item item){
+        Store.Profile profile=store.findProfile(item.extra("profileId"));
+        if(profile==null){alert("Restore error","The profile of this session no longer exists. Restore the profile first.");return;}
+        try{
+            quarantine.restore(item);
+            SessionIndex index=indexFor(profile);
+            index.touch(new File(item.originalPath).getName(),item.extra("title"),item.time);
+            saveIndex(profile,index);
+            showSettings();
+        }catch(IOException ex){alert("Restore error",ex.getMessage());}
+    }
+    private void restart(){openSessionPath=null;startNewSession=false;generation++;if(engine!=null)engine.close();engine=null;ready=false;busy=false;starting=false;selectedMessage=-1;if(config!=null)startEngine();else setState("Not configured");}
     private void startEngine(){
         final int gen=++generation;starting=true;ready=false;setState("Starting engine…");
         engine=new Engine(this,new Engine.Listener(){
@@ -419,7 +609,18 @@ public class MainActivity extends Activity {
     private void handle(JSONObject e){
         String type=e.optString("type");
         if(type.equals("response")){
-            if("boot".equals(e.optString("id"))){starting=false;ready=e.optBoolean("success");setState(ready?"Engine ready":"Engine check failed");if(!ready)append("Error",redact(e.optString("error")));return;}
+            String id=e.optString("id");
+            if("history".equals(id)){
+                JSONObject data=e.optJSONObject("data");
+                if(e.optBoolean("success")&&data!=null)loadHistory(data.optJSONArray("messages"));
+                return;
+            }
+            if("boot".equals(id)){
+                starting=false;ready=e.optBoolean("success");
+                JSONObject data=e.optJSONObject("data");
+                if(data!=null)currentSessionFile=data.optString("sessionFile","");
+                setState(ready?"Engine ready":"Engine check failed");if(!ready)append("Error",redact(e.optString("error")));return;
+            }
             if(!e.optBoolean("success")&&e.optString("command").equals("prompt")){busy=false;selectedMessage=-1;append("Error",redact(e.optString("error")));setState("Engine ready");}
             return;
         }
