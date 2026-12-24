@@ -260,6 +260,7 @@ final class Engine {
                 File root=new File(new File(prefix.getParentFile(),"profiles"),safeId(cfg.profileId));
                 File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
+                WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
                 File gate=new File(agent,"gate.js");
                 copy("gate.js",gate);
                 File ask=new File(agent,"ask.js");
@@ -276,7 +277,7 @@ final class Engine {
                     "--mode","rpc","--provider","lab","--model",cfg.model,
                     "--no-extensions"));
                 cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
-                cmd.add("--no-skills");cmd.add("--no-prompt-templates");cmd.add("--no-context-files");
+                cmd.add("--no-skills");cmd.add("--no-prompt-templates");
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());

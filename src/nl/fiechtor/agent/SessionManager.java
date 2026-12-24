@@ -18,6 +18,7 @@ final class SessionManager {
         void runtimeChanged(SessionRuntime runtime);
         void runtimeDelta(SessionRuntime runtime);
         void sessionsChanged();
+        void runSettled(SessionRuntime runtime);
     }
 
     final Handler main = new Handler(Looper.getMainLooper());
@@ -306,6 +307,8 @@ final class SessionManager {
 
     void runFinished(SessionRuntime runtime, boolean failed) {
         if (runtime == null || runtime.closed) return;
+        if (observer != null) observer.runSettled(runtime);
+        else if (app != null) Outbox.copyAsync(app, runtime.profileId, runtime.profileName, null);
         if (runtime.confirmations.hasPending()) runtime.confirmations.clear();
         if (runtime.asks.hasPending()) runtime.asks.clear();
         boolean looked = isLookingAt(runtime);

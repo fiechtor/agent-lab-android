@@ -1,16 +1,24 @@
 package nl.fiechtor.agent;
 
 import android.app.*;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
@@ -18,6 +26,7 @@ import android.widget.*;
 import org.json.*;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.text.DateFormat;
 import java.util.*;
@@ -48,6 +57,9 @@ public class MainActivity extends Activity {
     private Confirmations.Request shownGate;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
     private boolean pickingRule;
+    private static final int REQ_ATTACH=42, REQ_ALL_FILES=43, REQ_WRITE_STORAGE=44;
+    private TextView filesAccessStatus,filesAccessButton;
+    private long outboxPermissionToastAt;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
@@ -76,6 +88,10 @@ public class MainActivity extends Activity {
             if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
             if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
+        }
+        public void runSettled(SessionRuntime r){
+            if(deleting||r==null)return;
+            copyOutboxFor(r.profileId,true);
         }
     };
     @Override public void onCreate(Bundle b){
@@ -117,6 +133,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
         }
         showChat();
+        handleShareIntent(getIntent());
     }
     private int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     private GradientDrawable shape(int color,int border,int radius){
@@ -157,8 +174,10 @@ public class MainActivity extends Activity {
         shownAsk=null;
         confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
+        filesAccessStatus=null; filesAccessButton=null;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
+    private File workspaceDir(Store.Profile p){return new File(profileDir(p),"workspace");}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
     private File indexFile(Store.Profile p){return new File(sessionDir(p),".index");}
     private SessionIndex indexFor(Store.Profile p){return SessionIndex.load(indexFile(p));}
@@ -260,9 +279,10 @@ public class MainActivity extends Activity {
         LinearLayout bottom=column();pad(bottom,16,12);
         todoBox=column();bottom.addView(todoBox);renderTodo();
         LinearLayout input=row();
+        TextView attach=button("Attach",false,this::pickAttachments);attach.setTextSize(12);input.addView(attach);
         composer=new EditText(this);composer.setTextColor(WHITE);composer.setHintTextColor(MUTED);composer.setTextSize(15);composer.setHint("Message agent…");composer.setBackground(shape(PANEL,LINE,14));pad(composer,14,12);
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        expand(input,composer);
+        LinearLayout.LayoutParams composerParams=new LinearLayout.LayoutParams(0,-2,1);composerParams.leftMargin=dp(6);input.addView(composer,composerParams);
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
         stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
@@ -368,6 +388,114 @@ public class MainActivity extends Activity {
     }
     private void hideKeyboard(EditText e){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(e.getWindowToken(),0);}
 
+    private void pickAttachments(){
+        if(deleting){toast("Wait for the deletion to finish");return;}
+        if(store.activeProfile()==null){toast("Add a profile first");showSettings();return;}
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+        try{startActivityForResult(intent,REQ_ATTACH);}
+        catch(Exception e){toast("No file picker is available");}
+    }
+    private String displayName(Uri uri){
+        String name=null;
+        try(Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(cursor!=null&&cursor.moveToFirst()){
+                int index=cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if(index>=0)name=cursor.getString(index);
+            }
+        }catch(Exception ignored){}
+        if(name==null||name.trim().isEmpty())name=uri.getLastPathSegment();
+        return name;
+    }
+    private void handleShareIntent(Intent intent){
+        if(intent==null)return;
+        String action=intent.getAction();
+        if(!Intent.ACTION_SEND.equals(action)&&!Intent.ACTION_SEND_MULTIPLE.equals(action))return;
+        ArrayList<Uri> uris=new ArrayList<>();
+        if(Intent.ACTION_SEND.equals(action)){
+            Uri uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if(uri!=null)uris.add(uri);
+        }else{
+            ArrayList<Uri> shared=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if(shared!=null)for(Uri uri:shared)if(uri!=null)uris.add(uri);
+        }
+        if(uris.isEmpty()){toast("Share a file to Agent Lab to add it to inbox/");return;}
+        copyUrisToInbox(uris,"Shared");
+    }
+    private void copyUrisToInbox(List<Uri> uris,String action){
+        Store.Profile active=store.activeProfile();
+        if(active==null){toast("Add a profile first");return;}
+        final File workspace=workspaceDir(active);
+        final ArrayList<Uri> list=new ArrayList<>(uris);
+        new Thread(()->{
+            int copied=0,failed=0;
+            for(Uri uri:list){
+                try{
+                    String name=displayName(uri);
+                    InputStream in=getContentResolver().openInputStream(uri);
+                    if(in==null)throw new IOException("Could not open the file");
+                    try(InputStream stream=in){WorkspaceFiles.copyIntoInbox(workspace,name,stream);}
+                    copied++;
+                }catch(Exception e){failed++;}
+            }
+            final int ok=copied,errors=failed;
+            runOnUiThread(()->{
+                if(isDestroyed()||store==null)return;
+                if(ok==0)toast("Could not "+action.toLowerCase(Locale.ROOT)+" "+(errors==1?"the file":"the files")+" to inbox/");
+                else toast(action+" "+ok+" file"+(ok==1?"":"s")+" to inbox/"+(errors>0?" ("+errors+" failed)":""));
+            });
+        },"copy-inbox").start();
+    }
+    private void copyOutboxFor(final String profileId,final boolean report){
+        Store.Profile profile=store==null?null:store.findProfile(profileId);
+        if(profile==null)return;
+        final String folder=WorkspaceFiles.profileFolderName(profile.name);
+        Outbox.copyAsync(this,profileId,profile.name,(result,count,error)->{
+            if(isDestroyed())return;
+            if(result==Outbox.COPIED){
+                toast("Copied "+count+" file"+(count==1?"":"s")+" to Documents/AgentLab/"+folder+"/");
+            }else if(result==Outbox.NEED_PERMISSION&&report){
+                long now=System.currentTimeMillis();
+                if(now-outboxPermissionToastAt>60000){
+                    outboxPermissionToastAt=now;
+                    toast("Allow all files access in Settings to copy outbox files");
+                }
+            }else if(result==Outbox.FAILED&&report){
+                toast("Could not copy outbox: "+(error==null?"unknown error":error));
+            }
+        });
+    }
+    private void requestAllFilesAccess(){
+        if(Outbox.hasAllFilesAccess(this)){toast("All files access is already allowed");return;}
+        if(Build.VERSION.SDK_INT>=30){
+            try{
+                Intent intent=new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName()));
+                startActivityForResult(intent,REQ_ALL_FILES);
+                return;
+            }catch(Exception ignored){}
+            try{startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),REQ_ALL_FILES);return;}
+            catch(Exception e){toast("Open system settings to allow all files access");return;}
+        }
+        requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE},REQ_WRITE_STORAGE);
+    }
+    private void refreshFilesAccessUi(){
+        updateFilesAccessText();
+    }
+    private void updateFilesAccessText(){
+        if(filesAccessStatus==null&&filesAccessButton==null)return;
+        boolean allowed=Outbox.hasAllFilesAccess(this);
+        Store.Profile active=store.activeProfile();
+        String folder=WorkspaceFiles.profileFolderName(active==null?"profile":active.name);
+        String folderPath="Documents/AgentLab/"+folder+"/";
+        if(filesAccessStatus!=null){
+            filesAccessStatus.setTextColor(allowed?GREEN:AMBER);
+            filesAccessStatus.setText(allowed?"On. Outbox files are copied to "+folderPath
+                :"Off. Outbox files are not copied out yet; without it they stay in the workspace. Allow all files access to copy them to "+folderPath);
+        }
+        if(filesAccessButton!=null)filesAccessButton.setText(allowed?"All files access settings":"Allow all files access");
+    }
     private void showSettings(){
         settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Settings",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
@@ -410,6 +538,16 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
+        space(form,24);form.addView(text("Files",19,WHITE,true));space(form,10);
+        LinearLayout filesCard=card();filesCard.setClickable(false);
+        filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
+        Store.Profile activeProfile=store.activeProfile();
+        String profileFolder=WorkspaceFiles.profileFolderName(activeProfile==null?"profile":activeProfile.name);
+        filesCard.addView(text("Each profile has a private workspace. Attached and shared files go to inbox/. Files in outbox/ are copied to Documents/AgentLab/"+profileFolder+"/.",12,MUTED,false));space(filesCard,8);
+        filesAccessStatus=text("",12,AMBER,false);filesAccessStatus.setLineSpacing(dp(2),1f);filesCard.addView(filesAccessStatus);space(filesCard,8);
+        filesAccessButton=button("",false,this::requestAllFilesAccess);filesCard.addView(filesAccessButton);
+        form.addView(filesCard);
+        updateFilesAccessText();
         space(form,24);
         quarantineSection(form);
         space(form,24);form.addView(text("Confirmations",19,WHITE,true));space(form,10);
@@ -1103,9 +1241,45 @@ public class MainActivity extends Activity {
         }
     }
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==REQ_ATTACH&&resultCode==RESULT_OK&&data!=null){
+            ArrayList<Uri> uris=new ArrayList<>();
+            ClipData clip=data.getClipData();
+            if(clip!=null){
+                for(int i=0;i<clip.getItemCount();i++){
+                    Uri uri=clip.getItemAt(i).getUri();
+                    if(uri!=null)uris.add(uri);
+                }
+            }else if(data.getData()!=null)uris.add(data.getData());
+            if(!uris.isEmpty())copyUrisToInbox(uris,"Attached");
+            return;
+        }
+        if(requestCode==REQ_ALL_FILES||requestCode==REQ_WRITE_STORAGE){
+            refreshFilesAccessUi();
+            if(Outbox.hasAllFilesAccess(this)){
+                Store.Profile active=store.activeProfile();
+                if(active!=null)copyOutboxFor(active.id,true);
+            }
+        }
+    }
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode!=REQ_WRITE_STORAGE)return;
+        refreshFilesAccessUi();
+        boolean granted=grantResults!=null&&grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED;
+        if(granted){
+            Store.Profile active=store.activeProfile();
+            if(active!=null)copyOutboxFor(active.id,true);
+        }
+    }
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
         if(store==null)return;
+        if(Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){
+            openCurrentSelection();showChat();handleShareIntent(intent);
+            return;
+        }
         String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
         String path=intent.getStringExtra(EXTRA_SESSION_PATH);
         // The ongoing notification only brings the app forward; keep the open session and draft.
@@ -1118,10 +1292,13 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){
         super.onResume();
+        refreshFilesAccessUi();
         sessions.setAppVisible(true);
         if(runtime==null||runtime.closed){openCurrentSelection();if(!settings)showChat();}
         else if(!settings)sessions.setLooking(runtime);
         if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
+        Store.Profile active=store==null?null:store.activeProfile();
+        if(active!=null)copyOutboxFor(active.id,false);
     }
     @Override protected void onStop(){
         super.onStop();

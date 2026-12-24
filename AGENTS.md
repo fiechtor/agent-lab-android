@@ -11,6 +11,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2.
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
+  - `WorkspaceFiles.java`: pure-Java inbox copies and outbox copies to `Documents/AgentLab/<profile>/`, sanitizing names and refusing symlink escapes.
+  - `Outbox.java`: Android All files access check and off-UI-thread outbox copy wrapper.
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
   - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
   - `SessionNotices.java`: pure-Java notification wording and visibility decisions.
@@ -35,7 +37,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies and symlink refusal, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
 
 ## Build
 
@@ -53,7 +55,7 @@ python3 tests/test_rpc.py "$(which pi)"
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
@@ -73,6 +75,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
+- `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.
 
 ## Git
 
