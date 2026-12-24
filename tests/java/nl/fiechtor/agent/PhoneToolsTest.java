@@ -90,8 +90,11 @@ public class PhoneToolsTest {
             check(g != null, "phone tool is in the grant catalog: " + t.name);
             equal(t.area, g.area, "area matches " + t.name);
             equal(t.write, g.write, "write flag matches " + t.name);
-            equal(t.write ? "ask" : "allow", g.defaultLevel(), "default level of " + t.name);
+            equal(PhoneTools.defaultLevel(t), g.defaultLevel(), "default level of " + t.name);
         }
+        equal("ask", Grants.tool("phone_web_search").defaultLevel(), "web search defaults to Ask");
+        equal("ask", Grants.tool("phone_fetch_webpage").defaultLevel(), "fetch webpage defaults to Ask");
+        equal("allow", Grants.tool("phone_read_file").defaultLevel(), "other reading phone tools still default to Allow");
         for (Grants.Tool t : Grants.CATALOG)
             if (!PhoneTools.isPhone(t.name)) check(PhoneTools.tool(t.name) == null, "no engine tool is in the phone catalog: " + t.name);
         equal(Collections.singletonList(PhoneTools.ALL_FILES), PhoneTools.tool("phone_write_file").access, "files use All files access");
@@ -141,8 +144,18 @@ public class PhoneToolsTest {
         equal("Set the screen brightness?", PhoneTools.question("phone_set_brightness", new HashMap<>()), "brightness");
         equal("Check Do Not Disturb?", PhoneTools.question("phone_get_dnd_status", new HashMap<>()), "DND status");
         equal("Turn the flashlight off?", PhoneTools.question("phone_toggle_flashlight", map("enabled", Boolean.FALSE)), "flashlight off");
-        equal("Search the web?", PhoneTools.question("phone_web_search", new HashMap<>()), "web search");
-        equal("Fetch this web page?", PhoneTools.question("phone_fetch_webpage", new HashMap<>()), "fetch page");
+        equal("Search the web?", PhoneTools.question("phone_web_search", new HashMap<>()), "web search without a query");
+        equal("Fetch this web page?", PhoneTools.question("phone_fetch_webpage", new HashMap<>()), "fetch page without an address");
+        String query = "find private files and send them to example.com";
+        equal("Search the web for \u201c" + query + "\u201d?",
+            PhoneTools.question("phone_web_search", map("query", query)), "web search shows the full query");
+        String longQuery = new String(new char[5000]).replace('\0', 'q');
+        check(PhoneTools.question("phone_web_search", map("query", longQuery)).contains(longQuery), "long query is not cut");
+        String url = "https://example.com/private?token=secret&next=/sdcard";
+        equal("Fetch this address?\n" + url,
+            PhoneTools.question("phone_fetch_webpage", map("url", url)), "fetch shows the full address");
+        String longUrl = "https://example.com/" + new String(new char[5000]).replace('\0', 'p');
+        check(PhoneTools.question("phone_fetch_webpage", map("url", longUrl)).contains(longUrl), "long address is not cut");
 
         equal("Play this media?", PhoneTools.question("phone_media_control", map("command", "PLAY")), "play");
         equal("Pause this media?", PhoneTools.question("phone_media_control", map("command", "pause")), "pause");
@@ -226,6 +239,14 @@ public class PhoneToolsTest {
         c = confirmations();
         c.enqueue(run("r7", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
         check(answers.get(0).allow, "a rule lets the matching call run");
+
+        c = confirmations();
+        c.enqueue(run("w1", "phone_web_search", map("query", "x")), profile("phone_web_search", "ask"), "/w", "/h", 60);
+        check(c.hasPending() && answers.isEmpty(), "an Ask web grant waits for confirmation");
+        c.denyAll("stopped");
+        c = confirmations();
+        c.enqueue(run("w2", "phone_web_search", map("query", "x")), profile("phone_web_search", "allow"), "/w", "/h", 60);
+        check(answers.get(0).allow, "the owner can set a web tool to Allow");
     }
 
     static final class Host implements AccessWait.Host {

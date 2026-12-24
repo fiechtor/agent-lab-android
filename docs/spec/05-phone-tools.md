@@ -12,7 +12,7 @@
 
 Left out: call log and calls, driving the screen, root or Shizuku commands, camera, QR and recognition, and the rest of droid-mcp.
 
-Web tools count as reading and default to Allow. Accepted risk: instructions hidden in a notification or page could make an agent put private data into a fetched address with no confirmation.
+Web tools count as reading but default to Ask, not Allow (the owner can still set them to Allow per profile): with reading files and location on Allow, instructions hidden in a page or search result could otherwise make an agent put private data into a fetched address without confirmation. The confirmation shows the full address or query.
 
 ## How (#6, #8, #14)
 
