@@ -78,6 +78,7 @@ public class SkillsTest {
         File tmp = Files.createTempDirectory("agentlab-skills-test").toFile();
         try {
             validation(tmp);
+            reviewPreviews(tmp);
             zips(tmp);
             addByHandAndProfiles(tmp);
             versionsAndApproval(tmp);
@@ -131,6 +132,53 @@ public class SkillsTest {
         File unclosed = tempDir(tmp, "unclosed");
         write(new File(unclosed, "SKILL.md"), "---\nname: ok-name\ndescription: \"unclosed\n---\n");
         check(refused(() -> Skills.prepareSource(unclosed, "x"), "unclosed quote refused").contains("quote"), "quote message");
+    }
+
+    static void reviewPreviews(File tmp) throws Exception {
+        File oldRoot = tempDir(tmp, "preview-old"), newRoot = tempDir(tmp, "preview-new");
+        write(new File(oldRoot, "changed.txt"), "old line\nsecond\n");
+        write(new File(newRoot, "changed.txt"), "new line\nsecond\n");
+        write(new File(oldRoot, "removed.txt"), "gone text\n");
+        write(new File(newRoot, "added.txt"), "fresh text\n");
+        write(new File(oldRoot, "same.txt"), "same\n");
+        write(new File(newRoot, "same.txt"), "same\n");
+        writeBytes(new File(oldRoot, "binary.bin"), new byte[]{1, 0, 2, 3});
+        writeBytes(new File(newRoot, "binary.bin"), new byte[]{1, 0, 2, 4});
+        byte[] big = new byte[Skills.PREVIEW_LIMIT + 10];
+        java.util.Arrays.fill(big, (byte) 'x');
+        writeBytes(new File(oldRoot, "big.txt"), big);
+        writeBytes(new File(newRoot, "big.txt"), big);
+        write(new File(oldRoot, "big2.txt"), "small");
+        writeBytes(new File(newRoot, "big2.txt"), big);
+        write(new File(newRoot, "bad-utf8.txt"), "x");
+        writeBytes(new File(newRoot, "bad-utf8.txt"), new byte[]{(byte) 0xff, (byte) 0xfe});
+        writeBytes(new File(oldRoot, "bad-utf8.txt"), new byte[]{'o', 'l', 'd'});
+        List<Skills.FilePreview> previews = Skills.reviewChanges(oldRoot, newRoot);
+        HashMap<String,Skills.FilePreview> byPath = new HashMap<>();
+        for (Skills.FilePreview p : previews) byPath.put(p.path, p);
+        check(!byPath.containsKey("same.txt"), "unchanged file is not a preview change");
+        Skills.FilePreview changed = byPath.get("changed.txt");
+        check(changed != null && "changed".equals(changed.type), "changed file listed");
+        check(changed.oldText.shown && "old line\nsecond\n".equals(changed.oldText.text), "old text shown in full");
+        check(changed.newText.shown && "new line\nsecond\n".equals(changed.newText.text), "new text shown in full");
+        Skills.FilePreview added = byPath.get("added.txt");
+        check(added != null && "added".equals(added.type) && !added.oldText.present, "added file has no old side");
+        check(added.newText.shown && "fresh text\n".equals(added.newText.text), "added file text shown");
+        Skills.FilePreview removed = byPath.get("removed.txt");
+        check(removed != null && "removed".equals(removed.type) && !removed.newText.present, "removed file has no new side");
+        check(removed.oldText.shown && "gone text\n".equals(removed.oldText.text), "removed file text shown");
+        Skills.FilePreview binary = byPath.get("binary.bin");
+        check(binary != null && binary.newText.binary && !binary.newText.shown, "binary file is marked and not shown");
+        check(binary.newText.note().contains("Binary"), "binary note says binary");
+        check(!byPath.containsKey("big.txt"), "unchanged oversize file is not a preview change");
+        Skills.FilePreview badUtf8 = byPath.get("bad-utf8.txt");
+        check(badUtf8 != null && badUtf8.newText.binary && !badUtf8.newText.shown, "invalid UTF-8 is treated as binary");
+        check(badUtf8.oldText.shown && "old".equals(badUtf8.oldText.text), "valid old side of changed binary is shown");
+        Skills.FilePreview grown = byPath.get("big2.txt");
+        check(grown.newText.oversize && !grown.newText.shown, "file grown over the preview limit is marked oversize");
+        check(grown.newText.note().contains("Oversize"), "oversize note says oversize");
+        check(grown.oldText.shown && "small".equals(grown.oldText.text), "old side of grown file is still shown");
+        check(Skills.previewFile(new File(tmp, "missing")).present == false, "missing preview side is absent");
     }
 
     static void zips(File tmp) throws Exception {

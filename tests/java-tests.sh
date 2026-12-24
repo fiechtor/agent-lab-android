@@ -10,6 +10,9 @@ done < deps.lock
 mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \
+  src/nl/fiechtor/agent/Builder.java \
+  src/nl/fiechtor/agent/Proposals.java \
+  src/nl/fiechtor/agent/BuilderTools.java \
   src/nl/fiechtor/agent/Voice.java \
   src/nl/fiechtor/agent/VoiceCommands.java \
   src/nl/fiechtor/agent/VoiceTurns.java \
@@ -54,7 +57,8 @@ javac -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/PhoneTargetsTest.java \
   tests/java/nl/fiechtor/agent/LaunchTest.java \
   tests/java/nl/fiechtor/agent/SkillsTest.java \
+  tests/java/nl/fiechtor/agent/BuilderTest.java \
   tests/java/nl/fiechtor/agent/VoiceTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest VoiceTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest VoiceTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done

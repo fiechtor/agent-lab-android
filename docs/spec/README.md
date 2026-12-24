@@ -38,4 +38,3 @@ The planning did not cover these. The slice that meets one asks the owner; it do
 
 - The screen for adding and editing providers (keys are shared; a profile refers to a provider).
 - The name of the profile created from today's settings.
-- Which provider and model the built-in Builder starts with.

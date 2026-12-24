@@ -29,7 +29,11 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Skills.java`: pure-Java `SKILL.md` validation, exact skill snapshots, zip extraction and diffs.
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
   - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
-  - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, and the skill picks in the profile editor.
+  - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, pending list, and the skill picks in the profile editor.
+  - `Builder.java`: pure-Java built-in Builder profile, its fixed id and tools, and skill-folder workspace confinement.
+  - `Proposals.java`: pure-Java Builder profile-change proposals: validation, dependencies, labels, storage format and applying selected changes.
+  - `BuilderTools.java`: pure-Java parsing for the Builder's tool calls and responses.
+  - `ApprovalsUi.java`: the full-screen skill approval view and the proposal change checklist.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
@@ -45,14 +49,14 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
+- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/builder.js` registers the built-in Builder's `submit_skill` and `propose_profile_changes` tools and is loaded only for the Builder profile. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
 - `deps.lock`: the libraries (droid-mcp and what it needs) as `sha256 url` lines, written by `tools/resolve-deps.py`. `build.sh` dexes them once into `build/deps-out`.
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks and skill quarantine; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, the built-in Builder profile and tools, skill submissions and proposals; run in CI.
 
 ## Where things are
 
@@ -99,6 +103,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, the `ccsn/` tree, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
+- The Builder's own tools are not in `Grants.CATALOG` and cannot be granted: `Builder.isTool` names them, `Grants.grantedTools` adds them only for the built-in Builder, and the gate checks them before any grant.
 - `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.
 
 ## Git

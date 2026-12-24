@@ -79,7 +79,7 @@ public class StoreTest {
         equal("OpenRouter", provider.preset, "legacy provider preset");
         equal("https://openrouter.ai/api/v1", provider.base, "legacy provider base");
         equal("sk-secret", provider.key, "legacy key decrypted");
-        equal(1, store.profiles.size(), "one profile from today's settings");
+        equal(2, store.profiles.size(), "the default profile and the built-in Builder");
         Store.Profile profile = store.profiles.get(0);
         equal("Default", profile.name, "default profile name");
         equal(provider.id, profile.providerId, "default profile refers to the legacy provider");
@@ -87,6 +87,15 @@ public class StoreTest {
         equal("medium", profile.thinking, "default thinking level");
         equal(Store.DEFAULT_PROMPT, profile.systemPrompt, "default system prompt");
         equal(profile.id, store.activeProfileId, "default profile is active");
+        Store.Profile builder = store.findProfile(Builder.ID);
+        check(builder != null, "upgrade adds the built-in Builder");
+        equal("Builder", builder.name, "built-in Builder name");
+        equal(provider.id, builder.providerId, "Builder starts with the default profile's provider");
+        equal("openai/gpt-4.1-mini", builder.model, "Builder starts with the default profile's model");
+        equal(Builder.DEFAULT_PROMPT, builder.systemPrompt, "Builder default prompt");
+        equal("allow", builder.grants.get("read"), "Builder has ordinary read grants");
+        check(!builder.grants.containsKey("bash"), "Builder has no shell by default");
+        equal(builder.id, store.findProfileByName("Builder").id, "Builder resolves by name");
         check(!bytes.map.toString().contains("sk-secret"), "raw stored data does not contain the key");
         check(bytes.map.containsKey("provider." + provider.id + ".key_iv")
             && bytes.map.containsKey("provider." + provider.id + ".key_data"), "key pair written in the same commit");
@@ -94,7 +103,7 @@ public class StoreTest {
         Store again = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "reload writes nothing");
         equal(1, again.providers.size(), "reload does not duplicate providers");
-        equal(1, again.profiles.size(), "reload does not duplicate profiles");
+        equal(2, again.profiles.size(), "reload does not duplicate profiles");
         equal("sk-secret", again.providers.get(0).key, "key survives reload");
         equal(profile.id, again.activeProfileId, "active profile survives reload");
     }
@@ -104,9 +113,17 @@ public class StoreTest {
         Store store = Store.load(bytes, new FakeSecrets(), null);
         equal(1, bytes.commits, "fresh install records schema once");
         check(store.providers.isEmpty(), "fresh install has no providers");
-        check(store.profiles.isEmpty(), "fresh install has no profiles");
+        equal(1, store.profiles.size(), "fresh install has only the built-in Builder");
+        Store.Profile builder = store.findProfile(Builder.ID);
+        check(builder != null, "fresh install creates the built-in Builder");
+        equal("", builder.providerId, "fresh Builder has no provider yet");
+        equal("", builder.model, "fresh Builder has no model yet");
         check(store.activeProfile() == null, "fresh install has no active profile");
         equal("3", bytes.get("schema", ""), "schema is recorded");
+        boolean cannotDelete = false;
+        try { store.removeProfile(Builder.ID); }
+        catch (IllegalArgumentException expected) { cannotDelete = true; }
+        check(cannotDelete, "the built-in Builder cannot be deleted");
     }
 
     static void launchByName() throws Exception {
@@ -145,7 +162,7 @@ public class StoreTest {
         before = bytes.commits;
         Store reloaded = Store.load(bytes, secrets, null);
         equal(before, bytes.commits, "reload writes nothing");
-        equal(2, reloaded.profiles.size(), "two profiles reload");
+        equal(3, reloaded.profiles.size(), "two added profiles and the Builder reload");
         equal("kimi-k3", reloaded.findProfile(profile.id).model, "profile model reloads");
         equal("high", reloaded.findProfile(profile.id).thinking, "profile thinking reloads");
         equal("k2", reloaded.findProvider(provider.id).key, "provider key reloads");
@@ -366,7 +383,7 @@ public class StoreTest {
         check(store.findProvider(provider.id) != null, "removing a profile keeps its provider");
         check(!bytes.map.containsKey("profile." + first.id + ".name"), "removed profile fields are cleared");
         Store reloaded = Store.load(bytes, secrets, null);
-        equal(1, reloaded.profiles.size(), "one profile remains after reload");
+        equal(2, reloaded.profiles.size(), "the second profile and the Builder remain after reload");
         equal(second.id, reloaded.activeProfileId, "new active profile persisted");
 
         before = bytes.commits;
@@ -375,7 +392,7 @@ public class StoreTest {
         equal(first.id, restored.id, "restored profile keeps its id");
         equal(second.id, reloaded.activeProfileId, "restore keeps the current active profile");
         Store after = Store.load(bytes, secrets, null);
-        equal(2, after.profiles.size(), "restored profile reloads");
+        equal(3, after.profiles.size(), "restored profile reloads alongside the Builder");
         equal("one", after.findProfile(first.id).systemPrompt, "restored prompt reloads");
         boolean duplicate = false;
         try { after.restoreProfile(first.id, "First", "one", provider.id, "m1", "medium"); }
@@ -389,8 +406,8 @@ public class StoreTest {
         Store empty = Store.load(new MapBytes(), secrets, null);
         Store.Provider other = empty.addProvider("Custom", "https://example.com/v1", "");
         empty.addProfile("Only", "", other.id, "m", "low");
-        empty.removeProfile(empty.profiles.get(0).id);
-        equal("", empty.activeProfileId, "removing the last profile clears the active one");
+        empty.removeProfile(empty.findProfileByName("Only").id);
+        equal("", empty.activeProfileId, "removing the last non-Builder profile clears the active one");
         empty.restoreProfile("kept-id", "Again", "", other.id, "m", "low");
         equal("kept-id", empty.activeProfileId, "restoring into an empty store makes it active");
     }
@@ -458,6 +475,11 @@ public class StoreTest {
         equal("p1", store.providers.get(0).id, "existing provider id kept");
         equal("sk-old", store.providers.get(0).key, "existing provider key still decrypts");
         equal("Work", store.findProfile("f1").name, "schema 2 profile kept");
+        equal(2, store.profiles.size(), "schema 2 upgrade adds the built-in Builder");
+        equal(store.findProfile("f1").providerId, store.findProfile(Builder.ID).providerId,
+            "Builder takes the existing profile's provider");
+        equal(store.findProfile("f1").model, store.findProfile(Builder.ID).model,
+            "Builder takes the existing profile's model");
         check(store.findProfile("f1").grants.isEmpty(), "new grants start off after upgrade");
         check(store.findProfile("f1").rules.isEmpty(), "no rules after upgrade");
         equal("f1", store.activeProfileId, "active profile kept");

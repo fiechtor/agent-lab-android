@@ -61,6 +61,8 @@ final class Grants {
         return null;
     }
 
+    static boolean toolExists(String name) { return tool(name) != null; }
+
     static List<String> areas() {
         LinkedHashSet<String> seen = new LinkedHashSet<>();
         for (Tool t : CATALOG) seen.add(t.area);
@@ -91,6 +93,8 @@ final class Grants {
         TreeSet<String> mcp = new TreeSet<>();
         for (String name : p.grants.keySet()) if (name.startsWith(McpServers.PREFIX)) mcp.add(name);
         out.addAll(mcp);
+        // Only the built-in Builder holds its own tools; they are built in, not granted.
+        if (Builder.isBuiltin(p)) for (String tool : Builder.tools()) if (!out.contains(tool)) out.add(tool);
         return out;
     }
 
@@ -299,6 +303,10 @@ final class Grants {
     static Decision check(Store.Profile profile, String tool, Map<String,String> args, Set<String> sessionAllowed) {
         if (profile == null) return new Decision(BLOCK, "No agent profile is active.");
         if (tool == null || tool.isEmpty()) return new Decision(BLOCK, "The tool name is missing.");
+        if (Builder.isTool(tool)) {
+            if (Builder.isBuiltin(profile)) return new Decision(ALLOW, null);
+            return new Decision(BLOCK, "The Builder's own tools are built in and cannot be granted to another profile.");
+        }
         String grant = profile.grants.get(tool);
         if (grant == null) return new Decision(BLOCK, "This profile is not granted the " + tool + " tool.");
         if (Store.GRANT_ALLOW.equals(grant)) return new Decision(ALLOW, null);

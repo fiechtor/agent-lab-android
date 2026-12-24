@@ -449,6 +449,90 @@ final class Skills {
         return out;
     }
 
+    // ---- readable file previews for the approval screen ----
+
+    static final int PREVIEW_LIMIT = 64 * 1024;
+
+    static final class PreviewText {
+        final boolean present, shown, binary, oversize;
+        final long size;
+        final String text;
+        PreviewText(boolean present, boolean shown, boolean binary, boolean oversize, long size, String text) {
+            this.present = present; this.shown = shown; this.binary = binary; this.oversize = oversize;
+            this.size = size; this.text = text;
+        }
+        String note() {
+            if (!present) return "";
+            if (oversize) return "Oversize file (" + size + " bytes) — not shown.";
+            if (binary) return "Binary file (" + size + " bytes) — not shown.";
+            return "";
+        }
+    }
+
+    static final class FilePreview {
+        final String type, path;
+        final PreviewText oldText, newText;
+        FilePreview(String type, String path, PreviewText oldText, PreviewText newText) {
+            this.type = type; this.path = path; this.oldText = oldText; this.newText = newText;
+        }
+    }
+
+    static PreviewText previewFile(File file) {
+        if (file == null || !isRegularFile(file))
+            return new PreviewText(false, false, false, false, 0, null);
+        long size = file.length();
+        if (size > PREVIEW_LIMIT)
+            return new PreviewText(true, false, false, true, size, null);
+        byte[] bytes;
+        try { bytes = Files.readAllBytes(file.toPath()); }
+        catch (IOException e) { return new PreviewText(true, false, true, false, size, null); }
+        for (byte b : bytes) if (b == 0) return new PreviewText(true, false, true, false, bytes.length, null);
+        String text;
+        try {
+            text = java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return new PreviewText(true, false, true, false, bytes.length, null);
+        }
+        return new PreviewText(true, true, false, false, bytes.length, text);
+    }
+
+    static final int MAX_PENDING_FILES = 100;
+    static final long MAX_PENDING_BYTES = 512 * 1024;
+
+    // Builder submissions must be readable in full on the review screen: plain UTF-8 text,
+    // each file at most PREVIEW_LIMIT, and bounded in number and total size.
+    static String submissionProblem(File skillRoot) {
+        List<String> files = listFiles(skillRoot);
+        if (files.size() > MAX_PENDING_FILES)
+            return "A skill can have at most " + MAX_PENDING_FILES + " files to review; this one has " + files.size() + ".";
+        long total = 0;
+        for (String path : files) {
+            String shown = Proposals.visibleText(path);
+            PreviewText preview = previewFile(new File(skillRoot, path));
+            if (preview.oversize)
+                return "Skill file is too large to review (over " + PREVIEW_LIMIT + " bytes): " + shown;
+            if (preview.binary)
+                return "Skill file is binary or not readable UTF-8 text, so it cannot be reviewed: " + shown;
+            total += preview.size;
+            if (total > MAX_PENDING_BYTES)
+                return "The skill files are too large to review (over " + MAX_PENDING_BYTES + " bytes in total), at " + shown + ".";
+        }
+        return null;
+    }
+
+    static List<FilePreview> reviewChanges(File oldRoot, File newRoot) {
+        ArrayList<FilePreview> out = new ArrayList<>();
+        for (Change change : diff(oldRoot, newRoot)) {
+            File oldFile = oldRoot == null ? null : new File(oldRoot, change.path);
+            File newFile = newRoot == null ? null : new File(newRoot, change.path);
+            out.add(new FilePreview(change.type, change.path, previewFile(oldFile), previewFile(newFile)));
+        }
+        return out;
+    }
+
     static List<Change> diff(File oldRoot, File newRoot) {
         LinkedHashMap<String,String> before = hashes(oldRoot), after = hashes(newRoot);
         TreeSet<String> paths = new TreeSet<>();

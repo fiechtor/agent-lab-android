@@ -37,9 +37,11 @@ public class MainActivity extends Activity {
     final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
     static final String EXTRA_PROFILE_ID=Launch.EXTRA_PROFILE_ID,EXTRA_SESSION_PATH=Launch.EXTRA_SESSION_PATH,EXTRA_PROFILE_NAME=Launch.EXTRA_PROFILE_NAME;
+    static final String EXTRA_APPROVAL_SKILL="nl.fiechtor.agent.APPROVAL_SKILL",EXTRA_APPROVAL_PROPOSAL="nl.fiechtor.agent.APPROVAL_PROPOSAL";
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private final SkillsUi skillsUi=new SkillsUi(this);
+    final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
@@ -312,6 +314,20 @@ public class MainActivity extends Activity {
         String action=intent.getAction();
         String token=intent.getStringExtra(Launch.EXTRA_TOKEN);
         boolean tokenOk=Launch.tokenMatches(LaunchAuth.token(this),token);
+        if(tokenOk){
+            String approvalSkill=intent.getStringExtra(EXTRA_APPROVAL_SKILL);
+            if(approvalSkill!=null&&!approvalSkill.isEmpty()){
+                approvalsUi.showSkillApproval(approvalSkill);
+                setIntent(cleanIntent());
+                return true;
+            }
+            String approvalProposal=intent.getStringExtra(EXTRA_APPROVAL_PROPOSAL);
+            if(approvalProposal!=null&&!approvalProposal.isEmpty()){
+                approvalsUi.showProposal(approvalProposal);
+                setIntent(cleanIntent());
+                return true;
+            }
+        }
         boolean launchAction=Launch.ACTION_LAUNCH.equals(action)
             ||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
         boolean internalWake=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
@@ -544,6 +560,7 @@ public class MainActivity extends Activity {
             String error=null;
             try{sessions.skills.remove(skillId,quarantine);}
             catch(Exception ex){error=ex.getMessage()==null?"The skill could not be removed.":ex.getMessage();}
+            sessions.syncApprovals();
             deleting=false;
             if(runtime==null||runtime.closed)openCurrentSelection();
             else sessions.focus(runtime);
@@ -551,6 +568,92 @@ public class MainActivity extends Activity {
             if(after!=null)after.run();
         });
     }
+    interface ProposalDone { void done(String error); }
+
+    void applyProposal(final Proposals.Proposal proposal, final Set<Integer> selected, final ProposalDone done) {
+        if (deleting) { done.done("Wait for the change to finish."); return; }
+        final LinkedHashSet<Integer> effective = Proposals.effectiveSelection(proposal, selected);
+        try { Proposals.validateApply(store, proposal, effective); }
+        catch (Exception ex) {
+            done.done(ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage());
+            return;
+        }
+        deleting = true; resetConfirmUiState();
+        final List<String> deleted = Proposals.deletedProfileIds(store, proposal, effective);
+        final List<String> removed = Proposals.removedSkillIds(proposal, effective);
+        closeForProposal(deleted, removed, 0, 0, () -> finishProposalApply(proposal, effective, done));
+    }
+
+    private void closeForProposal(final List<String> deleted, final List<String> removed,
+            final int di, final int ri, final Runnable after) {
+        if (di < deleted.size()) {
+            sessions.closeProfile(deleted.get(di), true,
+                () -> closeForProposal(deleted, removed, di + 1, ri, after));
+        } else if (ri < removed.size()) {
+            sessions.restartUsingSkill(removed.get(ri),
+                () -> closeForProposal(deleted, removed, di, ri + 1, after));
+        } else after.run();
+    }
+
+    private void finishProposalApply(final Proposals.Proposal proposal, final Set<Integer> effective,
+            final ProposalDone done) {
+        String error = null;
+        Proposals.Result result = null;
+        try {
+            result = Proposals.apply(store, sessions.skills, quarantine, proposal, effective, (s, profile) -> {
+                Map<String,String> extra = new LinkedHashMap<>();
+                extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
+                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking);
+                Quarantine.Item item = quarantine.put(profileDir(profile), Quarantine.KIND_PROFILE, profile.name, extra);
+                try { s.removeProfile(profile.id); }
+                catch (Exception ex) {
+                    try { quarantine.restore(item); } catch (IOException ignored) {}
+                    throw ex;
+                }
+            });
+        } catch (Proposals.ApplyError ex) {
+            result = ex.partial;
+            error = ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage();
+        } catch (Exception ex) {
+            error = ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage();
+        }
+        if (error == null) {
+            try {
+                store.removeProposal(proposal.id);
+                publishGuard();
+            } catch (Exception ex) {
+                error = ex.getMessage() == null ? "The proposal could not be finished." : ex.getMessage();
+            }
+        }
+        if (result != null) {
+            scheduleShortcuts();
+            sessions.syncApprovals();
+        }
+        final Proposals.Result applied = result;
+        final String failure = error;
+        final ArrayList<String> changed = new ArrayList<>();
+        if (applied != null) for (String id : applied.changedProfiles)
+            if (!applied.createdProfiles.contains(id) && !applied.deletedProfiles.contains(id)
+                && store.findProfile(id) != null) changed.add(id);
+        Runnable finish = () -> {
+            deleting = false;
+            if (runtime == null || runtime.closed) {
+                currentSessionPath = ""; newSessionSelected = false; openCurrentSelection();
+            } else sessions.focus(runtime);
+            done.done(failure);
+        };
+        if (applied != null) refreshProposalProfiles(changed, 0, applied, finish);
+        else finish.run();
+    }
+
+    private void refreshProposalProfiles(final List<String> changed, final int index,
+            final Proposals.Result result, final Runnable after) {
+        if (index >= changed.size()) { after.run(); return; }
+        String id = changed.get(index);
+        sessions.applyProfileChange(id, result.restartProfiles.contains(id),
+            () -> refreshProposalProfiles(changed, index + 1, result, after));
+    }
+
     private void afterSessionChange(Runnable after){
         deleting=false;
         if(runtime==null||runtime.closed)openCurrentSelection();
@@ -863,8 +966,12 @@ public class MainActivity extends Activity {
             col.addView(text((provider==null?"No provider":provider.preset)+" · "+p.model,12,MUTED,false));
             expand(r,col);
             r.setOnClickListener(v->showProfileEditor(p.id));
+            boolean builtin=Builder.isBuiltin(p);
+            if(builtin){
+                TextView mark=text("BUILT-IN",11,MUTED,true);pad(mark,8,6);r.addView(mark);
+            }
             if(p.id.equals(store.activeProfileId)){
-                TextView active=text("ACTIVE",11,GREEN,true);pad(active,8,6);r.addView(active);
+                TextView active=text("ACTIVE",11,GREEN,true);pad(active,8,6);marginLeft(r,active,builtin?4:0);
             }else{
                 TextView use=button("Use",false,()->{
                     if(deleting){toast("Wait for the deletion to finish");return;}
@@ -875,11 +982,11 @@ public class MainActivity extends Activity {
                 });
                 marginLeft(r,use,8);
             }
-            TextView del=button("Delete",false,()->deleteProfile(p));del.setTextSize(12);marginLeft(r,del,6);
+            if(!builtin){TextView del=button("Delete",false,()->deleteProfile(p));del.setTextSize(12);marginLeft(r,del,6);}
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
-        space(form,24);form.addView(text("Files",19,WHITE,true));space(form,10);
+        space(form,24);approvalsUi.proposalsSection(form);form.addView(text("Files",19,WHITE,true));space(form,10);
         LinearLayout filesCard=card();filesCard.setClickable(false);
         filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
         Store.Profile activeProfile=store.activeProfile();
@@ -1058,8 +1165,14 @@ public class MainActivity extends Activity {
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         form.addView(text("Profile",24,WHITE,true));space(form,5);
         form.addView(text("Profile settings and the tools this profile may use.",14,MUTED,false));space(form,20);
+        boolean builtin=existing!=null&&Builder.isBuiltin(existing);
         EditText name=field(form,"Name","e.g. Default",existing==null?"":existing.name,false);
+        if(builtin){name.setEnabled(false);name.setAlpha(.6f);}
         EditText prompt=area(form,"System prompt","Instructions for this profile",existing==null?Store.DEFAULT_PROMPT:existing.systemPrompt);
+        if(builtin){
+            form.addView(button("Reset system prompt",false,()->prompt.setText(Builder.DEFAULT_PROMPT)));
+            space(form,18);
+        }
         form.addView(text("Provider",14,WHITE,true));space(form,8);
         final ArrayList<Store.Provider> providerList=new ArrayList<>(store.providers);
         final String[] providerChoice={store.providers.isEmpty()?null:(existing!=null?existing.providerId:(active!=null&&store.findProvider(active.providerId)!=null?active.providerId:store.providers.get(0).id))};
@@ -1149,6 +1262,10 @@ public class MainActivity extends Activity {
         updateVoiceLabel.run();form.addView(voiceBtn[0]);space(form,22);
         form.addView(text("Tools",14,WHITE,true));space(form,4);
         form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
+        if(builtin){
+            form.addView(text("The built-in Builder always holds submit_skill and propose_profile_changes. They cannot be granted to another profile or switched off.",12,MUTED,false));
+            space(form,10);
+        }
         LinearLayout grantsBox=column();form.addView(grantsBox);space(form,18);
         renderGrantCards(grantsBox,grantsDraft,existing,openAreas);
         final LinkedHashSet<String> serverDraft=new LinkedHashSet<>();
@@ -1259,6 +1376,7 @@ public class MainActivity extends Activity {
     }
     private void deleteProfile(Store.Profile profile){
         if(deleting){toast("Wait for the deletion to finish");return;}
+        if(Builder.isBuiltin(profile)){toast("The built-in Builder cannot be deleted");return;}
         confirm("Delete profile?","\""+profile.name+"\" and its sessions move to quarantine. No agent can read it.",()->{
             boolean active=profile.id.equals(store.activeProfileId);
             deleting=true;resetConfirmUiState();

@@ -40,6 +40,12 @@ final class SkillLibrary {
         return out;
     }
 
+    List<Store.Skill> pending() {
+        ArrayList<Store.Skill> out = new ArrayList<>();
+        for (Store.Skill s : store.skills) if (s.pending()) out.add(s);
+        return out;
+    }
+
     List<Store.Skill> rejected() {
         ArrayList<Store.Skill> out = new ArrayList<>();
         for (Store.Skill s : store.skills) if (s.rejectedTime > 0) out.add(s);
@@ -225,6 +231,114 @@ final class SkillLibrary {
     // profile. Pass an empty skillId for a new skill; an existing approved skill with the same
     // name is treated as the target of an update.
     Store.Skill submitPending(String skillId, Staged staged, String reason) throws IOException {
+        checkSubmission(staged);
+        PendingSave save = planPending(skillId, staged, reason);
+        try {
+            save.place();
+            return save.commit();
+        } finally {
+            save.cleanUp();
+        }
+    }
+
+    // One Builder submission, split so the file work (stage, place, clean up) stays off the UI
+    // thread while the record commit runs there like every other save.
+    final class PendingSave {
+        final Staged staged;
+        final Store.Skill desired;
+        final boolean add;
+        final String rejectionNotice;
+        private final String name, version, basedOnCurrent;
+        private final int basedOnNext;
+        private boolean placed, committed;
+
+        private PendingSave(Staged staged, Store.Skill existing, String reason) {
+            this.staged = staged;
+            this.add = existing == null;
+            this.desired = add ? new Store.Skill(UUID.randomUUID().toString()) : existing.copy();
+            this.name = staged.info.name;
+            this.basedOnCurrent = existing == null ? "" : String.valueOf(existing.currentVersion);
+            this.basedOnNext = existing == null ? 1 : existing.nextVersion;
+            this.rejectionNotice = rejectionNotice(name);
+            int number;
+            try {
+                number = freeVersion(desired.id, desired.nextVersion);
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException("Invalid skill folder.");
+            }
+            this.version = "v" + number;
+            desired.pendingVersion = version;
+            desired.pendingReason = reason == null ? "" : reason;
+            desired.pendingTime = System.currentTimeMillis();
+            desired.nextVersion = number + 1;
+            desired.rejectedName = "";
+            desired.rejectedReason = "";
+            desired.rejectionNote = "";
+            desired.rejectedTime = 0;
+        }
+
+        void place() throws IOException {
+            if (placed) return;
+            moveStaged(staged, versionDir(desired.id, version));
+            placed = true;
+        }
+
+        Store.Skill commit() {
+            if (!placed) throw new IllegalStateException("The skill files are not in place.");
+            Store.Skill live = add ? null : store.findSkill(desired.id);
+            boolean changed;
+            if (add) {
+                changed = approvedByName(name) != null || nameInUse(name, null);
+            } else {
+                changed = live == null || !desired.id.equals(live.id) || live.pending()
+                    || !live.approved() || live.nextVersion != basedOnNext
+                    || !basedOnCurrent.equals(String.valueOf(live.currentVersion))
+                    || nameInUse(name, live.id);
+            }
+            if (changed)
+                throw new IllegalArgumentException("The skill list changed while " + name + " was submitted. Submit it again.");
+            Store.Skill saved = store.saveSkill(desired, add);
+            committed = true;
+            try { store.clearRejections(name, desired.id); }
+            catch (RuntimeException ignored) { /* the submission is saved; the note can be delivered again */ }
+            return saved;
+        }
+
+        void cleanUp() {
+            if (committed) return;
+            if (placed) {
+                if (add) try { Quarantine.deleteTree(skillDir(desired.id)); } catch (IOException ignored) {}
+                else deleteVersion(desired.id, version);
+            }
+            staged.discard();
+        }
+    }
+
+    private String rejectionNotice(String name) {
+        Store.Skill rejected = null;
+        for (Store.Skill s : store.skills) {
+            if (s.rejectedTime <= 0 || !name.equals(s.rejectedName)) continue;
+            if (rejected == null || s.rejectedTime > rejected.rejectedTime) rejected = s;
+        }
+        if (rejected == null) return "";
+        StringBuilder b = new StringBuilder("The previous submission of ").append(name).append(" was rejected.");
+        if (rejected.rejectedReason != null && !rejected.rejectedReason.isEmpty())
+            b.append(" Its builder reason was: ").append(rejected.rejectedReason);
+        if (rejected.rejectionNote != null && !rejected.rejectionNote.isEmpty())
+            b.append(" Note from the owner: ").append(rejected.rejectionNote);
+        return b.toString();
+    }
+
+    // Builder submissions must be readable on the review screen; call off the UI thread.
+    void checkSubmission(Staged staged) {
+        if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
+        String readable = Skills.submissionProblem(new File(staged.dir, staged.info.dirName));
+        if (readable != null) throw new IllegalArgumentException(readable);
+    }
+
+    // Plans a pending submission from a staged copy. Validation uses the current list; commit
+    // re-checks so a concurrent change cannot be overwritten.
+    PendingSave planPending(String skillId, Staged staged, String reason) {
         if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
         String name = staged.info.name;
         Store.Skill existing = null;
@@ -240,28 +354,7 @@ final class SkillLibrary {
         }
         if (nameInUse(name, existing == null ? null : existing.id))
             throw new IllegalArgumentException("There is already a skill called " + name + ".");
-        boolean add = existing == null;
-        Store.Skill desired = add ? new Store.Skill(UUID.randomUUID().toString()) : existing.copy();
-        int number = freeVersion(desired.id, desired.nextVersion);
-        String version = "v" + number;
-        File target = versionDir(desired.id, version);
-        moveStaged(staged, target);
-        desired.pendingVersion = version;
-        desired.pendingReason = reason == null ? "" : reason;
-        desired.pendingTime = System.currentTimeMillis();
-        desired.nextVersion = number + 1;
-        desired.rejectedName = "";
-        desired.rejectedReason = "";
-        desired.rejectionNote = "";
-        desired.rejectedTime = 0;
-        try {
-            return store.saveSkill(desired, add);
-        } catch (RuntimeException e) {
-            if (add) {
-                try { Quarantine.deleteTree(skillDir(desired.id)); } catch (IOException ignored) {}
-            } else deleteVersion(existing.id, version);
-            throw e;
-        }
+        return new PendingSave(staged, existing, reason);
     }
 
     // versionId is the version the owner was shown: nothing else is ever approved.
