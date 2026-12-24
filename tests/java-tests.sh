@@ -32,6 +32,7 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/McpServers.java \
   src/nl/fiechtor/agent/McpClient.java \
   src/nl/fiechtor/agent/PhoneTools.java \
+  src/nl/fiechtor/agent/PhoneTargets.java \
   src/nl/fiechtor/agent/AccessWait.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
@@ -44,7 +45,8 @@ javac -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
   tests/java/nl/fiechtor/agent/McpTest.java \
   tests/java/nl/fiechtor/agent/PhoneToolsTest.java \
+  tests/java/nl/fiechtor/agent/PhoneTargetsTest.java \
   tests/java/nl/fiechtor/agent/LaunchTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest LaunchTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done

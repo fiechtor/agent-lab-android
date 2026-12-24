@@ -160,6 +160,18 @@ public class PhoneToolsTest {
         for (String[] pair : questions)
             equal(pair[1], PhoneTools.question(pair[0], new HashMap<>()), "wording of " + pair[0]);
 
+        equal("Use phone_search_events to find an event by keyword.",
+            PhoneTools.rewriteDescription("Use search_events to find an event by keyword."), "description names the prefixed tool");
+        equal("ID of the event to update (the `id` from phone_read_calendar or phone_search_events)",
+            PhoneTools.rewriteDescription("ID of the event to update (the `id` from read_calendar or search_events)"), "parameter description tool names");
+        equal("Notification key from phone_list_repliable_notifications.",
+            PhoneTools.rewriteDescription("Notification key from list_repliable_notifications or notification-watch event."),
+            "description drops the unwatch module");
+        equal("Read a text file from shared storage, up to `max_lines` lines. Binary files return an error.",
+            PhoneTools.rewriteDescription("Read a text file from shared storage, up to `max_lines` lines. Binary files return an error. Android 11+ hides non-media files created by other apps."),
+            "description drops Android 11+ limits");
+        equal("", PhoneTools.rewriteDescription(null), "null description");
+
         equal(1L, Grants.normalizedArg(1.0d), "whole decimal runs as an integer");
         equal(1.5d, Grants.normalizedArg(1.5d), "fractional number stays a number when its text matches");
         equal("0.0000001", Grants.normalizedArg(0.0000001d), "a number whose text differs runs as the sheet shows");
@@ -228,6 +240,7 @@ public class PhoneToolsTest {
         public boolean visible() { return visible; }
         public boolean request(String a) { if (canRequest) requests.add(a); return canRequest; }
         public String label(String a) { return "All files access"; }
+        public String hint(String a) { return a.equals("sms") ? "Allow restricted settings." : ""; }
         public long nowMs() { return now; }
     }
 
@@ -261,7 +274,8 @@ public class PhoneToolsTest {
         equal(Arrays.asList("files", "sms"), host.requests, "then the next is asked");
         done.clear();
         wait.answered();
-        check(done.get(0).startsWith("sms:") && done.get(0).contains("not granted"), "a refusal fails the call");
+        check(done.get(0).startsWith("sms:") && done.get(0).contains("not granted")
+            && done.get(0).contains("Allow restricted settings"), "a refusal fails the call and explains restricted settings");
 
         host.visible = true; done.clear(); host.granted.clear(); host.requests.clear();
         wait.need(a, files, 30, done::add);
