@@ -248,9 +248,11 @@ public class BuilderTest {
         write(new File(big, "scripts/run.sh"), new String(new char[Skills.PREVIEW_LIMIT + 1]).replace('\0', 'x'));
         check(Skills.submissionProblem(big).contains("scripts/run.sh"), "oversize file is refused and named");
         SkillLibrary.Staged bigStaged = library.stage(big, "big-skill");
-        String bigError = refused(() -> library.planPending("", bigStaged, "try"), "oversize submission refused");
-        check(bigError.contains("too large") && bigError.contains("run.sh"), "planPending names oversize file: " + bigError);
+        String bigError = refused(() -> library.checkSubmission(bigStaged), "oversize submission refused");
+        check(bigError.contains("too large") && bigError.contains("run.sh"), "checkSubmission names oversize file: " + bigError);
         bigStaged.discard();
+        String submitError = refused(() -> library.submitPending("", big, "big-skill", "try"), "oversize submitPending refused");
+        check(submitError.contains("run.sh"), "submitPending names oversize file: " + submitError);
         File binary = skill(tempDir(tmp, "readable-bin"), "bin-skill", "bin-skill", "Bin", "Body");
         write(new File(binary, "scripts/run.sh"), "echo ok\0echo hidden\n");
         check(Skills.submissionProblem(binary).contains("scripts/run.sh"), "NUL file is refused and named");

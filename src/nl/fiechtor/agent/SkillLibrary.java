@@ -231,6 +231,7 @@ final class SkillLibrary {
     // profile. Pass an empty skillId for a new skill; an existing approved skill with the same
     // name is treated as the target of an update.
     Store.Skill submitPending(String skillId, Staged staged, String reason) throws IOException {
+        checkSubmission(staged);
         PendingSave save = planPending(skillId, staged, reason);
         try {
             save.place();
@@ -328,13 +329,18 @@ final class SkillLibrary {
         return b.toString();
     }
 
+    // Builder submissions must be readable on the review screen; call off the UI thread.
+    void checkSubmission(Staged staged) {
+        if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
+        String readable = Skills.submissionProblem(new File(staged.dir, staged.info.dirName));
+        if (readable != null) throw new IllegalArgumentException(readable);
+    }
+
     // Plans a pending submission from a staged copy. Validation uses the current list; commit
     // re-checks so a concurrent change cannot be overwritten.
     PendingSave planPending(String skillId, Staged staged, String reason) {
         if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
         String name = staged.info.name;
-        String readable = Skills.submissionProblem(new File(staged.dir, staged.info.dirName));
-        if (readable != null) throw new IllegalArgumentException(readable);
         Store.Skill existing = null;
         if (skillId != null && !skillId.isEmpty()) {
             existing = store.findSkill(skillId);
