@@ -68,9 +68,9 @@ AGENTLAB_KEYSTORE_DIR="$cache/no-release-key" tools/docker-build.sh
 
 cp "build/$signer" "$cache/$signer"
 for f in "${inputs[@]}"; do [ -f "$cache/inputs/$f" ] || cp "build/$f" "$cache/inputs/$f"; done
-apk=$cache/probe-${commit:0:9}.apk
+apk=$cache/probe.apk   # one file: each is about 100 MB
 cp build/AgentLab.apk "$apk"
-echo "built $apk"
+echo "built $apk from ${commit:0:9}"
 [ -n "$install" ] || exit 0
 
 [ -z "$fresh" ] || "$tools/emulator.sh" adb uninstall nl.fiechtor.probe || true
