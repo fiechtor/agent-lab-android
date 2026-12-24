@@ -383,7 +383,7 @@ public class McpTest {
             .contains("Authorization"), "refused before any request");
     }
 
-    // Data written by the current release has no MCP keys and must read unchanged.
+    // Data written by the current release has no MCP keys; existing fields stay unchanged while the export folder map is assigned.
     static void upgrade() {
         Bytes bytes = new Bytes();
         bytes.map.put("schema", "3");
@@ -398,7 +398,10 @@ public class McpTest {
         bytes.map.put("active_profile", "f");
         HashMap<String,String> before = new HashMap<>(bytes.map);
         Store store = load(bytes, new Secrets());
-        equal(before, bytes.map, "nothing is rewritten");
+        String folderEntry = bytes.map.remove("profile_folders");
+        equal(before, bytes.map, "existing fields are not rewritten");
+        check(folderEntry != null && !folderEntry.isEmpty(), "export folder is assigned on upgrade");
+        equal("Work", store.findProfile("f").documentsFolder, "upgraded profile gets its export folder");
         equal(Store.GRANT_ALLOW, store.findProfile("f").grants.get("read"), "grant kept");
         equal(0, store.mcpServers.size(), "no servers yet");
         equal(0, store.serversFor(store.findProfile("f")).size(), "no picks yet");

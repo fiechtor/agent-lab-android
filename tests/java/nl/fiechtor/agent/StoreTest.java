@@ -56,6 +56,7 @@ public class StoreTest {
         unwritableUpdateKeepsOldKey();
         commitFailureLeavesOldProvider();
         deleteAndRestoreProfile();
+        profileDocumentsFolders();
         schema2UpgradePreservesProfiles();
         profileDefaultsAndGrantCrud();
         rulesLifecycle();
@@ -380,6 +381,43 @@ public class StoreTest {
         equal("", empty.activeProfileId, "removing the last profile clears the active one");
         empty.restoreProfile("kept-id", "Again", "", other.id, "m", "low");
         equal("kept-id", empty.activeProfileId, "restoring into an empty store makes it active");
+    }
+
+    static void profileDocumentsFolders() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "k");
+        Store.Profile first = store.addProfile("Research", "", provider.id, "m", "medium");
+        Store.Profile second = store.addProfile("Research", "", provider.id, "m", "medium");
+        Store.Profile third = store.addProfile("Research", "", provider.id, "m", "medium");
+        Store.Profile slash = store.addProfile("A/B", "", provider.id, "m", "medium");
+        Store.Profile colon = store.addProfile("A:B", "", provider.id, "m", "medium");
+        equal("Research", first.documentsFolder, "first profile keeps the plain folder name");
+        equal("Research (2)", second.documentsFolder, "second profile with the same name gets a suffix");
+        equal("Research (3)", third.documentsFolder, "third profile with the same name gets the next suffix");
+        equal("A_B", slash.documentsFolder, "sanitized folder name");
+        equal("A_B (2)", colon.documentsFolder, "names that sanitize to the same folder get a suffix");
+        check(!first.documentsFolder.equalsIgnoreCase(second.documentsFolder), "folders differ case-insensitively");
+
+        store.updateProfile(first.id, "Renamed", "", provider.id, "m", "high");
+        equal("Research", first.documentsFolder, "renaming a profile keeps its folder");
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal("Research", reloaded.findProfile(first.id).documentsFolder, "assigned folder survives reload");
+        equal("Research (2)", reloaded.findProfile(second.id).documentsFolder, "suffix survives reload");
+        equal("A_B (2)", reloaded.findProfile(colon.id).documentsFolder, "sanitized suffix survives reload");
+
+        reloaded.removeProfile(first.id);
+        Store afterDelete = Store.load(bytes, secrets, null);
+        equal("Research", afterDelete.profileFolders.get(first.id), "deleted profile's folder stays reserved after reload");
+        Store.Profile replacement = afterDelete.addProfile("Research", "", provider.id, "m", "medium");
+        equal("Research (4)", replacement.documentsFolder, "deleted profile's folder stays taken");
+        Store.Profile restored = afterDelete.restoreProfile(first.id, "Renamed", "", provider.id, "m", "high");
+        equal("Research", restored.documentsFolder, "restored profile gets its own folder back");
+        Store afterRestore = Store.load(bytes, secrets, null);
+        equal("Research", afterRestore.findProfile(first.id).documentsFolder, "restored folder survives reload");
+        equal("Research (4)", afterRestore.findProfile(replacement.id).documentsFolder, "replacement keeps its suffix");
+        check(!replacement.documentsFolder.equals(restored.documentsFolder), "replacement and restored folders differ");
     }
 
     static void schema2UpgradePreservesProfiles() {
