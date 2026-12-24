@@ -1025,7 +1025,7 @@ public class MainActivity extends Activity {
                     String level=draft.get(t.name);
                     LinearLayout toolBox=column();pad(toolBox,0,8);
                     LinearLayout top=row();
-                    LinearLayout desc=column();desc.addView(text(t.name,15,WHITE,true));desc.addView(text(t.description,12,MUTED,false));expand(top,desc);
+                    LinearLayout desc=column();desc.addView(text(t.name,15,WHITE,true));desc.addView(text(t.description,12,MUTED,false));desc.setPadding(0,0,dp(8),0);expand(top,desc);
                     LinearLayout seg=row();seg.setBackground(shape(BG,LINE,9));pad(seg,2,2);
                     String[] values={null,Store.GRANT_ASK,Store.GRANT_ALLOW};
                     String[] labels={"Off","Ask","Allow"};
