@@ -2,7 +2,9 @@ package nl.fiechtor.agent;
 
 import android.app.*;
 import android.content.ClipData;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -34,7 +36,7 @@ import java.util.*;
 public class MainActivity extends Activity {
     final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
-    static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH";
+    static final String EXTRA_PROFILE_ID=Launch.EXTRA_PROFILE_ID,EXTRA_SESSION_PATH=Launch.EXTRA_SESSION_PATH,EXTRA_PROFILE_NAME=Launch.EXTRA_PROFILE_NAME;
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private final SkillsUi skillsUi=new SkillsUi(this);
@@ -57,6 +59,7 @@ public class MainActivity extends Activity {
     private String state="Not configured";
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
     private Confirmations.Request shownGate;
+    private long gateShownMs;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
     private boolean pickingRule;
     private static final int REQ_ATTACH=42, REQ_ALL_FILES=43, REQ_WRITE_STORAGE=44;
@@ -70,6 +73,22 @@ public class MainActivity extends Activity {
     private TextView askCountdown;
     private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
     private LinearLayout todoBox;
+    private final Launch.Pending<PendingIntentItem> pendingLaunches=new Launch.Pending<>();
+    private boolean launchProcessed;
+    private boolean drainingPendingLaunches;
+    private static final String STATE_LAUNCH_PROCESSED="nl.fiechtor.agent.LAUNCH_PROCESSED",STATE_PENDING_LAUNCHES="nl.fiechtor.agent.PENDING_LAUNCHES",STATE_PENDING_INITIALS="nl.fiechtor.agent.PENDING_INITIALS";
+    private static final class PendingIntentItem {
+        final Intent intent;
+        final boolean initial;
+        PendingIntentItem(Intent intent,boolean initial){this.intent=intent;this.initial=initial;}
+    }
+    private boolean userPresentRegistered;
+    private final java.util.concurrent.ExecutorService shortcutExecutor=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private SessionRuntime pendingWakeRuntime;
+    private String pendingWakePrompt;
+    private final BroadcastReceiver userPresentReceiver=new BroadcastReceiver(){
+        public void onReceive(Context context,Intent intent){if(!isLocked())onUnlocked();}
+    };
     private final SessionManager.Observer sessionObserver=new SessionManager.Observer(){
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
@@ -77,6 +96,7 @@ public class MainActivity extends Activity {
                 if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();}
                 updateBanner();
             }else updateBanner();
+            if(r==pendingWakeRuntime)deliverPendingWakePrompt();
         }
         public void runtimeDelta(SessionRuntime r){
             if(runtime!=r||settings)return;
@@ -87,6 +107,7 @@ public class MainActivity extends Activity {
         }
         public void sessionsChanged(){
             if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
+            if(pendingWakeRuntime!=null&&pendingWakeRuntime.closed)deliverPendingWakePrompt();
             if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
             if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
@@ -128,22 +149,233 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
+        sessions.phoneScreen.screen=this;
+        launchProcessed=false;
+        boolean restoredPending=false;
+        if(b!=null){
+            launchProcessed=b.getBoolean(STATE_LAUNCH_PROCESSED,false);
+            ArrayList<Intent> savedPending=b.getParcelableArrayList(STATE_PENDING_LAUNCHES);
+            boolean[] savedInitials=b.getBooleanArray(STATE_PENDING_INITIALS);
+            if(savedPending!=null&&!savedPending.isEmpty()){
+                for(int i=0;i<savedPending.size();i++){
+                    boolean initial=savedInitials!=null&&i<savedInitials.length&&savedInitials[i];
+                    pendingLaunches.add(new PendingIntentItem(savedPending.get(i),initial));
+                }
+                restoredPending=true;
+            }
+        }
         Intent launch=getIntent();
-        String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
-        String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
-        if(launchProfile!=null&&store.findProfile(launchProfile)!=null){try{store.setActiveProfile(launchProfile);}catch(Exception ignored){}}
-        Store.Profile launchActive=store.activeProfile();
-        currentSessionPath=launchSession!=null&&sessions.isSessionPath(launchActive==null?"":launchActive.id,launchSession)?launchSession:"";
-        newSessionSelected=false;
-        if(activeKeyUnavailable())state=KEY_WARNING;
-        openCurrentSelection();
-        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED
+        boolean replay=Launch.replayBlocked(launchedFromHistory(launch),launchProcessed);
+        if(!replay&&!restoredPending&&launch!=null)pendingLaunches.add(new PendingIntentItem(new Intent(launch),true));
+        if(isLocked()){
+            setIntent(cleanIntent());
+            showChat();
+        }else{
+            boolean handled=!pendingLaunches.isEmpty()&&drainPendingLaunches();
+            if(!handled){openCurrentSelection();showChat();}
+            setIntent(cleanIntent());
+            launchProcessed=true;
+        }
+        scheduleShortcuts();
+    }
+    private static boolean launchedFromHistory(Intent intent){
+        return intent!=null&&(intent.getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0;
+    }
+    @Override protected void onSaveInstanceState(Bundle outState){
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_LAUNCH_PROCESSED,launchProcessed);
+        List<PendingIntentItem> items=pendingLaunches.snapshot();
+        if(!items.isEmpty()){
+            ArrayList<Intent> intents=new ArrayList<>();
+            boolean[] initials=new boolean[items.size()];
+            for(int i=0;i<items.size();i++){
+                PendingIntentItem item=items.get(i);
+                intents.add(item.intent);
+                initials[i]=item.initial;
+            }
+            outState.putParcelableArrayList(STATE_PENDING_LAUNCHES,intents);
+            outState.putBooleanArray(STATE_PENDING_INITIALS,initials);
+        }
+    }
+    private boolean isLocked(){
+        android.app.KeyguardManager km=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        return km!=null&&(km.isKeyguardLocked()||km.isDeviceLocked());
+    }
+    private void askNotificationOnce(){
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED
             &&!records.getBoolean("asked_notifications",false)){
             records.edit().putBoolean("asked_notifications",true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
         }
+    }
+    private void onUnlocked(){
+        if(store==null)return;
+        refreshFilesAccessUi();
+        sessions.setAppVisible(true);
+        boolean handledPending=drainPendingLaunches();
+        if(!handledPending){
+            if(!settings&&(runtime==null||runtime.closed)){
+                openCurrentSelection();
+                if(runtime!=null||chatList==null)showChat();
+            }else if(!settings&&runtime!=null)sessions.setLooking(runtime);
+        }
+        launchProcessed=true;
+        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
+        Store.Profile active=store.activeProfile();
+        if(active!=null)copyOutboxFor(active.id,false);
+        askNotificationOnce();
+    }
+    private boolean drainPendingLaunches(){
+        if(isLocked()||store==null||drainingPendingLaunches)return false;
+        drainingPendingLaunches=true;
+        boolean handled=false;
+        try{
+            while(!isLocked()&&!pendingLaunches.isEmpty()){
+                if(pendingWakePrompt!=null)break;
+                PendingIntentItem item=pendingLaunches.poll();
+                if(item==null)break;
+                launchProcessed=true;
+                if(processOneIntent(item.intent,item.initial))handled=true;
+            }
+        }finally{drainingPendingLaunches=false;}
+        return handled;
+    }
+    private boolean processOneIntent(Intent launch,boolean initial){
+        if(launch==null)return false;
+        if(isShareAction(launch.getAction())){
+            if(initial){openCurrentSelection();showChat();}
+            handleShareIntent(launch);
+            setIntent(withoutShare(launch));
+            return true;
+        }
+        boolean handled=handleIncomingLaunch(launch,initial);
+        if(handled)return true;
+        if(initial){openCurrentSelection();showChat();return true;}
+        return false;
+    }
+    private Intent cleanIntent(){
+        Intent clean=new Intent(this,MainActivity.class);
+        clean.setAction(Intent.ACTION_MAIN);
+        clean.addCategory(Intent.CATEGORY_LAUNCHER);
+        return clean;
+    }
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;}
+    private void deliverPendingWakePrompt(){
+        if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
+        SessionRuntime r=pendingWakeRuntime;
+        Launch.Delivery delivery=Launch.delivery(r.closed,r.starting,r.ready,r.historyLoaded);
+        if(delivery==Launch.Delivery.WAIT)return;
+        String prompt=pendingWakePrompt;
+        clearPendingWakePrompt();
+        if(delivery==Launch.Delivery.FILL){
+            if(runtime==r&&composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
+        boolean waited=sessions.submitPrompt(r,prompt);
+        if(waited)toast("3 sessions are running — this prompt waits for a free slot");
+        updateStatus();updateControls();updateBanner();
+        if(!drainingPendingLaunches)drainPendingLaunches();
+    }
+    private boolean handleIncomingLaunch(Intent intent,boolean initial){
+        if(intent==null||store==null)return false;
+        String action=intent.getAction();
+        String token=intent.getStringExtra(Launch.EXTRA_TOKEN);
+        boolean tokenOk=Launch.tokenMatches(LaunchAuth.token(this),token);
+        boolean launchAction=Launch.ACTION_LAUNCH.equals(action)
+            ||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
+        boolean internalWake=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
+        boolean internalShortcut=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_SHORTCUT,false);
+        Launch.Source source=Launch.classify(token!=null,tokenOk,internalWake,internalShortcut,launchAction);
+        if(source==Launch.Source.NONE)return false;
+        Launch.Request request=Launch.request(source,
+            intent.getStringExtra(Launch.EXTRA_PROFILE_NAME),
+            intent.getStringExtra(Launch.EXTRA_PROMPT),
+            source==Launch.Source.PUBLIC?null:intent.getStringExtra(Launch.EXTRA_PROFILE_ID),
+            source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null);
+        if(Launch.isBringForward(request)){
+            if(initial)return false;
+            setIntent(cleanIntent());
+            return true;
+        }
+        clearPendingWakePrompt();
+        Store.Profile profile=Launch.resolve(store,request);
+        if(profile==null){
+            String shown=request.profileName!=null?request.profileName:request.profileId;
+            showSettings();
+            alert("Profile not found",shown==null?"No profile matches this launch.":"No profile named \""+shown+"\".");
+            setIntent(cleanIntent());
+            return true;
+        }
+        try{store.setActiveProfile(profile.id);}catch(Exception ex){toast(ex.getMessage()==null?"Could not select profile":ex.getMessage());}
+        SessionRuntime next;
+        if(Launch.usesExplicitSession(request)&&sessions.isSessionPath(profile.id,request.sessionPath)){
+            next=sessions.openExisting(profile.id,request.sessionPath);
+        }else{
+            SessionRuntime unsaved=sessions.unsavedActive(profile.id);
+            SessionRuntime last=unsaved!=null?unsaved:sessions.lastRuntime(profile.id);
+            if(Launch.opensNewWhenBusy(source,last!=null&&last.isActive()))next=sessions.openNew(profile.id);
+            else next=unsaved!=null?unsaved:sessions.openForProfile(profile.id);
+        }
+        if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
+        setRuntime(next);
         showChat();
-        if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
+        if(request.prompt!=null){
+            if(Launch.sendsPrompt(request)&&next!=null){
+                pendingWakeRuntime=next;pendingWakePrompt=request.prompt;
+                deliverPendingWakePrompt();
+            }else if(composer!=null){
+                composer.setText(request.prompt);
+                composer.setSelection(composer.getText().length());
+            }
+        }
+        setIntent(cleanIntent());
+        return true;
+    }
+    private void registerUserPresent(){
+        if(userPresentRegistered)return;
+        IntentFilter filter=new IntentFilter(Intent.ACTION_USER_PRESENT);
+        if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(userPresentReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(userPresentReceiver,filter);
+        userPresentRegistered=true;
+    }
+    private void unregisterUserPresent(){
+        if(!userPresentRegistered)return;
+        try{unregisterReceiver(userPresentReceiver);}catch(Exception ignored){}
+        userPresentRegistered=false;
+    }
+    void scheduleShortcuts(){
+        if(android.os.Build.VERSION.SDK_INT<25||store==null)return;
+        if(shortcutExecutor.isShutdown())return;
+        final ArrayList<String[]> entries=new ArrayList<>();
+        for(Store.Profile p:store.profiles)entries.add(new String[]{p.id,p.name});
+        final String token=LaunchAuth.token(this);
+        try{
+            shortcutExecutor.execute(()->applyShortcuts(entries,token));
+        }catch(Exception ignored){}
+    }
+    private void applyShortcuts(ArrayList<String[]> entries,String token){
+        try{
+            Context app=getApplicationContext();
+            android.content.pm.ShortcutManager sm=(android.content.pm.ShortcutManager)app.getSystemService(Context.SHORTCUT_SERVICE);
+            if(sm==null)return;
+            int count=Launch.limit(entries.size(),sm.getMaxShortcutCountPerActivity());
+            ArrayList<android.content.pm.ShortcutInfo> list=new ArrayList<>();
+            for(int i=0;i<count;i++){
+                String[] entry=entries.get(i);
+                Intent launch=new Intent(app,MainActivity.class);
+                launch.setAction(Launch.ACTION_LAUNCH);
+                launch.putExtra(Launch.EXTRA_PROFILE_NAME,entry[1]);
+                launch.putExtra(Launch.EXTRA_PROFILE_ID,entry[0]);
+                launch.putExtra(Launch.EXTRA_TOKEN,token);
+                launch.putExtra(Launch.EXTRA_INTERNAL_SHORTCUT,true);
+                android.content.pm.ShortcutInfo info=new android.content.pm.ShortcutInfo.Builder(app,Launch.shortcutId(entry[0]))
+                    .setShortLabel(entry[1]).setLongLabel(entry[1]).setIntent(launch)
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(app,app.getApplicationInfo().icon)).build();
+                list.add(info);
+            }
+            sm.setDynamicShortcuts(list);
+        }catch(Exception ignored){}
     }
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     GradientDrawable shape(int color,int border,int radius){
@@ -630,7 +862,9 @@ public class MainActivity extends Activity {
                 String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
                 notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
                     +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"));
-                new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
+                notice+="\n\ncc-safety-net 2.11.0 (MIT)\n"+Engine.read(getAssets().open("ccsn/LICENSE"));
+                notice+="\n\n"+Engine.read(getAssets().open("licenses/LIBRARIES.md"))+"\n"+Engine.read(getAssets().open("licenses/Apache-2.0"));
+                new AlertDialog.Builder(this).setTitle("Third-party licenses").setMessage(notice).setPositiveButton("Close",null).show();
             }
             catch(Exception e){toast("License files are included in APK assets.");}
         }));
@@ -814,6 +1048,7 @@ public class MainActivity extends Activity {
                 boolean removedGrant=false;
                 if(existing==null){
                     saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
+                    publishGuard();
                     store.setProfileServers(saved.id,serverDraft);
                     store.setProfileSkills(saved.id,skillDraft);
                 }else{
@@ -832,6 +1067,7 @@ public class MainActivity extends Activity {
                 }
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
+                scheduleShortcuts();
                 boolean isActive=saved.id.equals(store.activeProfileId);
                 if(isActive)applyProfileChange(saved.id,removedGrant,this::showSettings);
                 else showSettings();
@@ -915,6 +1151,7 @@ public class MainActivity extends Activity {
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
                     store.removeProfile(profile.id);
+                    scheduleShortcuts();
                 }catch(Exception ex){
                     if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
                     deleting=false;
@@ -981,6 +1218,10 @@ public class MainActivity extends Activity {
             showSettings();
         }
     }
+    private void publishGuard(){
+        String error=sessions.publishGuard();
+        if(error!=null)alert("Command guard","Running sessions do not protect this profile yet. Stop them. "+error);
+    }
     private void restoreProfile(Quarantine.Item item){
         String id=item.extra("profileId"), provider=item.extra("provider");
         if(store.findProfile(id)!=null){alert("Restore error","That profile record still exists.");return;}
@@ -994,6 +1235,8 @@ public class MainActivity extends Activity {
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
                 alert("Restore error",ex.getMessage());showSettings();return;
             }
+            scheduleShortcuts();
+            publishGuard();
             Store.Profile active=store.activeProfile();
             if(active!=null&&active.id.equals(id)&&(runtime==null||runtime.closed)){
                 newSessionSelected=false;currentSessionPath="";
@@ -1014,6 +1257,14 @@ public class MainActivity extends Activity {
             saveIndex(profile,index);
             showSettings();
         }catch(IOException ex){alert("Restore error",ex.getMessage());}
+    }
+    private void confirmShellGrant(Runnable apply,Runnable redraw){
+        new AlertDialog.Builder(this).setTitle("Grant the shell?")
+            .setMessage("A profile with bash is fully trusted. It can reach the provider key, all app data, shared storage, its own grants and the network. There is no sandbox. The command guard catches plain mistakes only; it is not a security boundary.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Grant bash",(d,w)->{apply.run();redraw.run();})
+            .setOnDismissListener(d->redraw.run())
+            .show();
     }
     private void renderGrantCards(LinearLayout box,LinkedHashMap<String,String> draft,Store.Profile existing,Set<String> openAreas){
         box.removeAllViews();
@@ -1040,11 +1291,18 @@ public class MainActivity extends Activity {
                 col.addView(text(w==0?"Read":"Write",11,MUTED,false));
                 Switch sw=new Switch(this);sw.setChecked(any);
                 sw.setOnCheckedChangeListener((v,checked)->{
-                    for(Grants.Tool t:list){
-                        if(checked){if(draft.get(t.name)==null)draft.put(t.name,t.defaultLevel());}
-                        else draft.remove(t.name);
-                    }
-                    renderGrantCards(box,draft,existing,openAreas);
+                    boolean addingShell=false;
+                    if(checked)for(Grants.Tool t:list)if(draft.get(t.name)==null&&Grants.BASH.equals(t.name))addingShell=true;
+                    ArrayList<String> added=new ArrayList<>();
+                    Runnable apply=()->{
+                        for(Grants.Tool t:list){
+                            if(!checked)draft.remove(t.name);
+                            else if(draft.get(t.name)==null){draft.put(t.name,t.defaultLevel());added.add(t.name);}
+                        }
+                        requestPhoneAccess(added);
+                    };
+                    if(addingShell)confirmShellGrant(apply,()->renderGrantCards(box,draft,existing,openAreas));
+                    else{apply.run();renderGrantCards(box,draft,existing,openAreas);}
                 });
                 col.addView(sw);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(10);head.addView(col,lp);
@@ -1056,7 +1314,7 @@ public class MainActivity extends Activity {
                     String level=draft.get(t.name);
                     LinearLayout toolBox=column();pad(toolBox,0,8);
                     LinearLayout top=row();
-                    LinearLayout desc=column();desc.addView(text(t.name,15,WHITE,true));desc.addView(text(t.description,12,MUTED,false));expand(top,desc);
+                    LinearLayout desc=column();desc.addView(text(t.name,15,WHITE,true));desc.addView(text(t.description,12,MUTED,false));desc.setPadding(0,0,dp(8),0);expand(top,desc);
                     LinearLayout seg=row();seg.setBackground(shape(BG,LINE,9));pad(seg,2,2);
                     String[] values={null,Store.GRANT_ASK,Store.GRANT_ALLOW};
                     String[] labels={"Off","Ask","Allow"};
@@ -1066,7 +1324,12 @@ public class MainActivity extends Activity {
                         TextView chip=text(labels[i],12,selected?INK:MUTED,true);pad(chip,9,6);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
                         if(selected)chip.setBackground(shape(value==null?MUTED:value.equals(Store.GRANT_ASK)?AMBER:GREEN,0,7));
                         else chip.setBackground(shape(BG,0,7));
-                        chip.setOnClickListener(v->{if(value==null)draft.remove(t.name);else draft.put(t.name,value);renderGrantCards(box,draft,existing,openAreas);});
+                        chip.setOnClickListener(v->{
+                            Runnable apply=()->{if(value==null)draft.remove(t.name);else if(draft.put(t.name,value)==null)requestPhoneAccess(Collections.singletonList(t.name));};
+                            if(value!=null&&draft.get(t.name)==null&&Grants.BASH.equals(t.name))
+                                confirmShellGrant(apply,()->renderGrantCards(box,draft,existing,openAreas));
+                            else{apply.run();renderGrantCards(box,draft,existing,openAreas);}
+                        });
                         seg.addView(chip);
                     }
                     top.addView(seg);
@@ -1088,6 +1351,12 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);box.addView(card,lp);
         }
     }
+    // Android access is asked for when a phone tool is switched on; a call asks again if it is missing.
+    private void requestPhoneAccess(List<String> tools){
+        LinkedHashSet<String> access=new LinkedHashSet<>();
+        for(String name:tools){PhoneTools.Tool t=PhoneTools.tool(name);if(t!=null)access.addAll(t.access);}
+        if(!access.isEmpty())sessions.needAccess(this,new ArrayList<>(access),store.confirmTimeoutSeconds,error->{});
+    }
     private void syncConfirmationUi(){
         Confirmations c=currentConfirmations();
         Confirmations.Request request=c!=null?c.pending():null;
@@ -1100,6 +1369,7 @@ public class MainActivity extends Activity {
         if(frame==null)return;
         if(request!=shownGate||confirmOverlay==null){
             shownGate=request;pickingRule=false;pickedArgs.clear();
+            gateShownMs=SystemClock.elapsedRealtime();
             showConfirmSheet();
             updateConfirmCountdown();
             uiHandler.removeCallbacks(confirmTickRunnable);
@@ -1111,18 +1381,21 @@ public class MainActivity extends Activity {
         syncConfirmationUi();
     }
     private void allowOnce(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.allowOnce();afterDecision();
     }
     private void allowForSession(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.allowForSession();afterDecision();
     }
     private void denyCurrent(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.deny(Confirmations.DENY_REASON);afterDecision();
     }
+    // A sheet that has only just appeared may be catching a tap meant for the one before it.
+    private boolean sheetTakesTaps(){return Confirmations.takesTaps(gateShownMs,SystemClock.elapsedRealtime());}
     private void answerAlwaysRun(){
+        if(!sheetTakesTaps())return;
         Confirmations c=currentConfirmations();
         Confirmations.Request pending=c==null?null:c.pending();
         if(pending==null||pickedArgs.isEmpty())return;
@@ -1139,7 +1412,7 @@ public class MainActivity extends Activity {
     private void startRulePicker(){
         Confirmations c=currentConfirmations();
         Confirmations.Request pending=c==null?null:c.pending();
-        if(pending==null||pending.canonicalArgs.isEmpty())return;
+        if(pending==null||pending.guarded()||pending.canonicalArgs.isEmpty())return;
         pickingRule=true;pickedArgs.clear();rebuildConfirmSheet();
     }
     private void tickConfirm(){
@@ -1181,13 +1454,21 @@ public class MainActivity extends Activity {
         if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
     }
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
-        String action=mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool);
-        sheet.addView(text("Allow "+action+"?",20,WHITE,true));space(sheet,4);
+        if(g.guarded()){buildGuardSheet(sheet,g);return;}
+        PhoneTools.Tool phone=PhoneTools.tool(g.tool);
+        String title=phone!=null?PhoneTools.question(g.tool,g.phoneArgs!=null?g.phoneArgs:g.displayArgs)
+            :"Allow "+mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool)+"?";
+        sheet.addView(text(title,20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
         if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
-        else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
-            sheet.addView(text(entry.getKey(),11,MUTED,true));space(sheet,4);
-            TextView value=text(entry.getValue().isEmpty()?"(empty)":entry.getValue(),16,WHITE,false);
+        // A phone tool's important arguments come first and large, the rest small.
+        ArrayList<String> keys=new ArrayList<>(g.displayArgs.keySet());
+        if(phone!=null)keys.sort(Comparator.comparingInt(k->{int i=phone.mainArgs.indexOf(k);return i<0?phone.mainArgs.size():i;}));
+        for(String key:keys){
+            boolean main=phone==null||phone.mainArgs.contains(key);
+            String shown=Grants.clipForSheet(g.displayArgs.get(key));
+            sheet.addView(text(key,11,MUTED,true));space(sheet,4);
+            TextView value=text(shown.isEmpty()?"(empty)":shown,phone==null?16:main?19:13,main?WHITE:MUTED,false);
             value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
@@ -1203,13 +1484,35 @@ public class MainActivity extends Activity {
         TextView deny=button("Deny",false,this::denyCurrent);deny.setTextColor(RED);addFull(sheet,deny,4);
         confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
     }
+    private void buildGuardSheet(LinearLayout sheet,Confirmations.Request g){
+        sheet.addView(text("Command guard stopped this",20,WHITE,true));space(sheet,4);
+        sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
+        if(g.guardReason!=null&&!g.guardReason.isEmpty()){
+            TextView reason=text(g.guardReason,14,AMBER,false);reason.setLineSpacing(dp(2),1f);sheet.addView(reason);space(sheet,8);
+        }
+        if(g.guardRuleId!=null&&!g.guardRuleId.isEmpty()){
+            sheet.addView(text("Guard rule · "+g.guardRuleId,11,MUTED,false));space(sheet,8);
+        }
+        if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
+        else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
+            sheet.addView(text(entry.getKey(),11,MUTED,true));space(sheet,4);
+            TextView value=text(entry.getValue().isEmpty()?"(empty)":entry.getValue(),16,WHITE,false);
+            value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
+            value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
+        }
+        space(sheet,4);
+        // Deny takes the bottom slot, where it is on the ordinary sheet.
+        TextView run=button("Run anyway",false,this::allowOnce);run.setTextColor(RED);addFull(sheet,run,6);
+        addFull(sheet,button("Deny",true,this::denyCurrent),4);
+        confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
+    }
     private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){
         sheet.addView(text("Always for "+g.tool+"?",19,WHITE,true));space(sheet,4);
         sheet.addView(text("Tick the arguments that must match. Unticked arguments can be anything; a different value for a ticked argument still asks.",13,MUTED,false));space(sheet,10);
         for(Map.Entry<String,String> entry:g.canonicalArgs.entrySet()){
             final String key=entry.getKey();
             CheckBox box=new CheckBox(this);
-            box.setText(key+" = "+oneLine(Grants.display(entry.getValue()),100));
+            box.setText(key+" = "+oneLine(Grants.clipForSheet(Grants.display(entry.getValue())),100));
             box.setTextSize(14);box.setTextColor(WHITE);box.setChecked(pickedArgs.contains(key));
             box.setOnCheckedChangeListener((v,on)->{
                 if(on)pickedArgs.add(key);else pickedArgs.remove(key);
@@ -1345,6 +1648,11 @@ public class MainActivity extends Activity {
             if(!uris.isEmpty())copyUrisToInbox(uris,"Attached");
             return;
         }
+        if(requestCode==PhoneAccess.REQUEST){
+            refreshFilesAccessUi();
+            sessions.phoneAccess.answered();
+            return;
+        }
         if(requestCode==REQ_ALL_FILES||requestCode==REQ_WRITE_STORAGE){
             refreshFilesAccessUi();
             if(Outbox.hasAllFilesAccess(this)){
@@ -1355,6 +1663,11 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==PhoneAccess.REQUEST){
+            refreshFilesAccessUi();
+            sessions.phoneAccess.answered();
+            return;
+        }
         if(requestCode!=REQ_WRITE_STORAGE)return;
         refreshFilesAccessUi();
         boolean granted=grantResults!=null&&grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED;
@@ -1363,38 +1676,53 @@ public class MainActivity extends Activity {
             if(active!=null)copyOutboxFor(active.id,true);
         }
     }
+    @Override protected void onStart(){
+        super.onStart();
+        registerUserPresent();
+    }
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);
         if(store==null){setIntent(intent);return;}
-        if(intent!=null&&isShareAction(intent.getAction())){
+        boolean history=launchedFromHistory(intent);
+        if(isLocked()){
+            if(intent!=null&&!history)pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
+            setIntent(cleanIntent());
+            return;
+        }
+        if(history){
+            setIntent(cleanIntent());
+            return;
+        }
+        if(intent==null)return;
+        if(!pendingLaunches.isEmpty()||pendingWakePrompt!=null||drainingPendingLaunches){
+            pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
+            setIntent(cleanIntent());
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
+        if(isShareAction(intent.getAction())){
             handleShareIntent(intent);
             setIntent(withoutShare(intent));
+            launchProcessed=true;
             return;
         }
         setIntent(intent);
-        if(intent==null)return;
-        String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
-        String path=intent.getStringExtra(EXTRA_SESSION_PATH);
-        // The ongoing notification only brings the app forward; keep the open session and draft.
-        if(profileId==null&&path==null)return;
-        if(profileId!=null&&store.findProfile(profileId)!=null){try{store.setActiveProfile(profileId);}catch(Exception ignored){}}
-        Store.Profile active=store.activeProfile();
-        currentSessionPath=path!=null&&sessions.isSessionPath(active==null?"":active.id,path)?path:"";
-        newSessionSelected=false;
-        openCurrentSelection();showChat();
+        launchProcessed=true;
+        boolean handled=handleIncomingLaunch(intent,false);
+        if(!handled)setIntent(cleanIntent());
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus&&!isLocked()&&(!pendingLaunches.isEmpty()||pendingWakePrompt!=null))onUnlocked();
     }
     @Override protected void onResume(){
         super.onResume();
-        refreshFilesAccessUi();
-        sessions.setAppVisible(true);
-        if(runtime==null||runtime.closed){openCurrentSelection();if(!settings)showChat();}
-        else if(!settings)sessions.setLooking(runtime);
-        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
-        Store.Profile active=store==null?null:store.activeProfile();
-        if(active!=null)copyOutboxFor(active.id,false);
+        if(isLocked())return;
+        onUnlocked();
     }
     @Override protected void onStop(){
         super.onStop();
+        unregisterUserPresent();
         sessions.setLooking(null);
         sessions.setAppVisible(false);
     }
@@ -1412,7 +1740,11 @@ public class MainActivity extends Activity {
         if(settings)showChat();else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        unregisterUserPresent();
+        shortcutExecutor.shutdownNow();
+        clearPendingWakePrompt();
         sessions.detachObserver(sessionObserver);
+        if(sessions.phoneScreen.screen==this){sessions.phoneScreen.screen=null;sessions.phoneAccess.reset();}
         uiHandler.removeCallbacks(confirmTickRunnable);
         uiHandler.removeCallbacks(askTickRunnable);
         resetConfirmUiState();

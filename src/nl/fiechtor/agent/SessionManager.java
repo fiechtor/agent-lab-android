@@ -31,6 +31,8 @@ final class SessionManager {
     private boolean serviceStarting;
     private Observer observer;
     private boolean appVisible;
+    final PhoneAccess phoneScreen = new PhoneAccess(this);
+    final AccessWait phoneAccess = new AccessWait(phoneScreen);
     private String lookingId;
     private String focusedId;
     private static final class ShownConfirm {
@@ -128,6 +130,21 @@ final class SessionManager {
         return sessions.isEmpty() ? null : sessions.get(0).file.getPath();
     }
 
+    // Pi writes a new session's file only once a reply arrives. One still on its first reply is
+    // nevertheless the profile's last session.
+    SessionRuntime unsavedActive(String profileId) {
+        SessionRuntime found = null;
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && profileId.equals(r.profileId) && r.isActive()
+                    && (r.sessionPath == null || !new File(r.sessionPath).isFile())) found = r;
+        return found;
+    }
+
+    SessionRuntime lastRuntime(String profileId) {
+        String last = lastSessionPath(profileId);
+        return last == null ? null : findRuntime(profileId, last);
+    }
+
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
@@ -163,7 +180,20 @@ final class SessionManager {
         return SessionPaths.isInside(sessionDir(profileId), sessionPath);
     }
 
+    // Tells every engine's command guard which other profiles exist, running ones included.
+    // Returns null, or why the policies could not be written.
+    String publishGuard() {
+        if (app == null || store == null) return null;
+        ArrayList<String> ids = new ArrayList<>();
+        for (Store.Profile p : store.profiles) ids.add(p.id);
+        try {
+            ShellGuard.publish(new File(app.getApplicationInfo().dataDir), app.getFilesDir(), app.getPackageName(), ids);
+            return null;
+        } catch (IOException e) { return String.valueOf(e.getMessage()); }
+    }
+
     private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath) {
+        publishGuard(); // Engine.start writes again and fails the session if the disk refuses.
         SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath);
         runtimes.put(runtime.id, runtime);
         String key = sessionKey(profile.id, sessionPath);
@@ -252,6 +282,14 @@ final class SessionManager {
         syncAskNotifications();
         ensureTicker();
         notifySessions();
+    }
+
+    boolean appVisible() { return appVisible; }
+
+    // AccessWait with the deadline ticked: it fails a call nobody answered.
+    void needAccess(Object owner, java.util.List<String> access, int timeoutSeconds, AccessWait.Done done) {
+        phoneAccess.need(owner, access, timeoutSeconds, done);
+        main.postDelayed(phoneAccess::tick, timeoutSeconds * 1000L + 50);
     }
 
     void setAppVisible(boolean visible) {

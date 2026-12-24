@@ -24,6 +24,7 @@ final class SessionNotifier {
     private final Context app;
     private final NotificationManager nm;
     private final int smallIcon;
+    private final String launchToken;
 
     SessionNotifier(Context context) {
         app = context.getApplicationContext();
@@ -31,6 +32,7 @@ final class SessionNotifier {
         int icon = app.getResources().getIdentifier("ic_notify", "drawable", app.getPackageName());
         if (icon == 0) icon = app.getResources().getIdentifier("ic_launcher", "drawable", app.getPackageName());
         smallIcon = icon != 0 ? icon : android.R.drawable.ic_dialog_info;
+        launchToken = LaunchAuth.token(app);
         ensureChannels();
     }
 
@@ -65,6 +67,7 @@ final class SessionNotifier {
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (profileId != null) intent.putExtra(MainActivity.EXTRA_PROFILE_ID, profileId);
         if (sessionPath != null) intent.putExtra(MainActivity.EXTRA_SESSION_PATH, sessionPath);
+        intent.putExtra(Launch.EXTRA_TOKEN, launchToken);
         return PendingIntent.getActivity(app, requestCode, intent, flags());
     }
 
@@ -105,6 +108,7 @@ final class SessionNotifier {
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         open.putExtra(MainActivity.EXTRA_PROFILE_ID, profileArg);
         if (path != null) open.putExtra(MainActivity.EXTRA_SESSION_PATH, path);
+        open.putExtra(Launch.EXTRA_TOKEN, launchToken);
         PendingIntent content = PendingIntent.getActivity(app, runtime.id.hashCode(), open, flags());
         String title = SessionNotices.confirmTitle(runtime.profileName);
         Notification.Builder b = new Notification.Builder(app, CHANNEL_CONFIRM)
@@ -134,6 +138,7 @@ final class SessionNotifier {
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         open.putExtra(MainActivity.EXTRA_PROFILE_ID, profileArg);
         if (path != null) open.putExtra(MainActivity.EXTRA_SESSION_PATH, path);
+        open.putExtra(Launch.EXTRA_TOKEN, launchToken);
         PendingIntent content = PendingIntent.getActivity(app, runtime.id.hashCode() + 1, open, flags());
         Notification.Builder b = new Notification.Builder(app, CHANNEL_ASK)
             .setSmallIcon(smallIcon)

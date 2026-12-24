@@ -235,11 +235,102 @@ public class GateTest {
         }
     }
 
+    static Confirmations.Request guardedRequest(String id, Store.Profile profile, String command, String ruleId, String reason) {
+        LinkedHashMap<String,Object> raw = new LinkedHashMap<>();
+        raw.put("command", command);
+        LinkedHashMap<String,String> canonical = Grants.canonicalArgs(raw);
+        LinkedHashMap<String,String> display = new LinkedHashMap<>();
+        for (Map.Entry<String,String> e : canonical.entrySet()) display.put(e.getKey(), Grants.display(e.getValue()));
+        return new Confirmations.Request(id, "bash", canonical, display, ruleId, reason);
+    }
+
+    static void guardConfirmations() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-guard-test-");
+        try {
+            Path workspace = root.resolve("workspace");
+            Path home = root.resolve("home");
+            Files.createDirectories(workspace);
+            Files.createDirectories(home);
+            String cwd = workspace.toRealPath().toString();
+            String homeDir = home.toRealPath().toString();
+            Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
+            profile.grants.put("bash", "allow");
+            FakeClock clock = new FakeClock();
+            final ArrayList<String> answers = new ArrayList<>();
+            Confirmations q = new Confirmations(clock, new Confirmations.Responder() {
+                public void answer(Confirmations.Request request, boolean allow, String reason) {
+                    answers.add(request.id + ":" + allow + ":" + reason);
+                }
+            });
+
+            q.enqueue(guardedRequest("g-allow", profile, "rm -rf ~", "guard.rm", "Dangerous"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "g-allow".equals(q.pending().id), "guard hit asks even under Allow");
+            check(q.pending().guarded(), "pending request carries its guard hit");
+            q.allowOnce();
+            equal("g-allow:true:null", answers.get(answers.size() - 1), "Run anyway allows that one call");
+            check(!q.hasPending(), "no pending after Run anyway");
+
+            profile.rules.add(new Store.Rule("bash", Collections.singletonMap("command", Grants.canonical("echo hi"))));
+            q.enqueue(guardedRequest("g-rule", profile, "echo hi", "guard.rm", "Dangerous"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "g-rule".equals(q.pending().id), "guard hit asks even under a matching rule");
+            q.deny(Confirmations.DENY_REASON);
+            equal("g-rule:false:" + Confirmations.DENY_REASON, answers.get(answers.size() - 1), "Deny refuses the guarded call");
+            check(!q.hasPending(), "no pending after Deny");
+
+            profile.rules.clear();
+            profile.grants.put("bash", "ask");
+            q.enqueue(request("s-ordinary", "bash", "command", "echo hi"), profile, cwd, homeDir, 60);
+            check(q.hasPending(), "ordinary bash Ask waits");
+            q.allowForSession();
+            q.enqueue(guardedRequest("g-session", profile, "echo hi", "guard.rm", "Dangerous"), profile, cwd, homeDir, 60);
+            check(q.hasPending() && "g-session".equals(q.pending().id), "guard hit asks even after For this session");
+            clock.now += 60000;
+            check(q.tick(), "guarded confirmation still times out");
+            equal("g-session:false:" + Confirmations.TIMEOUT_REASON, answers.get(answers.size() - 1), "timeout refuses a guarded call");
+
+            profile.grants.remove("bash");
+            q.enqueue(guardedRequest("g-off", profile, "echo hi", "guard.rm", "Dangerous"), profile, cwd, homeDir, 60);
+            String last = answers.get(answers.size() - 1);
+            check(last.startsWith("g-off:false:") && last.contains("granted"), "guard hit on an ungranted tool is blocked without asking");
+            check(!q.hasPending(), "ungranted guard hit leaves no pending confirmation");
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    static void freshSheetIgnoresTaps() {
+        check(!Confirmations.takesTaps(1000, 1000), "a new sheet ignores a tap");
+        check(!Confirmations.takesTaps(1000, 999 + Confirmations.TAP_GUARD_MS), "and a double tap's second half");
+        check(Confirmations.takesTaps(1000, 1000 + Confirmations.TAP_GUARD_MS), "then it takes taps");
+    }
+
+    static void guardPayloadParsing() {
+        equal(null, Grants.guardFields(false, null), "absent guard claim means unguarded");
+        LinkedHashMap<String,Object> valid = new LinkedHashMap<>();
+        valid.put("ruleId", "secret.deny-path");
+        valid.put("reason", "Blocked");
+        String[] fields = Grants.guardFields(true, valid);
+        equal("secret.deny-path", fields[0], "guard rule id parsed");
+        equal("Blocked", fields[1], "guard reason parsed");
+        for (Object bad : new Object[]{null, "text", Arrays.asList("a", "b"), Collections.emptyMap(),
+                Collections.singletonMap("ruleId", "x"), Collections.singletonMap("ruleId", 7L),
+                new LinkedHashMap<String,Object>(valid) {{ put("reason", 9L); }}}) {
+            boolean rejected = false;
+            try { Grants.guardFields(true, bad); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "malformed guard claim is rejected: " + bad);
+        }
+    }
+
     static void catalog() {
         equal("allow", Grants.tool("ask").defaultLevel(), "ask is Allow on new profiles");
         equal("allow", Grants.tool("todo").defaultLevel(), "todo is Allow on new profiles");
         equal("allow", Grants.tool("search_sessions").defaultLevel(), "session search is Allow on new profiles");
         equal("allow", Grants.tool("read_session").defaultLevel(), "session read is Allow on new profiles");
+        equal("ask", Grants.tool("bash").defaultLevel(), "bash defaults to Ask");
+        check(Grants.tool("bash").write, "bash is a changing tool");
+        equal("Shell", Grants.tool("bash").area, "bash is in the Shell area");
+        equal(1, Grants.areaTools("Shell", null).size(), "the Shell area holds bash");
+        check(!Grants.defaultGrants().containsKey("bash"), "bash is off until granted");
         check(Grants.areas().contains("Sessions"), "the Sessions grant area exists");
         equal(2, Grants.areaTools("Sessions", null).size(), "both session tools are in the Sessions area");
         Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
@@ -252,11 +343,18 @@ public class GateTest {
         check(!Grants.grantedTools(profile).contains("todo"), "todo is not exposed without its grant");
         profile.grants.put("todo", Grants.tool("todo").defaultLevel());
         check(Grants.grantedTools(profile).contains("todo"), "todo is exposed with its grant");
+        profile.grants.put("bash", "ask");
+        equal(Grants.ASK, Grants.check(profile, "bash", Collections.singletonMap("command", Grants.canonical("ls")), null).action, "bash Ask asks");
+        profile.grants.put("bash", "allow");
+        equal(Grants.ALLOW, Grants.check(profile, "bash", Collections.singletonMap("command", Grants.canonical("ls")), null).action, "bash Allow allows");
     }
 
     public static void main(String[] args) throws Exception {
         workspaceConfinement();
         confirmations();
+        guardConfirmations();
+        guardPayloadParsing();
+        freshSheetIgnoresTaps();
         catalog();
         System.out.println("PASS: " + checks + " checks");
     }
