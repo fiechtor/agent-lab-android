@@ -13,6 +13,7 @@ final class SessionNotifier {
     static final String CHANNEL_FINISHED = "agentlab_finished";
     static final String CHANNEL_CONFIRM = "agentlab_confirmation";
     static final String CHANNEL_ASK = "agentlab_ask";
+    static final String CHANNEL_APPROVALS = "agentlab_approvals";
 
     static final class ProgressItem {
         final String runtimeId, profile, status;
@@ -47,10 +48,13 @@ final class SessionNotifier {
         confirm.setDescription("Tells you a session needs an answer. Tap to open it.");
         NotificationChannel ask = new NotificationChannel(CHANNEL_ASK, "Questions from the agent", NotificationManager.IMPORTANCE_HIGH);
         ask.setDescription("Tells you the agent asked a question. Tap to open its session.");
+        NotificationChannel approvals = new NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH);
+        approvals.setDescription("Tells you the Builder submitted a skill or proposed profile changes for review. Tap to review them.");
         nm.createNotificationChannel(progress);
         nm.createNotificationChannel(finished);
         nm.createNotificationChannel(confirm);
         nm.createNotificationChannel(ask);
+        nm.createNotificationChannel(approvals);
     }
 
     private static int id(String prefix, String key) {
@@ -59,6 +63,7 @@ final class SessionNotifier {
     }
 
     static int finishedId(String profileId, String sessionPath) { return id("f", profileId + "|" + sessionPath); }
+    static int approvalId(String kind, String id) { return id(kind, id); }
 
     private static int flags() { return PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE; }
 
@@ -168,6 +173,73 @@ final class SessionNotifier {
 
     void cancelProgress() {
         nm.cancel(FG_ID);
+    }
+
+    private PendingIntent approvalIntent(String kind, String id, int requestCode) {
+        Intent intent = new Intent(app, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if ("s".equals(kind)) intent.putExtra(MainActivity.EXTRA_APPROVAL_SKILL, id);
+        else intent.putExtra(MainActivity.EXTRA_APPROVAL_PROPOSAL, id);
+        intent.putExtra(Launch.EXTRA_TOKEN, launchToken);
+        return PendingIntent.getActivity(app, requestCode, intent, flags());
+    }
+
+    private static String clip(String value, int max) {
+        String text = McpServers.clean(value == null ? "" : value);
+        return text.length() <= max ? text : text.substring(0, max - 1) + "…";
+    }
+
+    void showSkillApproval(String skillId, String skillName, String reason) {
+        String kind = "s";
+        int notificationId = approvalId(kind, skillId);
+        String name = McpServers.clean(skillName == null ? "" : skillName);
+        String title = "Skill waiting for approval";
+        String text = name.isEmpty() ? "New skill submitted by the Builder"
+            : name + (reason != null && !reason.isEmpty() ? " · " + clip(reason, 120) : "");
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(approvalIntent(kind, skillId, notificationId));
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle("Approval waiting")
+            .setContentText("Tap to review in Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        nm.notify(notificationId, b.build());
+    }
+
+    void showProposalApproval(String proposalId, int changes, String reason) {
+        String kind = "p";
+        int notificationId = approvalId(kind, proposalId);
+        String title = "Builder proposed profile changes";
+        String text = changes + " change" + (changes == 1 ? "" : "s") + " waiting for review"
+            + (reason != null && !reason.isEmpty() ? " · " + clip(reason, 120) : "");
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(approvalIntent(kind, proposalId, notificationId));
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle("Approval waiting")
+            .setContentText("Tap to review in Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        nm.notify(notificationId, b.build());
+    }
+
+    void cancelApproval(String kind, String id) {
+        nm.cancel(approvalId(kind, id));
     }
 
     void notifyFinished(SessionRuntime runtime, boolean failed) {

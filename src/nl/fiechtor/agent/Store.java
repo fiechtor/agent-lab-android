@@ -113,6 +113,8 @@ final class Store {
     final ArrayList<McpServers.Server> mcpServers = new ArrayList<>();
     // The shared skill list. Skill files live outside the workspace; SkillLibrary owns them.
     final ArrayList<Skill> skills = new ArrayList<>();
+    // Builder proposals waiting for the owner's review.
+    final ArrayList<Proposals.Proposal> proposals = new ArrayList<>();
     // Profile id to the ids of the MCP servers it has picked.
     private final HashMap<String,LinkedHashSet<String>> profileServers = new HashMap<>();
     String activeProfileId = "";
@@ -133,6 +135,7 @@ final class Store {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
                 store.assignMissingFolders(w);
+                store.ensureBuilder(w);
                 w.commit(bytes);
                 store.retryLegacyKey(legacy);
             } else if (legacy != null && legacy.configured) store.migrate(legacy);
@@ -140,10 +143,14 @@ final class Store {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
                 store.assignMissingFolders(w);
+                store.ensureBuilder(w);
                 w.commit(bytes);
             }
         } else {
-            store.ensureProfileFolders();
+            Write w = new Write();
+            boolean changed = store.assignMissingFolders(w);
+            changed |= store.ensureBuilder(w);
+            if (changed) w.commit(bytes);
             store.retryLegacyKey(legacy);
         }
         store.persistKeyErrors();
@@ -255,6 +262,7 @@ final class Store {
 
     private void read() {
         readSkills();
+        readProposals();
         String pids = bytes.get("provider_ids", "");
         if (!pids.isEmpty()) for (String id : pids.split(",")) {
             if (id.isEmpty()) continue;
@@ -286,6 +294,7 @@ final class Store {
                 normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING)),
                 profileFolders.get(id));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
+            profile.grants.keySet().removeIf(Builder::isTool);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
             readProfileSkills(profile);
             profiles.add(profile);
@@ -312,9 +321,30 @@ final class Store {
         if (changed) w.put("profile_folders", encodeProfileFolders(profileFolders));
         return changed;
     }
-    private void ensureProfileFolders() {
-        Write w = new Write();
-        if (assignMissingFolders(w)) w.commit(bytes);
+    private boolean ensureBuilder(Write w) {
+        if (findProfile(Builder.ID) != null) return false;
+        Profile source = findProfile("legacy-f");
+        if (source == null) for (Profile p : profiles)
+            if (p.name != null && p.name.equals(DEFAULT_PROFILE_NAME)) { source = p; break; }
+        if (source == null) {
+            Profile active = findProfile(activeProfileId);
+            if (active != null && !Builder.isBuiltin(active)) source = active;
+        }
+        if (source == null) for (Profile p : profiles) if (!Builder.isBuiltin(p)) { source = p; break; }
+        String providerId = source == null ? "" : source.providerId;
+        String model = source == null ? "" : source.model;
+        String folder = profileFolders.get(Builder.ID);
+        if (folder == null || folder.isEmpty()) {
+            folder = WorkspaceFiles.uniqueProfileFolder(Builder.NAME, profileFolders.values());
+            profileFolders.put(Builder.ID, folder);
+        }
+        Profile built = Builder.create(providerId, model, folder);
+        profiles.add(built);
+        putProfile(w, built);
+        putGrants(w, built);
+        w.put("profile_folders", encodeProfileFolders(profileFolders));
+        w.put("profile_ids", joinProfileIds(profiles));
+        return true;
     }
 
     private void migrate(Legacy legacy) {
@@ -353,6 +383,7 @@ final class Store {
             try { putProvider(w, provider); } catch (Exception ignored) {}
         }
         putProfile(w, profile);
+        ensureBuilder(w);
         w.put("profile_folders", encodeProfileFolders(profileFolders));
         putLists(w);
         w.put("active_profile", profile.id);
@@ -394,7 +425,8 @@ final class Store {
 
     private void fixActive() {
         if (activeProfileId.isEmpty() || findProfile(activeProfileId) == null) {
-            String next = profiles.isEmpty() ? "" : profiles.get(0).id;
+            String next = "";
+            for (Profile p : profiles) if (!Builder.isBuiltin(p)) { next = p.id; break; }
             if (!next.equals(activeProfileId)) {
                 Write w = new Write();
                 if (next.isEmpty()) w.remove("active_profile");
@@ -491,6 +523,8 @@ final class Store {
     Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking,
             Map<String,String> initialGrants) throws Exception {
         String n = checkName(name);
+        if (Builder.NAME.equalsIgnoreCase(n))
+            throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String id = UUID.randomUUID().toString();
@@ -501,12 +535,23 @@ final class Store {
         if (initialGrants != null) {
             for (Map.Entry<String,String> e : initialGrants.entrySet()) {
                 if (e.getKey() == null || e.getKey().isEmpty()) continue;
+                if (Builder.isTool(e.getKey()))
+                    throw new IllegalArgumentException("The Builder's own tools cannot be granted to another profile.");
                 String level = normalizeGrantLevel(e.getValue());
                 if (level != null) profile.grants.put(e.getKey(), level);
             }
         }
+        // The built-in Builder starts with the first profile's provider and model when it has none.
+        Profile builder = findProfile(Builder.ID);
+        boolean copyToBuilder = builder != null && (builder.providerId == null || builder.providerId.isEmpty()
+            || builder.model == null || builder.model.isEmpty());
         Write w = new Write();
         putProfile(w, profile);
+        if (copyToBuilder) {
+            Profile staged = new Profile(builder.id, builder.name, builder.systemPrompt,
+                providerId, m, builder.thinking, builder.documentsFolder);
+            putProfile(w, staged);
+        }
         w.put("profile_folders", encodeProfileFolders(profileFolders));
         if (!profile.grants.isEmpty()) putGrants(w, profile);
         w.put("profile_ids", joinProfileIds(profiles).isEmpty() ? profile.id : joinProfileIds(profiles) + "," + profile.id);
@@ -514,6 +559,7 @@ final class Store {
         if (first) w.put("active_profile", profile.id);
         w.commit(bytes);
         profiles.add(profile);
+        if (copyToBuilder) { builder.providerId = providerId; builder.model = m; }
         if (first) activeProfileId = profile.id;
         return profile;
     }
@@ -521,6 +567,12 @@ final class Store {
         Profile profile = findProfile(id);
         if (profile == null) throw new IllegalArgumentException("Profile not found.");
         String n = checkName(name);
+        if (Builder.isBuiltin(profile)) {
+            if (!Builder.NAME.equals(n)) throw new IllegalArgumentException("The built-in Builder cannot be renamed.");
+            n = Builder.NAME;
+        } else if (Builder.NAME.equalsIgnoreCase(n)) {
+            throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
+        }
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
@@ -544,6 +596,7 @@ final class Store {
     }
     void setGrant(String profileId, String tool, String level) {
         if (tool == null || tool.isEmpty()) throw new IllegalArgumentException("Tool not found.");
+        if (Builder.isTool(tool)) throw new IllegalArgumentException("The Builder's own tools cannot be changed.");
         Profile profile = findProfile(profileId);
         if (profile == null) throw new IllegalArgumentException("Profile not found.");
         String nextLevel = normalizeGrantLevel(level);
@@ -569,6 +622,7 @@ final class Store {
         ArrayList<Rule> kept = new ArrayList<>(profile.rules);
         for (Map.Entry<String,String> e : levels.entrySet()) {
             if (e.getKey() == null || e.getKey().isEmpty()) throw new IllegalArgumentException("Tool not found.");
+            if (Builder.isTool(e.getKey())) throw new IllegalArgumentException("The Builder's own tools cannot be changed.");
             String level = normalizeGrantLevel(e.getValue());
             if (level == null) next.remove(e.getKey()); else next.put(e.getKey(), level);
             if (level == null || !GRANT_ASK.equals(level)) kept.removeIf(r -> e.getKey().equals(r.tool));
@@ -639,12 +693,16 @@ final class Store {
     }
     // Removes one profile record (its provider stays) in one commit and returns it.
     Profile removeProfile(String id) {
+        if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be deleted.");
         Profile profile = findProfile(id);
         if (profile == null) throw new IllegalArgumentException("Profile not found.");
         ArrayList<Profile> remaining = new ArrayList<>();
         for (Profile p : profiles) if (!p.id.equals(id)) remaining.add(p);
         String nextActive = activeProfileId;
-        if (activeProfileId.equals(id)) nextActive = remaining.isEmpty() ? "" : remaining.get(0).id;
+        if (activeProfileId.equals(id)) {
+            nextActive = "";
+            for (Profile p : remaining) if (!Builder.isBuiltin(p)) { nextActive = p.id; break; }
+        }
         Write w = new Write();
         w.remove("profile." + id + ".name");
         w.remove("profile." + id + ".prompt");
@@ -664,8 +722,10 @@ final class Store {
     // Puts a removed profile record back under its original id, in one commit.
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
+        if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be restored.");
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String n = checkName(name);
+        if (Builder.NAME.equalsIgnoreCase(n)) throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
         String folder = profileFolders.get(id);
         if (folder == null || folder.isEmpty()) {
             folder = WorkspaceFiles.uniqueProfileFolder(n, profileFolders.values());
@@ -675,6 +735,7 @@ final class Store {
             providerId, checkModel(model), normalizeThinking(thinking), folder);
         // The grants, rules, skill picks and server picks of a deleted profile stay stored under its id.
         decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
+        profile.grants.keySet().removeIf(Builder::isTool);
         profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
         readProfileSkills(profile);
         readProfileServers(profile);
@@ -862,6 +923,62 @@ final class Store {
         w.commit(bytes);
         profile.skills.clear();
         profile.skills.addAll(next);
+    }
+
+    // ---- Builder proposals: pending review ----
+
+    private static String proposalKey(String id, String name) { return "proposal." + id + "." + name; }
+
+    private void readProposals() {
+        String ids = bytes.get("proposal_ids", "");
+        if (ids.isEmpty()) return;
+        for (String id : ids.split(",")) {
+            if (id.isEmpty() || findProposal(id) != null) continue;
+            String data = bytes.get(proposalKey(id, "data"), "");
+            if (data.isEmpty()) continue;
+            try { proposals.add(Proposals.decode(id, data)); }
+            catch (RuntimeException ignored) {}
+        }
+    }
+
+    Proposals.Proposal findProposal(String id) {
+        if (id == null) return null;
+        for (Proposals.Proposal p : proposals) if (p.id.equals(id)) return p;
+        return null;
+    }
+
+    private static String joinProposalIds(List<Proposals.Proposal> list) {
+        StringBuilder b = new StringBuilder();
+        for (Proposals.Proposal p : list) {
+            if (b.length() > 0) b.append(',');
+            b.append(p.id);
+        }
+        return b.toString();
+    }
+
+    void addProposal(Proposals.Proposal p) {
+        if (p == null || p.id == null || p.id.isEmpty())
+            throw new IllegalArgumentException("Invalid proposal.");
+        if (findProposal(p.id) != null) throw new IllegalArgumentException("Proposal already exists.");
+        Write w = new Write();
+        w.put(proposalKey(p.id, "data"), Proposals.encode(p));
+        ArrayList<Proposals.Proposal> all = new ArrayList<>(proposals);
+        all.add(p);
+        w.put("proposal_ids", joinProposalIds(all));
+        w.commit(bytes);
+        proposals.add(p);
+    }
+
+    void removeProposal(String id) {
+        Proposals.Proposal p = findProposal(id);
+        if (p == null) throw new IllegalArgumentException("Proposal not found.");
+        Write w = new Write();
+        w.remove(proposalKey(id, "data"));
+        ArrayList<Proposals.Proposal> remaining = new ArrayList<>();
+        for (Proposals.Proposal other : proposals) if (!other.id.equals(id)) remaining.add(other);
+        w.put("proposal_ids", joinProposalIds(remaining));
+        w.commit(bytes);
+        proposals.remove(p);
     }
 
     // ---- MCP servers: one shared list, picked per profile ----

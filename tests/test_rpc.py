@@ -357,6 +357,52 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(e.get("type")=="tool_execution_end" and e.get("toolName")=="search_sessions" and "CANNED SESSION TEXT" in json.dumps(e) for e in seen),seen
         print("PASS: todo extension loads and returns details.tasks, ask and session tools bridge to the client and their answers reach the model.")
     finally: proc.terminate();proc.wait(timeout=10)
+    # Builder tools: the Builder extension registers its own tools and bridges their calls to the app.
+    script["tools"]=["submit_skill","propose_profile_changes"]
+    script["calls"]=[("submit_skill",{"path":"draft-skill","reason":"Review this skill"}),
+                     ("propose_profile_changes",{"reason":"Tidy profiles","changes":[{"type":"delete_profile","profile":"Work"}]})]
+    script["text"]="Builder said: "
+    builder_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+        "--no-extensions","--tools","submit_skill,propose_profile_changes","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/builder.js"),"--system-prompt","Use the Builder tools."]
+    builder_proc=subprocess.Popen(builder_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    builder_events=queue.Queue()
+    def collect_builder():
+        for l in builder_proc.stdout:
+            try: builder_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        builder_events.put(None)
+    threading.Thread(target=collect_builder,daemon=True).start()
+    def send_builder(x):
+        builder_proc.stdin.write(json.dumps(x)+"\n");builder_proc.stdin.flush()
+    builder_seen=[];builder_calls=[]
+    def until_builder(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=builder_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+builder_proc.stderr.read())
+            builder_seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("title")=="agentlab-gate:v1":
+                send_builder({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"allow":True})})
+            elif e.get("type")=="extension_ui_request" and e.get("title")=="agentlab-builder:v1":
+                builder_calls.append(json.loads(e["placeholder"]))
+                send_builder({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"ok":True,"text":"BUILDER-OK"})})
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_builder({"id":"boot","type":"get_state"})
+        until_builder(lambda e:e.get("id")=="boot")
+        for prompt in ["Submit a skill.","Propose a change."]:
+            send_builder({"id":"p","type":"prompt","message":prompt})
+            until_builder(lambda e:e.get("type")=="agent_settled")
+        assert len(builder_calls)==2,builder_calls
+        assert builder_calls[0]=={"tool":"submit_skill","params":{"path":"draft-skill","reason":"Review this skill"}},builder_calls[0]
+        assert builder_calls[1]["tool"]=="propose_profile_changes",builder_calls[1]
+        assert builder_calls[1]["params"]["changes"][0]["type"]=="delete_profile",builder_calls[1]
+        ends=[e for e in builder_seen if e.get("type")=="tool_execution_end"]
+        assert len(ends)==2 and all("BUILDER-OK" in json.dumps(e) for e in ends),ends
+        print("PASS: the Builder extension registers submit_skill and propose_profile_changes and bridges their calls to the app.")
+    finally: builder_proc.terminate();builder_proc.wait(timeout=10)
     # Phone tools: the bridge registers what the app lists, forwards the call and turns a refusal into an error.
     (path/"phone-tools.json").write_text(json.dumps([{"name":"phone_browse_files","description":"List a folder",
         "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]))
