@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/fiechtor/agent-lab-android/compare/v0.7.0...v0.8.0) (2026-12-24)
+
+
+### Features
+
+* add extension manifests, settings, test runs and versions ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([923775a](https://github.com/fiechtor/agent-lab-android/commit/923775ac2a50d5c921b667f0def82239cb322290))
+* add extensions with manifests, settings, test runs and versions ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([0cd59b1](https://github.com/fiechtor/agent-lab-android/commit/0cd59b198a312879e0aacac024031384c8d7f4c7))
+
+
+### Bug Fixes
+
+* cancel pending extension test prompts when the screen closes ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([67e5dc8](https://github.com/fiechtor/agent-lab-android/commit/67e5dc81e8ee55c985856f4e5354dcb20b1fcae9))
+* harden extension approvals, test runs and settings ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([48350bb](https://github.com/fiechtor/agent-lab-android/commit/48350bb5b33d7758a3499f9df2fdfaa050973dad))
+* keep extension settings across restarts and sanitize test names ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([f151de6](https://github.com/fiechtor/agent-lab-android/commit/f151de69eaf3db65955b3e25b7a5fae0c142cc1f))
+* mark newly added required extension settings on approval and sync restore ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([7fe7d8a](https://github.com/fiechtor/agent-lab-android/commit/7fe7d8a469532ffd6e5361d48e7711257e32b835))
+* restart sessions using an extension after its settings change ([#54](https://github.com/fiechtor/agent-lab-android/issues/54)) ([02022a6](https://github.com/fiechtor/agent-lab-android/commit/02022a644ba8bc5c9061f88f95aad38ae7762d49))
+
 ## [0.7.0](https://github.com/fiechtor/agent-lab-android/compare/v0.6.0...v0.7.0) (2026-12-24)
 
 
