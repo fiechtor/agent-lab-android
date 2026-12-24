@@ -2123,13 +2123,14 @@ public class MainActivity extends Activity {
             else denyCurrent();
             return;
         }
-        if(settings)showChat();else super.onBackPressed();
+        if(settings){if(extensionsUi.onBackPressed())return;showChat();}else super.onBackPressed();
     }
     @Override protected void onDestroy(){
         if(voice!=null){voice.destroy();voice=null;}
         unregisterUserPresent();
         shortcutExecutor.shutdownNow();
         clearPendingWakePrompt();
+        extensionsUi.destroy();
         sessions.detachObserver(sessionObserver);
         if(sessions.phoneScreen.screen==this){sessions.phoneScreen.screen=null;sessions.phoneAccess.reset();}
         uiHandler.removeCallbacks(confirmTickRunnable);
