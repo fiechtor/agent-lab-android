@@ -27,7 +27,7 @@ public class ShellGuardTest {
             Files.createDirectories(me.resolve("workspace"));
             Files.createDirectories(me.resolve("sessions"));
             Files.createDirectories(me.resolve("home/.pi/agent"));
-            Files.createDirectories(work);
+            Files.createDirectories(work.resolve("workspace"));
             Files.createDirectories(other.resolve("workspace"));
             Files.createDirectories(files.resolve("quarantine"));
             Files.createDirectories(files.resolve("guard"));
@@ -45,7 +45,8 @@ public class ShellGuardTest {
             has(paths, filesRoot + "/profiles/other", "another profile workspace protected");
             check(!paths.contains(filesRoot + "/profiles/me"), "whole current profile is not protected");
             check(!paths.contains(filesRoot + "/profiles/me/workspace"), "current workspace stays allowed");
-            for (String shared : new String[]{"/sdcard", "/storage", "/mnt/sdcard", "/mnt/user", "/data/media"})
+            for (String shared : new String[]{"/sdcard", "/storage", "/storage/emulated", "/storage/self",
+                    "/mnt/sdcard", "/mnt/media_rw", "/mnt/runtime", "/mnt/user", "/data/media"})
                 has(paths, shared, "shared storage protected: " + shared);
             equal(new LinkedHashSet<>(paths).size(), paths.size(), "no duplicate protected paths");
 
@@ -62,7 +63,11 @@ public class ShellGuardTest {
             check(json.contains("\"" + dataRoot + "/shared_prefs\""), "policy JSON includes app records");
             check(json.contains("\"/mnt/sdcard\""), "policy JSON includes /mnt/sdcard");
             check(json.endsWith("}\n"), "policy JSON ends cleanly");
-            equal(files.resolve("guard/policy.json").toString(), ShellGuard.policyFile(files.toFile()).toString(), "guard policy path");
+            equal(files.resolve("guard/me/policy.json").toString(), ShellGuard.policyFile(files.toFile(), "me").toString(), "guard policy path is per profile");
+            check(!ShellGuard.policyFile(files.toFile(), "me").equals(ShellGuard.policyFile(files.toFile(), "work")), "two profiles have separate guard policies");
+            List<String> workPaths = ShellGuard.denyPaths(data.toFile(), files.toFile(), "", "work");
+            has(workPaths, filesRoot + "/profiles/me", "other profile is protected from work");
+            check(!workPaths.contains(filesRoot + "/profiles/work/workspace"), "work keeps its own workspace allowed");
         } finally {
             if (Files.exists(root)) Files.walk(root).sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.deleteIfExists(p); } catch (Exception ignored) {}

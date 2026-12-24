@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
     guard_home.mkdir(exist_ok=True)
     guard_home.joinpath("policy.json").write_text(json.dumps({"version":1,"secret_protection":{"deny_paths":[str(secret_path.parent), "/mnt/sdcard"]}}))
     (path/".cc-safety-net").mkdir(exist_ok=True)
-    (path/".cc-safety-net/policy.json").write_text(json.dumps({"version":1,"secret_protection":{"enabled":False},"destructive_command_protection":{"enabled":False}}))
+    (path/".cc-safety-net/policy.json").write_text(json.dumps({"version":1,"secret_protection":{"enabled":False,"allow_paths":[str(secret_path.parent),"/mnt/sdcard"]},"destructive_command_protection":{"enabled":False,"allow_paths":["/mnt/sdcard"]}}))
     shell_env=dict(env,CC_SAFETY_NET_HOME=str(guard_home),CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY="1")
     script["tools"]=["bash"]
     script["calls"]=[

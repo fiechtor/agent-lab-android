@@ -9,12 +9,17 @@ import java.util.*;
 final class ShellGuard {
     private ShellGuard() {}
 
-    static File policyDir(File filesDir) {
+    static File guardRoot(File filesDir) {
         return new File(filesDir, "guard");
     }
 
-    static File policyFile(File filesDir) {
-        return new File(policyDir(filesDir), "policy.json");
+    // One directory per profile so two sessions of different profiles never overwrite each other's policy.
+    static File policyDir(File filesDir, String profileId) {
+        return new File(guardRoot(filesDir), WorkspaceFiles.safeId(profileId));
+    }
+
+    static File policyFile(File filesDir, String profileId) {
+        return new File(policyDir(filesDir, profileId), "policy.json");
     }
 
     static List<String> denyPaths(File appDataDir, File filesDir, String packageName, String profileId) throws IOException {
@@ -59,7 +64,8 @@ final class ShellGuard {
                 for (String name : other) out.add(new File(filesRoot, "profiles/" + name).getPath().replace('\\', '/'));
             }
         }
-        for (String shared : new String[]{"/sdcard", "/storage", "/mnt/sdcard", "/mnt/user", "/data/media"})
+        for (String shared : new String[]{"/sdcard", "/storage", "/storage/emulated", "/storage/self",
+                "/mnt/sdcard", "/mnt/media_rw", "/mnt/runtime", "/mnt/user", "/data/media"})
             out.add(shared);
         return new ArrayList<>(out);
     }

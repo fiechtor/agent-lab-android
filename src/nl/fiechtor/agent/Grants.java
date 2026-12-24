@@ -212,6 +212,18 @@ final class Grants {
         return !rule.args.isEmpty();
     }
 
+    // Parses the gate's optional guard claim. Absent means unguarded; a malformed claim is an
+    // error so the caller refuses the call instead of silently auto-allowing it.
+    static String[] guardFields(boolean claimed, Object guard) {
+        if (!claimed) return null;
+        if (!(guard instanceof Map)) throw new IllegalArgumentException("Malformed guard.");
+        Map<?,?> map = (Map<?,?>) guard;
+        Object ruleId = map.get("ruleId"), reason = map.get("reason");
+        if (!(ruleId instanceof String) || !(reason instanceof String))
+            throw new IllegalArgumentException("Malformed guard.");
+        return new String[]{(String) ruleId, (String) reason};
+    }
+
     static final class Decision {
         final String action, reason;
         Decision(String action, String reason) { this.action = action; this.reason = reason; }
