@@ -12,6 +12,8 @@ import java.util.*;
 // per-tool grants in the profile editor. Tool lists are fetched off the UI thread.
 final class McpUi {
     private static final int TIMEOUT_MS = 10000;
+    // Shared by all screens: a new activity must not let an older request save.
+    private static final McpServers.Latest requests = new McpServers.Latest();
     private final MainActivity app;
 
     McpUi(MainActivity app) { this.app = app; }
@@ -90,17 +92,20 @@ final class McpUi {
                 String saved;
                 if (existing == null) saved = app.store.addServer(name.getText().toString(), url.getText().toString(), values).id;
                 else {
-                    boolean renamed = !existing.name.equals(name.getText().toString().trim());
+                    boolean changed = McpServers.changed(existing, name.getText().toString(), url.getText().toString(), values);
+                    boolean moved = !existing.url.equals(url.getText().toString().trim());
                     app.store.updateServer(existing.id, name.getText().toString(), url.getText().toString(), values);
                     saved = existing.id;
-                    // A new name changes the tool names, so running engines cannot go on.
-                    View screen = app.frame;
-                    apply(app.store.profilesUsing(saved), renamed, () -> {
-                        McpServers.Server now = app.store.findServer(saved);
-                        if (app.frame == screen) refresh(saved);
-                        else if (now != null) fetch(now, app::toast);
-                    });
-                    return;
+                    if (moved) app.toast("New URL: its granted tools ask again.");
+                    if (changed) {
+                        View screen = app.frame;
+                        app.applyServerChange(saved, () -> {
+                            McpServers.Server now = app.store.findServer(saved);
+                            if (app.frame == screen) refresh(saved);
+                            else if (now != null) fetch(now, app::toast);
+                        });
+                        return;
+                    }
                 }
                 refresh(saved);
             } catch (Exception ex) { app.alert("Server error", ex.getMessage()); }
@@ -116,10 +121,9 @@ final class McpUi {
         TextView delete = app.button("Delete server", false, () -> app.confirm("Delete server?",
             "\"" + existing.name + "\" and its grants are removed from every profile.", () -> {
                 if (app.deleting) { app.toast("Wait for the change to finish"); return; }
-                List<String> users = app.store.profilesUsing(existing.id);
                 try { app.store.removeServer(existing.id); }
                 catch (Exception ex) { app.alert("Delete error", ex.getMessage()); return; }
-                apply(users, true, app::showSettings);
+                app.applyServerChange(existing.id, app::showSettings);
             }));
         delete.setTextColor(app.RED);
         form.addView(delete);
@@ -128,15 +132,9 @@ final class McpUi {
         if (existing.tools.isEmpty()) form.addView(app.text("None fetched yet.", 14, app.MUTED, false));
         for (McpServers.Tool t : existing.tools) {
             app.space(form, 8);
-            form.addView(app.text(t.name, 14, app.WHITE, true));
-            if (!t.description.isEmpty()) form.addView(app.text(t.description, 12, app.MUTED, false));
+            form.addView(app.text(McpServers.clean(t.name), 14, app.WHITE, true));
+            if (!t.description.isEmpty()) form.addView(app.text(McpServers.clean(t.description), 12, app.MUTED, false));
         }
-    }
-
-    // Applies a server change to the sessions of every affected profile, one after the other.
-    private void apply(List<String> profiles, boolean restartRunning, Runnable after) {
-        if (profiles.isEmpty()) { after.run(); return; }
-        app.applyProfileChange(profiles.get(0), restartRunning, () -> apply(profiles.subList(1, profiles.size()), restartRunning, after));
     }
 
     private void refresh(String id) {
@@ -154,6 +152,7 @@ final class McpUi {
         final String id = server.id, url = server.url;
         final LinkedHashMap<String,String> headers = new LinkedHashMap<>(server.headers);
         final SessionManager sessions = SessionManager.INSTANCE;
+        final int request = requests.begin(id);
         new Thread(() -> {
             List<McpServers.Tool> tools = null;
             String error = "";
@@ -168,15 +167,15 @@ final class McpUi {
                 // The store of the current screen; the server may have changed meanwhile.
                 Store store = sessions.store;
                 McpServers.Server now = store == null ? null : store.findServer(id);
-                if (now == null || !now.url.equals(url) || !now.headers.equals(headers)) return;
+                if (!requests.is(id, request) || now == null || !now.url.equals(url) || !now.headers.equals(headers)) return;
                 if (list == null) { after.done("Could not fetch the tools: " + problem); return; }
                 List<String> lost;
                 try { lost = store.setServerTools(id, list); }
                 catch (Exception ex) { after.done("Could not save the tools: " + ex.getMessage()); return; }
                 String message = "Fetched " + list.size() + " tool" + (list.size() == 1 ? "" : "s") + ". New tools are off until you grant them.";
                 if (lost.isEmpty()) after.done(message);
-                else if (app.isDestroyed()) for (String profile : lost) sessions.applyProfileChange(profile, true, null);
-                else apply(lost, true, () -> after.done(message));
+                else if (app.isDestroyed()) sessions.restartUsing(id, null);
+                else app.applyServerChange(id, () -> after.done(message));
             });
         }, "mcp-tools").start();
     }
@@ -272,12 +271,17 @@ final class McpUi {
         String level = grants.get(name);
         LinearLayout box = app.column();
         app.pad(box, 0, 8);
-        box.addView(app.text(tool.name, 15, app.WHITE, true));
+        box.addView(app.text(McpServers.clean(tool.name), 15, app.WHITE, true));
         if (!tool.description.isEmpty()) {
-            TextView description = app.text(tool.description, 12, app.MUTED, false);
+            TextView description = app.text(McpServers.clean(tool.description), 12, app.MUTED, false);
             description.setMaxLines(3);
             description.setEllipsize(android.text.TextUtils.TruncateAt.END);
             box.addView(description);
+        }
+        if (name == null) {
+            box.addView(app.text("Cannot be granted: its name clashes with another tool's.", 12, app.AMBER, false));
+            card.addView(box);
+            return;
         }
         LinearLayout choices = app.row();
         choices.setBackground(app.shape(app.BG, app.LINE, 9));
@@ -313,7 +317,7 @@ final class McpUi {
     String describe(Store.Profile profile, String engineName) {
         for (McpServers.Server server : app.store.serversFor(profile))
             for (Map.Entry<String,String> e : McpServers.engineNames(server).entrySet())
-                if (e.getValue().equals(engineName)) return e.getKey() + " on " + server.name;
+                if (e.getValue().equals(engineName)) return McpServers.clean(e.getKey()) + " on " + server.name;
         return engineName;
     }
 }

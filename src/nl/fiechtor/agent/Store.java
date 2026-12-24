@@ -593,6 +593,8 @@ final class Store {
         if (!ids.isEmpty()) for (String id : ids.split(",")) {
             if (id.isEmpty()) continue;
             McpServers.Server server = new McpServers.Server(id, bytes.get(mcpField(id, "name"), "server"), bytes.get(mcpField(id, "url"), ""));
+            try { server.urlRevision = Integer.parseInt(bytes.get(mcpField(id, "revision"), "0")); }
+            catch (NumberFormatException ignored) {}
             for (String part : bytes.get(mcpField(id, "headers"), "").split(",")) {
                 String[] f = part.split(":", -1);
                 if (f.length != 3) continue;
@@ -622,6 +624,32 @@ final class Store {
         Set<String> valid = mcpToolNames(profile);
         profile.grants.keySet().removeIf(t -> t.startsWith(McpServers.PREFIX) && !valid.contains(t));
         profile.rules.removeIf(r -> r.tool.startsWith(McpServers.PREFIX) && !valid.contains(r.tool));
+        askIfMoved(profile);
+    }
+
+    private static String profileRevisionsKey(String profileId) { return "profile." + profileId + ".mcp_revisions"; }
+    private String revisions(Collection<String> picked, McpServers.Server moved) {
+        ArrayList<String> out = new ArrayList<>();
+        for (String id : picked) {
+            McpServers.Server s = moved != null && moved.id.equals(id) ? moved : findServer(id);
+            if (s != null) out.add(id + ":" + s.urlRevision);
+        }
+        return String.join(",", out);
+    }
+    // A deleted profile misses URL changes made meanwhile. Catch up when it is read back.
+    private void askIfMoved(Profile profile) {
+        HashSet<String> seen = new HashSet<>(Arrays.asList(bytes.get(profileRevisionsKey(profile.id), "").split(",")));
+        HashSet<String> moved = new HashSet<>();
+        for (McpServers.Server s : serversFor(profile))
+            if (s.urlRevision > 0 && !seen.contains(s.id + ":" + s.urlRevision)) moved.addAll(McpServers.engineNames(s).values());
+        if (moved.isEmpty()) return;
+        for (Map.Entry<String,String> g : profile.grants.entrySet()) if (moved.contains(g.getKey())) g.setValue(GRANT_ASK);
+        profile.rules.removeIf(r -> moved.contains(r.tool));
+        Write w = new Write();
+        putGrants(w, profile);
+        putRules(w, profile);
+        w.put(profileRevisionsKey(profile.id), revisions(profileServers.get(profile.id), null));
+        w.commit(bytes);
     }
 
     McpServers.Server findServer(String id) {
@@ -673,6 +701,7 @@ final class Store {
         w.put(mcpField(server.id, "name"), server.name);
         w.put(mcpField(server.id, "url"), server.url);
         w.put(mcpField(server.id, "headers"), b.toString());
+        w.put(mcpField(server.id, "revision"), String.valueOf(server.urlRevision));
     }
     private String serverIds(McpServers.Server without, McpServers.Server extra) {
         ArrayList<String> ids = new ArrayList<>();
@@ -696,21 +725,27 @@ final class Store {
         if (server == null) throw new IllegalArgumentException("Server not found.");
         McpServers.Server staged = stagedServer(id, name, url, headers);
         staged.tools.addAll(server.tools);
+        boolean moved = !staged.url.equals(server.url);
+        staged.urlRevision = server.urlRevision + (moved ? 1 : 0);
         Write w = new Write();
         putServer(w, staged);
-        // A new name renames the engine's tools; grants and rules move with them.
-        List<Runnable> apply = remapTools(w, id, McpServers.engineNames(server), McpServers.engineNames(staged));
+        // A new name renames the engine's tools; grants and rules move with them. A new URL may be
+        // another server, so every grant goes back to Ask and the rules go.
+        List<Runnable> apply = remapTools(w, id, McpServers.engineNames(server), McpServers.engineNames(staged), moved);
+        if (moved) for (String profileId : profilesUsing(id))
+            w.put(profileRevisionsKey(profileId), revisions(profileServers.get(profileId), staged));
         w.commit(bytes);
         for (Runnable r : apply) r.run();
         server.name = staged.name;
         server.url = staged.url;
         server.headers.clear();
         server.headers.putAll(staged.headers);
+        server.urlRevision = staged.urlRevision;
         server.keyError = false;
     }
 
     // Replaces a server's tool list after a fetch. New tools stay off; grants of dropped tools go.
-    // Returns the profiles that lost a grant.
+    // Returns the profiles where a granted tool was dropped or got another engine name.
     List<String> setServerTools(String id, List<McpServers.Tool> tools) {
         McpServers.Server server = findServer(id);
         if (server == null) return new ArrayList<>();
@@ -726,11 +761,11 @@ final class Store {
         for (String profileId : profilesUsing(id)) {
             Profile p = findProfile(profileId);
             for (Map.Entry<String,String> e : before.entrySet())
-                if (!after.containsKey(e.getKey()) && p.grants.containsKey(e.getValue())) { lost.add(profileId); break; }
+                if (p.grants.containsKey(e.getValue()) && !e.getValue().equals(after.get(e.getKey()))) { lost.add(profileId); break; }
         }
         Write w = new Write();
         w.put(mcpField(id, "tools"), b.toString());
-        List<Runnable> apply = remapTools(w, id, before, after);
+        List<Runnable> apply = remapTools(w, id, before, after, false);
         w.commit(bytes);
         for (Runnable r : apply) r.run();
         server.tools.clear();
@@ -744,14 +779,14 @@ final class Store {
         if (server == null) return;
         Write w = new Write();
         List<String> users = profilesUsing(id);
-        List<Runnable> apply = remapTools(w, id, McpServers.engineNames(server), new HashMap<String,String>());
+        List<Runnable> apply = remapTools(w, id, McpServers.engineNames(server), new HashMap<String,String>(), false);
         for (String profileId : users) {
             LinkedHashSet<String> picked = new LinkedHashSet<>(profileServers.get(profileId));
             picked.remove(id);
             w.put(profileMcpKey(profileId), String.join(",", picked));
             apply.add(() -> profileServers.put(profileId, picked));
         }
-        for (String field : new String[]{"name", "url", "headers", "tools"}) w.remove(mcpField(id, field));
+        for (String field : new String[]{"name", "url", "headers", "tools", "revision"}) w.remove(mcpField(id, field));
         w.put("mcp_ids", serverIds(server, null));
         w.commit(bytes);
         for (Runnable r : apply) r.run();
@@ -760,7 +795,7 @@ final class Store {
 
     // Stages the move of grants and rules from a server's old engine tool names to its new ones;
     // a tool with no new name loses them. Run the returned actions after the commit.
-    private List<Runnable> remapTools(Write w, String serverId, Map<String,String> before, Map<String,String> after) {
+    private List<Runnable> remapTools(Write w, String serverId, Map<String,String> before, Map<String,String> after, boolean askAgain) {
         HashMap<String,String> move = new HashMap<>();
         for (Map.Entry<String,String> e : before.entrySet()) move.put(e.getValue(), after.get(e.getKey()));
         ArrayList<Runnable> apply = new ArrayList<>();
@@ -769,12 +804,12 @@ final class Store {
             LinkedHashMap<String,String> grants = new LinkedHashMap<>();
             for (Map.Entry<String,String> g : p.grants.entrySet()) {
                 String to = move.containsKey(g.getKey()) ? move.get(g.getKey()) : g.getKey();
-                if (to != null) grants.put(to, g.getValue());
+                if (to != null) grants.put(to, askAgain && move.containsKey(g.getKey()) ? GRANT_ASK : g.getValue());
             }
             ArrayList<Rule> rules = new ArrayList<>();
             for (Rule r : p.rules) {
                 if (!move.containsKey(r.tool)) rules.add(r);
-                else if (move.get(r.tool) != null) rules.add(r.tool.equals(move.get(r.tool)) ? r : new Rule(move.get(r.tool), r.args));
+                else if (!askAgain && move.get(r.tool) != null) rules.add(r.tool.equals(move.get(r.tool)) ? r : new Rule(move.get(r.tool), r.args));
             }
             w.put(grantsKey(p.id), encodeGrants(grants));
             w.put(rulesKey(p.id), encodeRules(rules));
@@ -801,6 +836,7 @@ final class Store {
         rules.removeIf(r -> r.tool.startsWith(McpServers.PREFIX) && !valid.contains(r.tool));
         Write w = new Write();
         w.put(profileMcpKey(profileId), String.join(",", picked));
+        w.put(profileRevisionsKey(profileId), revisions(picked, null));
         w.put(grantsKey(profileId), encodeGrants(grants));
         w.put(rulesKey(profileId), encodeRules(rules));
         w.commit(bytes);

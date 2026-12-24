@@ -229,12 +229,17 @@ public class MainActivity extends Activity {
     }
     void applyProfileChange(String profileId,boolean restartRunning,Runnable after){
         deleting=true;resetConfirmUiState();
-        sessions.applyProfileChange(profileId,restartRunning,()->{
-            deleting=false;
-            if(runtime==null||runtime.closed)openCurrentSelection();
-            else sessions.focus(runtime);
-            if(after!=null)after.run();
-        });
+        sessions.applyProfileChange(profileId,restartRunning,()->afterSessionChange(after));
+    }
+    void applyServerChange(String serverId,Runnable after){
+        deleting=true;resetConfirmUiState();
+        sessions.restartUsing(serverId,()->afterSessionChange(after));
+    }
+    private void afterSessionChange(Runnable after){
+        deleting=false;
+        if(runtime==null||runtime.closed)openCurrentSelection();
+        else sessions.focus(runtime);
+        if(after!=null)after.run();
     }
     private boolean activeKeyUnavailable(){
         if(store==null)return false;

@@ -58,7 +58,7 @@ final class McpClient {
                 if (!(item instanceof Map)) continue;
                 Object name = ((Map<?,?>) item).get("name"), description = ((Map<?,?>) item).get("description");
                 if (!(name instanceof String) || ((String) name).isEmpty() || ((String) name).length() > 200) continue;
-                String text = description instanceof String ? ((String) description).trim() : "";
+                String text = description instanceof String ? McpServers.clean((String) description) : "";
                 if (text.length() > 300) text = text.substring(0, 299) + "…";
                 if (tools.size() < MAX_TOOLS) tools.put((String) name, new McpServers.Tool((String) name, text));
             }
@@ -91,7 +91,7 @@ final class McpClient {
     }
 
     private String clip(String text) {
-        text = McpServers.redact(text, headers.values()).replace('\n', ' ');
+        text = McpServers.clean(McpServers.redact(text, headers.values()));
         return text.length() > 160 ? text.substring(0, 159) + "…" : text;
     }
 
