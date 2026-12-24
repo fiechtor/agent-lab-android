@@ -167,7 +167,10 @@ public class MainActivity extends Activity {
             public String toolTitle(Confirmations.Request request){return confirmationTitle(request);}
             public boolean otherAudioPlaying(){
                 android.media.AudioManager am=(android.media.AudioManager)getSystemService(Context.AUDIO_SERVICE);
-                return am!=null&&am.isMusicActive();
+                if(am==null)return false;
+                int mode=am.getMode();
+                return am.isMusicActive()||mode==android.media.AudioManager.MODE_IN_CALL
+                    ||mode==android.media.AudioManager.MODE_IN_COMMUNICATION;
             }
             public void voiceShowChat(){showChat();}
             public void voiceShowFull(){showVoiceFull();}
@@ -348,7 +351,8 @@ public class MainActivity extends Activity {
         if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
         setRuntime(next);
         boolean voiceLaunch=next!=null&&Voice.MODE_VOICE.equals(Voice.launchMode(request.mode,profile.voiceMode));
-        if(voiceLaunch)voice.openFull(VoiceTurns.startsListeningOnLaunch(source));
+        boolean willSendPrompt=request.prompt!=null&&Launch.sendsPrompt(request);
+        if(voiceLaunch)voice.openFull(VoiceTurns.startsListeningOnLaunch(source)&&!willSendPrompt);
         else{voice.close();showChat();}
         if(request.prompt!=null){
             if(Launch.sendsPrompt(request)&&next!=null){

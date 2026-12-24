@@ -41,8 +41,8 @@ final class VoiceController {
     private VoiceTurns.State state = VoiceTurns.State.IDLE;
     private boolean active, left, listening, reading;
     private ListenFor listeningFor = ListenFor.PROMPT, pendingListenFor;
-    private boolean pendingListen, modelChecking, modelDownloading;
-    private String modelReadyLanguage = "";
+    private boolean pendingListen, modelChecking, modelDownloading, launchAutoListenPending;
+    private String modelReadyLanguage = "", listenTargetId;
     private Runnable afterPermission;
     private String caption = "", partial = "", notice = "";
     private String confirmReadId, askReadId;
@@ -247,12 +247,20 @@ final class VoiceController {
 
     void openFull(boolean autoListen) {
         active = true; view = VoiceTurns.View.FULL; left = false; notice = ""; partial = "";
-        state = VoiceTurns.State.IDLE; reading = false;
+        state = VoiceTurns.State.IDLE; reading = false; launchAutoListenPending = false;
         host.voiceShowFull();
         applyKeepScreenOn();
         boolean prompted = syncCurrentPrompts();
-        if (!prompted && autoListen) requestListen(ListenFor.PROMPT);
-        else render();
+        if (prompted) { launchAutoListenPending = false; render(); return; }
+        if (!autoListen) { launchAutoListenPending = false; render(); return; }
+        SessionRuntime runtime = host.currentRuntime();
+        if (runtime != null && runtime.ready) requestListen(ListenFor.PROMPT);
+        else {
+            launchAutoListenPending = true;
+            notice = "Starting the engine…";
+            state = VoiceTurns.State.IDLE;
+            render();
+        }
     }
 
     private void showFullView() {
@@ -266,6 +274,7 @@ final class VoiceController {
     void showChatView() {
         if (!active || view != VoiceTurns.View.FULL) return;
         view = VoiceTurns.View.BAR;
+        launchAutoListenPending = false;
         applyKeepScreenOn();
         host.voiceShowChat();
         render();
@@ -279,6 +288,7 @@ final class VoiceController {
         state = VoiceTurns.State.IDLE; caption = ""; partial = ""; notice = "";
         confirmReadId = null; askReadId = null; confirmVoiceAllowed = true; confirmTapRequired = false;
         pendingListen = false; pendingListenFor = null; afterPermission = null;
+        launchAutoListenPending = false; ignoredRunNumber = -1; listenTargetId = null;
         applyKeepScreenOn();
         clearViews();
     }
@@ -289,7 +299,10 @@ final class VoiceController {
     }
 
     void onLeave() {
+        SessionRuntime runtime = host.currentRuntime();
+        if (runtime != null && runtime.running && ignoredRunNumber < 0) ignoredRunNumber = runtime.runNumber;
         left = true;
+        launchAutoListenPending = false;
         stopListening();
         ++speechGeneration;
         output.stop();
@@ -303,7 +316,8 @@ final class VoiceController {
     }
 
     void onResume() {
-        if (active && view == VoiceTurns.View.FULL) { keepScreenOn = false; applyKeepScreenOn(); }
+        left = false;
+        applyKeepScreenOn();
         render();
     }
 
@@ -317,6 +331,17 @@ final class VoiceController {
 
     void onRuntimeChanged() {
         if (!active) return;
+        if (launchAutoListenPending && view == VoiceTurns.View.FULL && !left) {
+            SessionRuntime runtime = host.currentRuntime();
+            if (runtime == null || runtime.closed || (!runtime.ready && !runtime.starting)) {
+                launchAutoListenPending = false;
+                notice = "";
+            } else if (runtime.ready) {
+                launchAutoListenPending = false;
+                notice = "";
+                if (!syncCurrentPrompts()) requestListen(ListenFor.PROMPT);
+            }
+        }
         render();
     }
 
@@ -460,6 +485,7 @@ final class VoiceController {
         if (!active) return;
         output.stop();
         final int gen = ++listenGeneration;
+        listenTargetId = purpose == ListenFor.CONFIRM ? confirmReadId : purpose == ListenFor.ASK ? askReadId : null;
         listening = true; listeningFor = purpose; partial = ""; notice = ""; reading = false;
         state = VoiceTurns.State.LISTENING;
         applyVoiceSettings();
@@ -496,6 +522,8 @@ final class VoiceController {
     private void stopListening() {
         ++listenGeneration;
         listening = false; partial = "";
+        listenTargetId = null;
+        pendingListen = false; pendingListenFor = null;
         input.stop();
         if (fullOrb != null) { fullOrb.setScaleX(1f); fullOrb.setScaleY(1f); }
     }
@@ -516,7 +544,11 @@ final class VoiceController {
         if (purpose == ListenFor.CONFIRM) {
             SessionRuntime r = host.currentRuntime();
             Confirmations.Request pending = r == null ? null : r.confirmations.pending();
-            if (pending == null) { state = VoiceTurns.State.IDLE; render(); return; }
+            if (pending == null || listenTargetId == null || !listenTargetId.equals(confirmReadId)
+                    || !listenTargetId.equals(pending.id)) return;
+            boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+                pending.tool, pending.displayArgs, pending.guarded());
+            confirmTapRequired = tap; confirmVoiceAllowed = !tap;
             if (!confirmVoiceAllowed || confirmTapRequired) {
                 reading = false; state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render(); return;
             }
@@ -535,7 +567,8 @@ final class VoiceController {
         if (purpose == ListenFor.ASK) {
             SessionRuntime r = host.currentRuntime();
             Ask.Request pending = r == null ? null : r.asks.pending();
-            if (pending == null) { state = VoiceTurns.State.IDLE; render(); return; }
+            if (pending == null || listenTargetId == null || !listenTargetId.equals(askReadId)
+                    || !listenTargetId.equals(pending.id)) return;
             String choice = VoiceCommands.matchingChoice(heard, pending.choices);
             host.voiceAnswerAsk(pending, choice != null ? choice : heard);
             reading = false; state = VoiceTurns.State.THINKING; notice = ""; render();
@@ -552,6 +585,7 @@ final class VoiceController {
 
     void onTypedPrompt() {
         if (!active) return;
+        launchAutoListenPending = false;
         stopListening();
         ++speechGeneration;
         output.stop();
@@ -573,10 +607,19 @@ final class VoiceController {
         if (!active || runtime == null || runtime != host.currentRuntime()) return;
         if (ignoredRunNumber >= 0 && runtime.runNumber == ignoredRunNumber) {
             ignoredRunNumber = -1;
+            if (state == VoiceTurns.State.THINKING) {
+                state = VoiceTurns.State.IDLE; notice = ""; reading = false;
+                render();
+            }
             return;
         }
         if (!VoiceTurns.readsReply(runtime.lastRunSpoken, left)) {
-            if (!left) {
+            if (left) {
+                if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) {
+                    state = VoiceTurns.State.IDLE; notice = ""; reading = false;
+                    render();
+                }
+            } else {
                 stopListening(); ++speechGeneration; output.stop(); reading = false;
                 if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) state = VoiceTurns.State.IDLE;
                 notice = "";
@@ -596,14 +639,23 @@ final class VoiceController {
         applyVoiceSettings();
         render();
         final int gen = ++speechGeneration;
-        output.speak(spoken, () -> main.runOnUiThread(() -> {
-            if (gen == speechGeneration) onSpeechDone();
+        output.speak(spoken, ok -> main.runOnUiThread(() -> {
+            if (gen != speechGeneration) return;
+            if (ok) onSpeechDone();
+            else onSpeechFailed();
         }));
     }
 
     private void onSpeechDone() {
         if (!active || left || state != VoiceTurns.State.SPEAKING) return;
         afterSpokenReplyDone();
+    }
+
+    private void onSpeechFailed() {
+        if (!active || left || state != VoiceTurns.State.SPEAKING) return;
+        reading = false; state = VoiceTurns.State.IDLE;
+        notice = "Could not read the reply aloud.";
+        render();
     }
 
     private void afterSpokenReplyDone() {
@@ -638,8 +690,8 @@ final class VoiceController {
         if (!active || left) return;
         if (request.id.equals(confirmReadId)) return;
         confirmReadId = request.id;
-        confirmTapRequired = VoiceTurns.tapRequired(host.otherAudioPlaying(),
-            VoiceTurns.isDeletion(request.tool), VoiceTurns.changesProfile(request.tool, request.displayArgs), request.guarded());
+        confirmTapRequired = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+            request.tool, request.displayArgs, request.guarded());
         confirmVoiceAllowed = !confirmTapRequired;
         stopListening();
         ++speechGeneration;
@@ -652,8 +704,10 @@ final class VoiceController {
         render();
         final int gen = speechGeneration;
         final String readId = request.id;
-        output.speak(spoken, () -> main.runOnUiThread(() -> {
-            if (gen == speechGeneration) onConfirmationSpoken(readId);
+        output.speak(spoken, ok -> main.runOnUiThread(() -> {
+            if (gen != speechGeneration) return;
+            if (ok) onConfirmationSpoken(readId);
+            else onConfirmationNotRead(readId);
         }));
     }
 
@@ -663,12 +717,20 @@ final class VoiceController {
         SessionRuntime r = host.currentRuntime();
         Confirmations.Request pending = r == null ? null : r.confirmations.pending();
         if (pending == null || !pending.id.equals(id)) { settleAfterResolution(); return; }
-        boolean tap = VoiceTurns.tapRequired(host.otherAudioPlaying(),
-            VoiceTurns.isDeletion(pending.tool), VoiceTurns.changesProfile(pending.tool, pending.displayArgs), pending.guarded());
+        boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+            pending.tool, pending.displayArgs, pending.guarded());
         confirmTapRequired = tap;
         confirmVoiceAllowed = !tap;
         if (tap) { state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render(); return; }
         requestListen(ListenFor.CONFIRM);
+    }
+
+    private void onConfirmationNotRead(String id) {
+        if (!active || left || confirmReadId == null || !confirmReadId.equals(id)) return;
+        reading = false;
+        confirmTapRequired = true; confirmVoiceAllowed = false;
+        state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny";
+        render();
     }
 
     void onAsk(Ask.Request request) {
@@ -696,8 +758,10 @@ final class VoiceController {
         render();
         final int gen = speechGeneration;
         final String readId = request.id;
-        output.speak(caption, () -> main.runOnUiThread(() -> {
-            if (gen == speechGeneration) onAskSpoken(readId);
+        output.speak(caption, ok -> main.runOnUiThread(() -> {
+            if (gen != speechGeneration) return;
+            if (ok) onAskSpoken(readId);
+            else onAskNotRead(readId);
         }));
     }
 
@@ -708,6 +772,13 @@ final class VoiceController {
         Ask.Request pending = r == null ? null : r.asks.pending();
         if (pending == null || !pending.id.equals(id)) { settleAfterResolution(); return; }
         requestListen(ListenFor.ASK);
+    }
+
+    private void onAskNotRead(String id) {
+        if (!active || left || askReadId == null || !askReadId.equals(id)) return;
+        reading = false;
+        state = VoiceTurns.State.ASKING; notice = "Tap to answer, or use the sheet";
+        render();
     }
 
     private void settleAfterResolution() {
@@ -744,8 +815,8 @@ final class VoiceController {
             Ask.Request ask = after == null ? null : after.asks.pending();
             left = false;
             if (pending != null) {
-                boolean tap = VoiceTurns.tapRequired(host.otherAudioPlaying(),
-                    VoiceTurns.isDeletion(pending.tool), VoiceTurns.changesProfile(pending.tool, pending.displayArgs), pending.guarded());
+                boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+                    pending.tool, pending.displayArgs, pending.guarded());
                 confirmTapRequired = tap; confirmVoiceAllowed = !tap;
                 if (tap) { state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render(); return; }
                 requestListen(ListenFor.CONFIRM);
@@ -758,8 +829,8 @@ final class VoiceController {
         Confirmations.Request pending = r == null ? null : r.confirmations.pending();
         Ask.Request ask = r == null ? null : r.asks.pending();
         if (pending != null) {
-            boolean tap = VoiceTurns.tapRequired(host.otherAudioPlaying(),
-                VoiceTurns.isDeletion(pending.tool), VoiceTurns.changesProfile(pending.tool, pending.displayArgs), pending.guarded());
+            boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+                pending.tool, pending.displayArgs, pending.guarded());
             confirmTapRequired = tap; confirmVoiceAllowed = !tap;
             if (tap) {
                 state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render();

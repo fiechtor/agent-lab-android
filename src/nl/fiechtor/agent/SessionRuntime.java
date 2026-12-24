@@ -544,7 +544,7 @@ final class SessionRuntime {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
             String role = m.optString("role");
-            if ("user".equals(role)) loaded.add(new Entry("You", content(m)));
+            if ("user".equals(role)) loaded.add(new Entry("You", Voice.ownerText(content(m))));
             else if ("assistant".equals(role)) {
                 String text = content(m);
                 if (!text.isEmpty()) loaded.add(new Entry("Assistant", text));

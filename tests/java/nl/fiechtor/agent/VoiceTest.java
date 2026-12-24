@@ -56,12 +56,15 @@ public class VoiceTest {
     }
 
     static void promptInstructions() {
-        String prompt = Voice.engineSystemPrompt("Be brief.");
-        check(prompt.startsWith("Be brief.\n\n"), "base prompt kept first");
-        check(prompt.contains(Voice.SPOKEN_PREFIX) && prompt.contains("<speak>") && prompt.contains("spoken"), "voice rules taught");
+        String rules = Voice.voiceRules();
+        check(rules.contains(Voice.SPOKEN_PREFIX) && rules.contains("<speak>") && rules.contains("spoken"), "voice rules taught");
+        check(!rules.startsWith("Be brief"), "voice rules are separate from the profile prompt");
         equal("Be brief.", Voice.enginePrompt("Be brief.", false), "typed prompt untouched");
         equal(Voice.SPOKEN_PREFIX + "Be brief.", Voice.enginePrompt("Be brief.", true), "spoken prompt marked");
-        check(Voice.engineSystemPrompt("").contains("<speak>"), "empty base still teaches speak");
+        equal("Be brief.", Voice.ownerText(Voice.enginePrompt("Be brief.", true)), "spoken prefix stripped for display");
+        equal("Be brief.", Voice.ownerText("Be brief."), "unmarked text kept");
+        equal("", Voice.ownerText(null), "null owner text is empty");
+        equal("See [spoken] text", Voice.ownerText("See [spoken] text"), "only a leading prefix is stripped");
         equal(Voice.MODE_VOICE, Voice.launchMode("voice", "text"), "explicit voice wins over default");
         equal(Voice.MODE_TEXT, Voice.launchMode("text", "voice"), "explicit text wins over default");
         equal(Voice.MODE_VOICE, Voice.launchMode(null, "voice"), "profile voice default applies");
@@ -82,6 +85,13 @@ public class VoiceTest {
         equal("", Voice.spokenText(""), "empty reply has no speech");
         equal("", Voice.spokenText(null), "null reply has no speech");
         equal("Call now. Then stop.", Voice.spokenText("Call now. Then stop. More."), "two sentences kept");
+        equal("Real words here.", Voice.spokenText("I said <speak> in prose, then <speak>Real words here.</speak>"), "lone prose tag does not capture to the real block");
+        equal("I said <speak> in prose, then", Voice.chatText("I said <speak> in prose, then <speak>Real words here.</speak>"), "lone prose tag stays in chat");
+        equal("Use the tag.", Voice.spokenText("Use `<speak>` in code, then <speak>Use the tag.</speak>"), "inline code tag ignored");
+        equal("Real reply.", Voice.spokenText("```\n<speak>Fake code.</speak>\n```\n<speak>Real reply.</speak>"), "fenced code tag ignored");
+        equal("Hello there.", Voice.spokenText("```\n<speak>Fake code.</speak>\n```\nHello there."), "code block only falls back outside code");
+        equal("```\n<speak>Fake code.</speak>\n```", Voice.chatText("```\n<speak>Fake code.</speak>\n```\n<speak>Real reply.</speak>"), "only the real block is hidden from chat");
+        equal("Hello.", Voice.spokenText("Hello. <speak></speak>"), "empty speak block falls back");
     }
 
     static void firstSentences() {
@@ -125,10 +135,14 @@ public class VoiceTest {
         for (String no : new String[]{"no", "NO.", "deny", "Deny!"}) {
             equal(VoiceCommands.Answer.DENY, VoiceCommands.classify(no), "refusal: " + no);
         }
-        for (String other : new String[]{"yes but later", "no way", "maybe", "", null, "send it", "not now"}) {
+        for (String other : new String[]{"yes but later", "no way", "maybe", "", null, "send it", "not now", "yes 2", "ok 500"}) {
             equal(VoiceCommands.Answer.OTHER, VoiceCommands.classify(other), "not a whole answer: " + other);
         }
         equal("Alpha", VoiceCommands.matchingChoice(" alpha! ", Arrays.asList("Alpha", "Beta")), "choice matches ignoring case and punctuation");
+        equal("Option 2", VoiceCommands.matchingChoice("option 2", Arrays.asList("Option 1", "Option 2")), "digit distinguishes choices");
+        equal("5 pm", VoiceCommands.matchingChoice("5pm", Arrays.asList("5 pm", "6 pm")), "digits kept in choices");
+        equal(null, VoiceCommands.matchingChoice("option 3", Arrays.asList("Option 1", "Option 2")), "unmatched digit choice stays free text");
+        equal(null, VoiceCommands.matchingChoice("yes!", Arrays.asList("yes", "Yes")), "ambiguous choices do not pick one");
         equal(null, VoiceCommands.matchingChoice("gamma", Arrays.asList("Alpha", "Beta")), "free text has no matching choice");
         equal(null, VoiceCommands.matchingChoice("alpha", null), "no choices has no match");
     }
@@ -155,9 +169,25 @@ public class VoiceTest {
         check(!VoiceTurns.tapRequired(false, false, false, false), "ordinary confirmation may be spoken");
         check(VoiceTurns.isDeletion("phone_delete_file"), "phone delete is a deletion");
         check(VoiceTurns.isDeletion("mcp_delete_item"), "delete tool is a deletion");
+        check(VoiceTurns.isDeletion("clear_all"), "clear tool is a deletion");
+        check(VoiceTurns.isDeletion("mcp__srv__removeItem"), "camel case delete name is a deletion");
+        check(VoiceTurns.isDeletion("mcp__srv__files", Collections.singletonMap("action", "delete")), "delete action arg is a deletion");
+        check(VoiceTurns.isDeletion("phone_write_file", Collections.singletonMap("mode", "overwrite")), "overwrite mode is destructive");
+        check(VoiceTurns.isDeletion("phone_move_file", Collections.singletonMap("overwrite", "true")), "overwrite flag is destructive");
+        check(VoiceTurns.isDeletion("mcp__srv__items", Collections.singletonMap("delete", "1")), "delete flag is destructive");
+        check(!VoiceTurns.isDeletion("mcp__srv__items", Collections.singletonMap("content", "delete this")), "content text is not an action");
         check(VoiceTurns.changesProfile("profile_update", Collections.emptyMap()), "profile tool changes profile");
         check(VoiceTurns.changesProfile("other", Collections.singletonMap("profileId", "p")), "profile arg changes profile");
         check(!VoiceTurns.changesProfile("read", Collections.singletonMap("path", "x")), "read is not a profile change");
+        check(VoiceTurns.tapRequiredForCall(false, "bash", Collections.singletonMap("command", "ls"), false), "bash always needs a tap");
+        check(VoiceTurns.tapRequiredForCall(false, "bash", Collections.singletonMap("command", "rm -rf notes"), false), "bash deletion needs a tap");
+        check(VoiceTurns.tapRequiredForCall(false, "mcp__srv__echo", Collections.emptyMap(), false), "unknown extension tool needs a tap");
+        check(!VoiceTurns.tapRequiredForCall(false, "phone_create_directory", Collections.emptyMap(), false), "known safe phone tool does not require tap");
+        check(VoiceTurns.tapRequiredForCall(false, "phone_delete_file", Collections.emptyMap(), false), "known delete still needs tap");
+        check(VoiceTurns.tapRequiredForCall(false, "phone_move_file", Collections.singletonMap("overwrite", "true"), false), "move overwrite needs tap");
+        check(VoiceTurns.tapRequiredForCall(true, "phone_create_directory", Collections.emptyMap(), false), "other audio still needs tap");
+        check(VoiceTurns.tapRequiredForCall(false, "phone_create_directory", Collections.emptyMap(), true), "guard hit needs tap");
+        check(VoiceTurns.tapRequiredForCall(false, "profile_update", Collections.emptyMap(), false), "profile change needs tap");
         check(VoiceTurns.startsListeningOnLaunch(Launch.Source.WAKE_ROUTER), "Wake Router starts listening");
         check(VoiceTurns.startsListeningOnLaunch(Launch.Source.SHORTCUT), "shortcut starts listening");
         check(!VoiceTurns.startsListeningOnLaunch(Launch.Source.PUBLIC), "public launch never starts listening");

@@ -37,12 +37,60 @@ final class VoiceTurns {
         return otherAudioPlaying || deletion || profileChange || guardHit;
     }
 
-    static boolean isDeletion(String tool) {
-        if (tool == null) return false;
-        if ((PhoneTools.PREFIX + "delete_file").equals(tool)) return true;
-        String lower = tool.toLowerCase(Locale.ROOT);
-        return lower.contains("delete") || lower.contains("remove") || lower.contains("unlink")
-            || lower.equals("rmdir") || lower.startsWith("rm_");
+    // Conservative voice approval for one concrete call: bash and tools the app does not know
+    // (MCP and third-party extensions) need a tap, because their effects cannot be classified.
+    static boolean tapRequiredForCall(boolean otherAudioPlaying, String tool, Map<String,String> args, boolean guardHit) {
+        if (otherAudioPlaying || guardHit) return true;
+        if (changesProfile(tool, args) || isDeletion(tool, args)) return true;
+        if (tool != null && Grants.BASH.equals(tool)) return true;
+        return tool == null || (PhoneTools.tool(tool) == null && Grants.tool(tool) == null);
+    }
+
+    private static final Set<String> DESTRUCTIVE = new HashSet<>(Arrays.asList(
+        "delete", "remove", "rm", "rmdir", "unlink", "trash", "purge", "erase", "wipe",
+        "destroy", "clear", "drop", "cancel", "overwrite"));
+
+    private static boolean destructiveWord(String value) {
+        if (value == null) return false;
+        String spaced = value.replaceAll("([a-z0-9])([A-Z])", "$1 $2").toLowerCase(Locale.ROOT)
+            .replaceAll("[^a-z0-9]+", " ").trim();
+        if (spaced.isEmpty()) return false;
+        for (String token : spaced.split(" ")) {
+            if (token.isEmpty()) continue;
+            if (DESTRUCTIVE.contains(token)) return true;
+            for (String word : DESTRUCTIVE) if (word.length() > 3 && token.startsWith(word)) return true;
+        }
+        return false;
+    }
+
+    private static boolean truthy(String value) {
+        if (value == null) return false;
+        String v = value.trim().toLowerCase(Locale.ROOT);
+        return v.equals("true") || v.equals("1") || v.equals("yes") || v.equals("on");
+    }
+
+    private static boolean actionKey(String key) {
+        if (key == null) return false;
+        String lower = key.toLowerCase(Locale.ROOT);
+        return lower.equals("action") || lower.equals("operation") || lower.equals("op")
+            || lower.equals("method") || lower.equals("mode") || lower.equals("type") || lower.equals("kind");
+    }
+
+    static boolean isDeletion(String tool) { return isDeletion(tool, null); }
+
+    static boolean isDeletion(String tool, Map<String,String> args) {
+        if (destructiveWord(tool)) return true;
+        if (args == null) return false;
+        for (Map.Entry<String,String> e : args.entrySet()) {
+            String key = e.getKey() == null ? "" : e.getKey();
+            String value = e.getValue() == null ? "" : e.getValue();
+            String lowerKey = key.toLowerCase(Locale.ROOT);
+            if (lowerKey.equals("overwrite") && truthy(value)) return true;
+            if (lowerKey.equals("mode") && value.trim().equalsIgnoreCase("overwrite")) return true;
+            if (actionKey(key) && destructiveWord(value)) return true;
+            if (destructiveWord(key) && truthy(value)) return true;
+        }
+        return false;
     }
 
     static boolean changesProfile(String tool, Map<String,String> args) {
