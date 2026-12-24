@@ -8,17 +8,27 @@ final class Confirmations {
     static final String TIMEOUT_REASON = "The owner did not answer, so the call was refused.";
     static final String DENY_REASON = "The owner denied this call.";
 
+    // How long a newly shown sheet ignores taps.
+    static final long TAP_GUARD_MS = 600;
+    static boolean takesTaps(long shownMs, long nowMs) { return nowMs - shownMs >= TAP_GUARD_MS; }
+
     interface Clock { long nowMs(); }
     interface Responder { void answer(Request request, boolean allow, String reason); }
 
     static final class Request {
-        final String id, tool;
+        final String id, tool, guardRuleId, guardReason;
         final LinkedHashMap<String,String> canonicalArgs, displayArgs;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
+            this(id, tool, canonicalArgs, displayArgs, null, null);
+        }
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs,
+                String guardRuleId, String guardReason) {
             this.id = id; this.tool = tool;
             this.canonicalArgs = canonicalArgs == null ? new LinkedHashMap<String,String>() : canonicalArgs;
             this.displayArgs = displayArgs == null ? new LinkedHashMap<String,String>() : displayArgs;
+            this.guardRuleId = guardRuleId; this.guardReason = guardReason;
         }
+        boolean guarded() { return guardRuleId != null; }
     }
 
     private final Clock clock;
@@ -54,8 +64,9 @@ final class Confirmations {
             String pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
             if (pathError != null) { responder.answer(request, false, pathError); continue; }
             Grants.Decision decision = Grants.check(profile, request.tool, request.canonicalArgs, sessionAllowed);
-            if (Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
             if (Grants.BLOCK.equals(decision.action)) { responder.answer(request, false, decision.reason); continue; }
+            // A guard hit always reaches the owner, even under Allow, a matching rule or For this session.
+            if (!request.guarded() && Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
             pending = request;
             deadlineMs = clock.nowMs() + timeoutSeconds * 1000L;
             return;
