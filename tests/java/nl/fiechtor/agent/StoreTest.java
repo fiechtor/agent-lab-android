@@ -467,8 +467,8 @@ public class StoreTest {
         equal(before + 1, bytes.commits, "new profile and default grants are one commit");
         equal("allow", store.grantFor(profile, "read"), "reading defaults to Allow");
         equal("ask", store.grantFor(profile, "write"), "changing defaults to Ask");
-        equal(Grants.CATALOG.length, profile.grants.size(), "all catalog tools have a default grant");
-        equal(Grants.CATALOG.length, Grants.grantedTools(profile).size(), "granted tools list covers catalog");
+        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), profile.grants.size(), "every engine tool has a default grant");
+        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), Grants.grantedTools(profile).size(), "granted tools list covers the engine tools");
 
         before = bytes.commits;
         store.setGrant(profile.id, "read", "ask");
@@ -610,7 +610,7 @@ public class StoreTest {
         equal("ask", Grants.tool("write").defaultLevel(), "changing tool defaults Ask");
         check(Grants.tool("lab_receipt") == null, "removed tool is not in catalog");
         Map<String,String> defaults = Grants.defaultGrants();
-        equal(Grants.CATALOG.length, defaults.size(), "default grants cover current catalog");
+        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), defaults.size(), "default grants cover the engine tools");
 
         Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
         Map<String,String> args = new LinkedHashMap<>();

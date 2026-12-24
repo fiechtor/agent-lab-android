@@ -29,6 +29,7 @@ final class SessionRuntime {
     boolean ready, starting, gateReady, bootOk, closed;
     boolean queued, running, stopping;
     long startMs;
+    private int runNumber;
     String queuedPrompt;
     boolean lastRunFailed;
     boolean configStale;
@@ -115,6 +116,7 @@ final class SessionRuntime {
         queued = false;
         queuedPrompt = null;
         running = true;
+        runNumber++;
         stopping = false;
         lastRunFailed = false;
         startMs = System.currentTimeMillis();
@@ -139,7 +141,8 @@ final class SessionRuntime {
         if (!running || stopping) return;
         stopping = true;
         status = SessionNotices.STATUS_STOPPING;
-        if (confirmations.hasPending()) confirmations.deny("The owner stopped this reply.");
+        if (confirmations.hasPending()) confirmations.denyAll("The owner stopped this reply.");
+        manager.phoneAccess.cancel(this);
         if (asks.hasPending()) asks.cancel();
         if (engine != null) engine.abort();
         manager.confirmationChanged(this);
@@ -170,7 +173,43 @@ final class SessionRuntime {
     }
 
     void answerGate(Confirmations.Request request, boolean allow, String reason) {
-        if (engine != null) engine.respondExtension(request.id, gateAnswer(allow, reason));
+        if (request.phoneArgs != null) {
+            if (allow) runPhoneTool(request);
+            else answerPhone(request.id, false, reason);
+        } else if (engine != null) engine.respondExtension(request.id, gateAnswer(allow, reason));
+    }
+
+    // The call passed the grant and confirmation check: get the Android access it needs, then run it.
+    private void runPhoneTool(final Confirmations.Request request) {
+        final int run = runNumber;
+        PhoneTools.Tool tool = PhoneTools.tool(request.tool);
+        int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
+        manager.needAccess(this, tool.access, timeout, error -> {
+            if (closed || !ready) return;
+            if (error != null) { answerPhone(request.id, false, error); return; }
+            // The wait can outlast the reply or the grant.
+            Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
+            if (!running || stopping || run != runNumber) { answerPhone(request.id, false, "The owner stopped this reply."); return; }
+            if (profile == null || !profile.grants.containsKey(request.tool)) {
+                answerPhone(request.id, false, "This profile is not granted the " + request.tool + " tool.");
+                return;
+            }
+            new Thread(() -> {
+                String text;
+                boolean ok = true;
+                try { text = DroidTools.call(manager.app, request.tool, request.phoneArgs); }
+                catch (Throwable e) { ok = false; text = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+                final boolean done = ok;
+                final String result = PhoneTools.clip(text);
+                manager.main.post(() -> { if (!closed && ready) answerPhone(request.id, done, result); });
+            }, "phone-tool").start();
+        });
+    }
+
+    private void answerPhone(String id, boolean ok, String text) {
+        if (engine == null) return;
+        try { engine.respondExtension(id, new JSONObject().put("ok", ok).put("text", text == null ? "" : text).toString()); }
+        catch (JSONException e) { engine.cancelExtension(id); }
     }
 
     private static String gateAnswer(boolean allow, String reason) {
@@ -320,7 +359,8 @@ final class SessionRuntime {
             if (!problems.isEmpty()) manager.notifyRuntime(this);
             return;
         }
-        if ("input".equals(method) && Grants.GATE_TAG.equals(e.optString("title"))) {
+        boolean phone = PhoneTools.CALL_TAG.equals(e.optString("title"));
+        if ("input".equals(method) && (phone || Grants.GATE_TAG.equals(e.optString("title")))) {
             String requestId = e.optString("id");
             try {
                 JSONObject payload = new JSONObject(e.optString("placeholder", ""));
@@ -334,11 +374,17 @@ final class SessionRuntime {
                 String workspace = engine != null ? engine.workspaceFor(profileId) : null;
                 String home = engine != null ? engine.homeFor(profileId) : null;
                 int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
-                confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display), profile, workspace, home, timeout);
+                Map<String,Object> phoneArgs = null;
+                if (phone) {
+                    phoneArgs = new LinkedHashMap<>();
+                    for (Map.Entry<?,?> entry : rawArgs.entrySet()) phoneArgs.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display, phoneArgs), profile, workspace, home, timeout);
                 manager.confirmationChanged(this);
                 return;
             } catch (Exception ex) {
-                if (engine != null) engine.respondExtension(requestId, gateAnswer(false, "The gate request was invalid."));
+                if (phone) answerPhone(requestId, false, "The phone tool request was invalid.");
+                else if (engine != null) engine.respondExtension(requestId, gateAnswer(false, "The gate request was invalid."));
             }
             return;
         }
@@ -490,6 +536,7 @@ final class SessionRuntime {
         starting = false;
         stopping = false;
         if (confirmations.hasPending()) confirmations.clear();
+        manager.phoneAccess.cancel(this);
         if (asks.hasPending()) asks.clear();
         appendEntry("Error", redact(s));
         status = "Engine error";
@@ -510,6 +557,7 @@ final class SessionRuntime {
     Engine detachEngine() {
         closed = true;
         confirmations.clear();
+        manager.phoneAccess.cancel(this);
         asks.clear();
         Engine e = engine;
         engine = null;

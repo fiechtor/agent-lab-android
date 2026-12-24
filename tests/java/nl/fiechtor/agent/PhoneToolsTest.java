@@ -1,0 +1,195 @@
+package nl.fiechtor.agent;
+
+import java.util.*;
+
+public class PhoneToolsTest {
+    static int checks = 0;
+    static void check(boolean ok, String message) {
+        checks++;
+        if (!ok) throw new AssertionError(message);
+    }
+    static void equal(Object expected, Object actual, String message) {
+        check(expected == null ? actual == null : expected.equals(actual), message + " (expected " + expected + ", got " + actual + ")");
+    }
+
+    static final class Answer {
+        final String id, reason; final boolean allow;
+        Answer(String id, boolean allow, String reason) { this.id = id; this.allow = allow; this.reason = reason; }
+    }
+
+    static final ArrayList<Answer> answers = new ArrayList<>();
+
+    static Confirmations confirmations() {
+        answers.clear();
+        return new Confirmations(() -> 1000, (request, allow, reason) -> answers.add(new Answer(request.id, allow, reason)));
+    }
+
+    static Store.Profile profile(String... grants) {
+        Store.Profile p = new Store.Profile("p", "P", "", "x", "m", "medium");
+        for (int i = 0; i < grants.length; i += 2) p.grants.put(grants[i], grants[i + 1]);
+        return p;
+    }
+
+    static Map<String,Object> map(Object... pairs) {
+        LinkedHashMap<String,Object> out = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) out.put((String) pairs[i], pairs[i + 1]);
+        return out;
+    }
+
+    // What the gate asks before a call, and what the bridge sends to run it.
+    static Confirmations.Request gate(String id, String tool, Map<String,Object> args) {
+        return new Confirmations.Request(id, tool, Grants.canonicalArgs(args), null);
+    }
+    static Confirmations.Request run(String id, String tool, Map<String,Object> args) {
+        return new Confirmations.Request(id, tool, Grants.canonicalArgs(args), null, args);
+    }
+
+    static void catalog() {
+        List<String> files = new ArrayList<>(), writes = new ArrayList<>();
+        for (Grants.Tool t : Grants.areaTools("Your files", null)) {
+            files.add(t.name);
+            if (t.write) writes.add(t.name);
+            equal(t.write ? "ask" : "allow", t.defaultLevel(), "default level of " + t.name);
+        }
+        equal(Arrays.asList("phone_browse_files", "phone_search_files", "phone_read_file", "phone_write_file",
+            "phone_create_directory", "phone_move_file", "phone_delete_file"), files, "Your files tools");
+        equal(Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"), writes, "write tools");
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) {
+            check(PhoneTools.isPhone(t.name), "phone tools carry the prefix");
+            check(!t.access.isEmpty() && !t.mainArgs.isEmpty(), "access and main arguments of " + t.name);
+            check(!Grants.defaultGrants().containsKey(t.name), "a new profile has no phone tool: " + t.name);
+        }
+        for (Grants.Tool t : Grants.CATALOG)
+            if (!t.area.equals("Your files")) check(!PhoneTools.isPhone(t.name), "no engine tool takes the prefix");
+        equal(Arrays.asList("read", "phone_read_file"),
+            Grants.grantedTools(profile("phone_read_file", "allow", "read", "allow")), "granted phone tools reach the engine");
+    }
+
+    static void wording() {
+        equal("Write this file?", PhoneTools.question("phone_write_file", new HashMap<>()), "write");
+        Map<String,String> args = new HashMap<>();
+        args.put("mode", "OVERWRITE");
+        equal("Overwrite this file?", PhoneTools.question("phone_write_file", args), "overwrite");
+        args.put("mode", "append");
+        equal("Add to this file?", PhoneTools.question("phone_write_file", args), "append");
+        args.clear();
+        equal("Delete this file?", PhoneTools.question("phone_delete_file", args), "delete");
+        args.put("recursive", "true");
+        equal("Delete this folder and everything in it?", PhoneTools.question("phone_delete_file", args), "recursive delete");
+        args.put("overwrite", "true");
+        equal("Move, replacing what is at the destination?", PhoneTools.question("phone_move_file", args), "replacing move");
+
+        check(PhoneTools.problem(Grants.canonicalArgs(map("path", "/sdcard/Download/a..b"))) == null, "dots in a name are fine");
+        check(PhoneTools.problem(Grants.canonicalArgs(map("path", "/sdcard/Download/../DCIM"))) != null, ".. in a path is refused");
+        check(PhoneTools.problem(Grants.canonicalArgs(map("source", "/sdcard/a", "destination", "/sdcard/x/.."))) != null, ".. in a destination");
+        equal("abc", PhoneTools.clip("abc"), "short results are whole");
+        check(PhoneTools.clip(new String(new char[PhoneTools.MAX_RESULT + 1])).contains("Cut off"), "long results are cut");
+    }
+
+    static void gateAndRun() {
+        Store.Profile p = profile("phone_delete_file", "ask", "phone_read_file", "allow");
+        Confirmations c = confirmations();
+        c.enqueue(gate("g1", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        check(answers.get(0).allow && !c.hasPending(), "the gate does not ask about a granted phone tool");
+        c.enqueue(gate("g2", "phone_write_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        check(!answers.get(1).allow, "the gate blocks an ungranted phone tool");
+        c.enqueue(gate("g3", "phone_made_up", map()), profile("phone_made_up", "allow"), "/w", "/h", 60);
+        check(!answers.get(2).allow, "nothing else may use the prefix");
+
+        c = confirmations();
+        c.enqueue(run("r1", "phone_write_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        check(!answers.get(0).allow, "running an ungranted tool is refused");
+        c.enqueue(run("r2", "phone_read_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        check(answers.get(1).allow, "Allow runs, and the workspace limit does not apply to shared storage");
+        c.enqueue(run("r3", "read", map("path", "x")), profile("read", "allow"), "/w", "/h", 60);
+        check(!answers.get(2).allow, "the bridge cannot run an engine tool");
+        c.enqueue(run("r4", "phone_delete_file", map("path", "/sdcard/x/../a")), p, "/w", "/h", 60);
+        check(!answers.get(3).allow && !c.hasPending(), "a path with .. is refused without asking");
+
+        c = confirmations();
+        c.enqueue(run("r5", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        c.enqueue(run("r6", "phone_delete_file", map("path", "/sdcard/b")), p, "/w", "/h", 60);
+        check(c.hasPending() && answers.isEmpty(), "Ask waits for the owner");
+        c.denyAll("stopped");
+        check(answers.size() == 2 && !answers.get(0).allow && !answers.get(1).allow && !c.hasPending(), "stop refuses every waiting call");
+
+        p.rules.add(new Store.Rule("phone_delete_file", new LinkedHashMap<>(Grants.canonicalArgs(map("path", "/sdcard/a")))));
+        c = confirmations();
+        c.enqueue(run("r7", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        check(answers.get(0).allow, "a rule lets the matching call run");
+    }
+
+    static final class Host implements AccessWait.Host {
+        final Set<String> granted = new HashSet<>();
+        final ArrayList<String> requests = new ArrayList<>();
+        boolean visible = true, canRequest = true;
+        long now;
+        public boolean granted(String a) { return granted.contains(a); }
+        public boolean visible() { return visible; }
+        public boolean request(String a) { if (canRequest) requests.add(a); return canRequest; }
+        public String label(String a) { return "All files access"; }
+        public long nowMs() { return now; }
+    }
+
+    static void access() {
+        final ArrayList<String> done = new ArrayList<>();
+        List<String> files = Collections.singletonList("files"), sms = Collections.singletonList("sms");
+        Object a = new Object(), b = new Object();
+
+        Host host = new Host();
+        AccessWait wait = new AccessWait(host);
+        host.granted.add("files");
+        wait.need(a, files, 60, e -> done.add("granted:" + e));
+        equal(Arrays.asList("granted:null"), done, "nothing to ask for");
+        check(host.requests.isEmpty(), "no request when granted");
+
+        host.granted.clear(); done.clear(); host.visible = false;
+        wait.need(a, files, 60, done::add);
+        check(done.get(0).contains("All files access") && done.get(0).contains("not on screen"), "off screen fails and names it");
+        check(host.requests.isEmpty(), "no request off screen");
+
+        host.visible = true; done.clear();
+        wait.need(a, files, 60, e -> done.add("a:" + e));
+        host.visible = false; // the settings screen covers the app
+        wait.need(b, files, 60, e -> done.add("b:" + e));
+        wait.need(b, sms, 60, e -> done.add("sms:" + e));
+        equal(files, host.requests, "one request at a time");
+        check(done.isEmpty(), "all wait");
+        host.granted.add("files");
+        wait.answered();
+        equal(Arrays.asList("a:null", "b:null"), done, "granting releases those that needed it");
+        equal(Arrays.asList("files", "sms"), host.requests, "then the next is asked");
+        done.clear();
+        wait.answered();
+        check(done.get(0).startsWith("sms:") && done.get(0).contains("not granted"), "a refusal fails the call");
+
+        host.visible = true; done.clear(); host.granted.clear(); host.requests.clear();
+        wait.need(a, files, 30, done::add);
+        host.now += 29999; wait.tick();
+        check(done.isEmpty(), "still waiting before the deadline");
+        host.now += 1; wait.tick();
+        check(done.size() == 1 && done.get(0).contains("in time"), "no answer fails the call");
+        wait.need(a, files, 30, done::add);
+        equal(2, host.requests.size(), "an unanswered request does not stop the next one");
+
+        done.clear();
+        wait.need(b, files, 30, e -> done.add("b:" + e));
+        wait.cancel(a);
+        equal(Arrays.asList("The call was stopped."), done, "stopping a session ends only its waits");
+        host.granted.add("files"); done.clear();
+        wait.answered();
+        equal(Arrays.asList("b:null"), done, "the other session still gets its answer");
+
+        host.granted.clear(); host.canRequest = false; done.clear();
+        wait.need(a, files, 30, done::add);
+        check(done.get(0).contains("could not ask"), "no screen to ask with");
+    }
+
+    public static void main(String[] args) {
+        catalog();
+        wording();
+        gateAndRun();
+        access();
+        System.out.println("PASS: " + checks + " checks");
+    }
+}

@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
+        sessions.phoneScreen.screen=this;
         Intent launch=getIntent();
         String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
         String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
@@ -1005,10 +1006,12 @@ public class MainActivity extends Activity {
                 col.addView(text(w==0?"Read":"Write",11,MUTED,false));
                 Switch sw=new Switch(this);sw.setChecked(any);
                 sw.setOnCheckedChangeListener((v,checked)->{
+                    ArrayList<String> added=new ArrayList<>();
                     for(Grants.Tool t:list){
-                        if(checked){if(draft.get(t.name)==null)draft.put(t.name,t.defaultLevel());}
-                        else draft.remove(t.name);
+                        if(!checked)draft.remove(t.name);
+                        else if(draft.get(t.name)==null){draft.put(t.name,t.defaultLevel());added.add(t.name);}
                     }
+                    requestPhoneAccess(added);
                     renderGrantCards(box,draft,existing,openAreas);
                 });
                 col.addView(sw);
@@ -1031,7 +1034,7 @@ public class MainActivity extends Activity {
                         TextView chip=text(labels[i],12,selected?INK:MUTED,true);pad(chip,9,6);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
                         if(selected)chip.setBackground(shape(value==null?MUTED:value.equals(Store.GRANT_ASK)?AMBER:GREEN,0,7));
                         else chip.setBackground(shape(BG,0,7));
-                        chip.setOnClickListener(v->{if(value==null)draft.remove(t.name);else draft.put(t.name,value);renderGrantCards(box,draft,existing,openAreas);});
+                        chip.setOnClickListener(v->{if(value==null)draft.remove(t.name);else if(draft.put(t.name,value)==null)requestPhoneAccess(Collections.singletonList(t.name));renderGrantCards(box,draft,existing,openAreas);});
                         seg.addView(chip);
                     }
                     top.addView(seg);
@@ -1052,6 +1055,12 @@ public class MainActivity extends Activity {
             }
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);box.addView(card,lp);
         }
+    }
+    // Android access is asked for when a phone tool is switched on; a call asks again if it is missing.
+    private void requestPhoneAccess(List<String> tools){
+        LinkedHashSet<String> access=new LinkedHashSet<>();
+        for(String name:tools){PhoneTools.Tool t=PhoneTools.tool(name);if(t!=null)access.addAll(t.access);}
+        if(!access.isEmpty())sessions.needAccess(this,new ArrayList<>(access),store.confirmTimeoutSeconds,error->{});
     }
     private void syncConfirmationUi(){
         Confirmations c=currentConfirmations();
@@ -1146,13 +1155,20 @@ public class MainActivity extends Activity {
         if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
     }
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
-        String action=mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool);
-        sheet.addView(text("Allow "+action+"?",20,WHITE,true));space(sheet,4);
+        PhoneTools.Tool phone=PhoneTools.tool(g.tool);
+        String title=phone!=null?PhoneTools.question(g.tool,g.displayArgs)
+            :"Allow "+mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool)+"?";
+        sheet.addView(text(title,20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
         if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
-        else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
-            sheet.addView(text(entry.getKey(),11,MUTED,true));space(sheet,4);
-            TextView value=text(entry.getValue().isEmpty()?"(empty)":entry.getValue(),16,WHITE,false);
+        // A phone tool's important arguments come first and large, the rest small.
+        ArrayList<String> keys=new ArrayList<>(g.displayArgs.keySet());
+        if(phone!=null)keys.sort(Comparator.comparingInt(k->{int i=phone.mainArgs.indexOf(k);return i<0?phone.mainArgs.size():i;}));
+        for(String key:keys){
+            boolean main=phone==null||phone.mainArgs.contains(key);
+            String shown=g.displayArgs.get(key);
+            sheet.addView(text(key,11,MUTED,true));space(sheet,4);
+            TextView value=text(shown.isEmpty()?"(empty)":shown,phone==null?16:main?19:13,main?WHITE:MUTED,false);
             value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
@@ -1309,6 +1325,11 @@ public class MainActivity extends Activity {
             if(!uris.isEmpty())copyUrisToInbox(uris,"Attached");
             return;
         }
+        if(requestCode==PhoneAccess.REQUEST){
+            refreshFilesAccessUi();
+            sessions.phoneAccess.answered();
+            return;
+        }
         if(requestCode==REQ_ALL_FILES||requestCode==REQ_WRITE_STORAGE){
             refreshFilesAccessUi();
             if(Outbox.hasAllFilesAccess(this)){
@@ -1319,6 +1340,11 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==PhoneAccess.REQUEST){
+            refreshFilesAccessUi();
+            sessions.phoneAccess.answered();
+            return;
+        }
         if(requestCode!=REQ_WRITE_STORAGE)return;
         refreshFilesAccessUi();
         boolean granted=grantResults!=null&&grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED;
@@ -1377,6 +1403,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy(){
         sessions.detachObserver(sessionObserver);
+        if(sessions.phoneScreen.screen==this)sessions.phoneScreen.screen=null;
         uiHandler.removeCallbacks(confirmTickRunnable);
         uiHandler.removeCallbacks(askTickRunnable);
         resetConfirmUiState();
