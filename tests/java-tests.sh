@@ -2,6 +2,11 @@
 # Compile and run the pure-Java app tests (no Android SDK, no device).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Every library the APK ships has a notice.
+while read -r _ url; do
+  name=${url##*/}; name=${name%.[aj]ar}
+  grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
+done < deps.lock
 mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \
@@ -26,6 +31,8 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/SessionReader.java \
   src/nl/fiechtor/agent/McpServers.java \
   src/nl/fiechtor/agent/McpClient.java \
+  src/nl/fiechtor/agent/PhoneTools.java \
+  src/nl/fiechtor/agent/AccessWait.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \
@@ -36,7 +43,8 @@ javac -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/AskTest.java \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
   tests/java/nl/fiechtor/agent/McpTest.java \
+  tests/java/nl/fiechtor/agent/PhoneToolsTest.java \
   tests/java/nl/fiechtor/agent/LaunchTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest LaunchTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest LaunchTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done

@@ -6,6 +6,8 @@ import { checkCommand } from "./ccsn/api.js";
 
 const GATE = "agentlab-gate:v1";
 const READY = "agentlab-gate:ready";
+const PHONE_PREFIX = "phone_";
+const PHONE_EXT = process.env.AGENT_LAB_PHONE_EXT || "";
 
 function guardHit(event, ctx) {
   if (event.toolName !== "bash") return null;
@@ -23,6 +25,12 @@ function guardHit(event, ctx) {
 }
 
 export default function (pi) {
+  function ownedByPhoneBridge(name) {
+    if (!PHONE_EXT) return false;
+    const tool = pi.getAllTools().find((candidate) => candidate.name === name);
+    return !!tool && !!tool.sourceInfo && tool.sourceInfo.path === PHONE_EXT;
+  }
+
   pi.registerTool(createBashTool(process.cwd(), {
     spawnHook: ({ command, cwd, env }) => {
       const next = { ...env };
@@ -34,6 +42,13 @@ export default function (pi) {
   }));
 
   pi.on("tool_call", async (event, ctx) => {
+    if (typeof event.toolName === "string" && event.toolName.startsWith(PHONE_PREFIX)) {
+      if (!ownedByPhoneBridge(event.toolName)) {
+        return { block: true, reason: "Only Agent Lab's phone bridge may use the phone_ prefix." };
+      }
+      // The bridge asks the app for the grant, confirmation and Android access when the tool runs.
+      return undefined;
+    }
     let answer;
     try {
       const guard = guardHit(event, ctx);

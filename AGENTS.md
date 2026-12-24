@@ -22,6 +22,9 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the tool-list client.
   - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.
+  - `PhoneTools.java`: pure-Java catalog of the phone tools (name, area, Android access, confirmation wording) and the checks on their arguments.
+  - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it.
+  - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas and runs a call.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
@@ -34,13 +37,14 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
+- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
+- `deps.lock`: the libraries (droid-mcp and what it needs) as `sha256 url` lines, written by `tools/resolve-deps.py`. `build.sh` dexes them once into `build/deps-out`.
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
 
 ## Where things are
 
@@ -82,6 +86,8 @@ An APK only upgrades the installed app if signed with the same key. The release 
 
 ## Gotchas
 
+- A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock` and list each new library in `licenses/LIBRARIES.md`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
+- `tests/test_rpc.py` also has its own copy of the `phone-tools.json` shape that `DroidTools.definitions` writes. `Engine.start` sets `AGENT_LAB_PHONE_EXT` for the gate's check that only `phone.js` may register `phone_` tools; update the test if that check changes.
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, the `ccsn/` tree, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.

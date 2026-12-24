@@ -278,6 +278,14 @@ final class Engine {
                 boolean todoGranted=cfg.tools.contains("todo");
                 File todo=new File(agent,"extensions/todo");
                 if(todoGranted)copyTree("todo",todo);
+                // The bridge is only loaded for a profile with a phone tool.
+                ArrayList<String> phoneTools=new ArrayList<>();
+                for(String tool:cfg.tools)if(PhoneTools.isPhone(tool))phoneTools.add(tool);
+                File phone=new File(agent,"phone.js"), phoneList=new File(agent,"phone-tools.json");
+                if(!phoneTools.isEmpty()){
+                    copy("phone.js",phone);
+                    put(phoneList,DroidTools.definitions(app,phoneTools));
+                }
                 configure(agent,cfg);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
@@ -293,12 +301,17 @@ final class Engine {
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
+                if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 pb.environment().putAll(cfg.mcp.env);
+                if(!phoneTools.isEmpty()){
+                    pb.environment().put("AGENT_LAB_PHONE_TOOLS",phoneList.getPath());
+                    pb.environment().put("AGENT_LAB_PHONE_EXT",phone.getPath());
+                }
                 listener.status("Starting Pi-Bolt…");
                 Process p=pb.start();
                 synchronized(this){if(closed){p.destroy();return;}process=p;writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));}
