@@ -57,6 +57,28 @@ public class PhoneToolsTest {
         equal(Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"),
             names(Grants.areaTools("Your files", true)), "Your files write tools");
 
+        equal(Arrays.asList("phone_list_notifications", "phone_list_repliable_notifications",
+            "phone_reply_to_notification", "phone_dismiss_notification", "phone_invoke_notification_action"),
+            names(Grants.areaTools("Notifications", null)), "Notifications tools");
+        equal(Arrays.asList("phone_reply_to_notification", "phone_dismiss_notification", "phone_invoke_notification_action"),
+            names(Grants.areaTools("Notifications", true)), "Notifications write tools");
+        equal(Arrays.asList("phone_list_calendars", "phone_read_calendar", "phone_search_events",
+            "phone_create_event", "phone_update_event", "phone_delete_event"),
+            names(Grants.areaTools("Calendar", null)), "Calendar tools");
+        equal(Arrays.asList("phone_create_event", "phone_update_event", "phone_delete_event"),
+            names(Grants.areaTools("Calendar", true)), "Calendar write tools");
+        equal(Arrays.asList("phone_list_contacts", "phone_search_contacts", "phone_read_contact",
+            "phone_create_contact", "phone_update_contact", "phone_delete_contact"),
+            names(Grants.areaTools("Contacts", null)), "Contacts tools");
+        equal(Arrays.asList("phone_create_contact", "phone_update_contact", "phone_delete_contact"),
+            names(Grants.areaTools("Contacts", true)), "Contacts write tools");
+        equal(Arrays.asList("phone_read_messages", "phone_search_messages", "phone_send_message"),
+            names(Grants.areaTools("SMS", null)), "SMS tools");
+        equal(Collections.singletonList("phone_send_message"), names(Grants.areaTools("SMS", true)), "SMS write tools");
+        equal(Arrays.asList("Workspace files", "Shell", "Asking", "Todo list", "Sessions", "Your files",
+            "Notifications", "Calendar", "Contacts", "SMS", "Alarms", "Location", "Phone control", "Web"),
+            Grants.areas(), "areas");
+
         equal(Arrays.asList("phone_create_alarm", "phone_create_timer", "phone_create_reminder", "phone_get_next_alarm"),
             names(Grants.areaTools("Alarms", null)), "Alarms tools");
         equal(Arrays.asList("phone_create_alarm", "phone_create_timer", "phone_create_reminder"),
@@ -83,7 +105,9 @@ public class PhoneToolsTest {
             check(t.description != null && !t.description.isEmpty(), "description of " + t.name);
             check(t.question != null && !t.question.isEmpty(), "question of " + t.name);
             check(t.access != null && !t.access.contains(null) && !t.access.contains(""), "access list of " + t.name);
-            if (!Arrays.asList("phone_get_next_alarm", "phone_get_now_playing", "phone_get_settings", "phone_get_dnd_status").contains(t.name))
+            if (!Arrays.asList("phone_get_next_alarm", "phone_get_now_playing", "phone_get_settings",
+                    "phone_get_dnd_status", "phone_list_repliable_notifications", "phone_list_calendars",
+                    "phone_list_contacts").contains(t.name))
                 check(!t.mainArgs.isEmpty(), "main arguments of " + t.name);
             check(!Grants.defaultGrants().containsKey(t.name), "a new profile has no phone tool: " + t.name);
             Grants.Tool g = Grants.tool(t.name);
@@ -106,6 +130,26 @@ public class PhoneToolsTest {
         equal(Collections.singletonList(PhoneTools.DND_ACCESS), PhoneTools.tool("phone_set_dnd_mode").access, "DND control needs DND access");
         check(PhoneTools.tool("phone_create_alarm").access.isEmpty(), "alarms need no runtime or special access");
         check(PhoneTools.tool("phone_web_search").access.isEmpty(), "web search needs no runtime or special access");
+
+        List<String> notificationAccess = Collections.singletonList(PhoneTools.NOTIFICATION_LISTENER);
+        for (String name : Arrays.asList("phone_list_notifications", "phone_list_repliable_notifications",
+                "phone_reply_to_notification", "phone_dismiss_notification", "phone_invoke_notification_action"))
+            equal(notificationAccess, PhoneTools.tool(name).access, "notification access of " + name);
+        List<String> calendarRead = Collections.singletonList(PhoneTools.READ_CALENDAR);
+        List<String> calendarWrite = Arrays.asList(PhoneTools.READ_CALENDAR, PhoneTools.WRITE_CALENDAR);
+        for (String name : Arrays.asList("phone_list_calendars", "phone_read_calendar", "phone_search_events"))
+            equal(calendarRead, PhoneTools.tool(name).access, "calendar read access of " + name);
+        for (String name : Arrays.asList("phone_create_event", "phone_update_event", "phone_delete_event"))
+            equal(calendarWrite, PhoneTools.tool(name).access, "calendar write access of " + name);
+        List<String> contactsRead = Collections.singletonList(PhoneTools.READ_CONTACTS);
+        List<String> contactsWrite = Arrays.asList(PhoneTools.READ_CONTACTS, PhoneTools.WRITE_CONTACTS);
+        for (String name : Arrays.asList("phone_list_contacts", "phone_search_contacts", "phone_read_contact"))
+            equal(contactsRead, PhoneTools.tool(name).access, "contacts read access of " + name);
+        for (String name : Arrays.asList("phone_create_contact", "phone_update_contact", "phone_delete_contact"))
+            equal(contactsWrite, PhoneTools.tool(name).access, "contacts write access of " + name);
+        for (String name : Arrays.asList("phone_read_messages", "phone_search_messages"))
+            equal(Collections.singletonList(PhoneTools.READ_SMS), PhoneTools.tool(name).access, "SMS read access of " + name);
+        equal(Collections.singletonList(PhoneTools.SEND_SMS), PhoneTools.tool("phone_send_message").access, "SMS send access");
         equal(Arrays.asList("read", "phone_read_file"),
             Grants.grantedTools(profile("phone_read_file", "allow", "read", "allow")), "granted phone tools reach the engine");
     }
@@ -181,6 +225,43 @@ public class PhoneToolsTest {
         equal("Turn the flashlight off?", PhoneTools.question("phone_set_flashlight_brightness", map("level", 0)), "flashlight brightness 0");
         equal("Change the flashlight brightness?", PhoneTools.question("phone_set_flashlight_brightness", map("level", 12)), "flashlight brightness 12");
         equal("Allow phone_made_up?", PhoneTools.question("phone_made_up", new HashMap<>()), "unknown phone tool");
+
+        String[][] newQuestions = {
+            {"phone_list_notifications", "List your notifications?"},
+            {"phone_list_repliable_notifications", "List notifications you can reply to?"},
+            {"phone_reply_to_notification", "Send this reply?"},
+            {"phone_dismiss_notification", "Dismiss this notification?"},
+            {"phone_invoke_notification_action", "Press this notification button?"},
+            {"phone_list_calendars", "List your calendars?"},
+            {"phone_read_calendar", "Read your calendar?"},
+            {"phone_search_events", "Search your calendar?"},
+            {"phone_create_event", "Create this event?"},
+            {"phone_update_event", "Change this event?"},
+            {"phone_delete_event", "Delete this event?"},
+            {"phone_list_contacts", "List your contacts?"},
+            {"phone_search_contacts", "Search your contacts?"},
+            {"phone_read_contact", "Read this contact?"},
+            {"phone_create_contact", "Add this contact?"},
+            {"phone_update_contact", "Change this contact?"},
+            {"phone_delete_contact", "Delete this contact?"},
+            {"phone_read_messages", "Read your messages?"},
+            {"phone_search_messages", "Search your messages?"},
+            {"phone_send_message", "Send this text?"}
+        };
+        for (String[] pair : newQuestions)
+            equal(pair[1], PhoneTools.question(pair[0], new HashMap<>()), "wording of " + pair[0]);
+
+        equal("Use phone_search_events to find an event by keyword.",
+            PhoneTools.rewriteDescription("Use search_events to find an event by keyword."), "description names the prefixed tool");
+        equal("ID of the event to update (the `id` from phone_read_calendar or phone_search_events)",
+            PhoneTools.rewriteDescription("ID of the event to update (the `id` from read_calendar or search_events)"), "parameter description tool names");
+        equal("Notification key from phone_list_repliable_notifications.",
+            PhoneTools.rewriteDescription("Notification key from list_repliable_notifications or notification-watch event."),
+            "description drops the unwatch module");
+        equal("Read a text file from shared storage, up to `max_lines` lines. Binary files return an error.",
+            PhoneTools.rewriteDescription("Read a text file from shared storage, up to `max_lines` lines. Binary files return an error. Android 11+ hides non-media files created by other apps."),
+            "description drops Android 11+ limits");
+        equal("", PhoneTools.rewriteDescription(null), "null description");
 
         equal(1L, Grants.normalizedArg(1.0d), "whole decimal runs as an integer");
         equal(1.5d, Grants.normalizedArg(1.5d), "fractional number stays a number when its text matches");
@@ -258,6 +339,7 @@ public class PhoneToolsTest {
         public boolean visible() { return visible; }
         public boolean request(String a) { if (canRequest) requests.add(a); return canRequest; }
         public String label(String a) { return "All files access"; }
+        public String hint(String a) { return a.equals("sms") ? "Allow restricted settings." : ""; }
         public long nowMs() { return now; }
     }
 
@@ -291,7 +373,8 @@ public class PhoneToolsTest {
         equal(Arrays.asList("files", "sms"), host.requests, "then the next is asked");
         done.clear();
         wait.answered();
-        check(done.get(0).startsWith("sms:") && done.get(0).contains("not granted"), "a refusal fails the call");
+        check(done.get(0).startsWith("sms:") && done.get(0).contains("not granted")
+            && done.get(0).contains("Allow restricted settings"), "a refusal fails the call and explains restricted settings");
 
         host.visible = true; done.clear(); host.granted.clear(); host.requests.clear();
         wait.need(a, files, 30, done::add);
