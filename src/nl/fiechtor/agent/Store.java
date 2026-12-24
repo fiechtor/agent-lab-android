@@ -824,6 +824,12 @@ final class Store {
             next.remove(id);
             w.put(profileSkillsKey(p.id), String.join(",", next));
         }
+        // Deleted profiles keep their picks under their id; a restore must not bring this one back.
+        for (String profileId : profileFolders.keySet()) {
+            if (findProfile(profileId) != null) continue;
+            LinkedHashSet<String> next = new LinkedHashSet<>(Arrays.asList(bytes.get(profileSkillsKey(profileId), "").split(",")));
+            if (next.remove(id)) w.put(profileSkillsKey(profileId), String.join(",", next));
+        }
         w.commit(bytes);
         skills.remove(existing);
         for (Profile p : profiles) p.skills.remove(id);

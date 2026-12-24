@@ -177,8 +177,12 @@ with tempfile.TemporaryDirectory() as tmp:
     calls.clear()
     script["tools"]=["read"]
     script["calls"]=[("read",{"path":"note.txt"})]
+    # An unquoted colon is not YAML: the engine drops the skill, which the app finds with get_commands.
+    bad_dir=path/"skills"/"bad-skill"
+    bad_dir.mkdir(parents=True)
+    (bad_dir/"SKILL.md").write_text("---\nname: bad-skill\ndescription: Use when: never\n---\n\nBody.\n")
     skill_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
-         "--no-extensions","--tools","read","--no-mcp","--no-skills","--skill",str(skill_dir),
+         "--no-extensions","--tools","read","--no-mcp","--no-skills","--skill",str(skill_dir),"--skill",str(bad_dir),
          "--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Skill check."]
     skill_proc=subprocess.Popen(skill_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     skill_events=queue.Queue()
@@ -197,6 +201,13 @@ with tempfile.TemporaryDirectory() as tmp:
             e=skill_events.get(timeout=max(.01,skill_stop-time.monotonic()))
             if e is None: raise RuntimeError("Engine stopped: "+skill_proc.stderr.read())
             if e.get("id")=="boot": break
+        send_skill({"id":"skills","type":"get_commands"})
+        while True:
+            e=skill_events.get(timeout=max(.01,skill_stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+skill_proc.stderr.read())
+            if e.get("id")=="skills": break
+        loaded=[c["name"] for c in e["data"]["commands"] if c["source"]=="skill"]
+        assert loaded==["skill:marker-skill"], loaded
         send_skill({"id":"p","type":"prompt","message":"Check the skills."})
         while True:
             e=skill_events.get(timeout=60)
@@ -206,7 +217,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if e.get("type")=="agent_settled": break
         blob=json.dumps(calls)
         assert "marker-skill" in blob and "SKILL-MARKER-731" in blob, blob
-        print("PASS: explicit --skill loads a skill with --no-skills and advertises it to the model.")
+        print("PASS: explicit --skill loads a skill with --no-skills and advertises it to the model; get_commands lists only the skills that loaded.")
     finally: skill_proc.terminate();skill_proc.wait(timeout=10)
 
     # Shell: gate replaces bash without AGENT_LAB_KEY, and the cc-safety-net guard turns a hit

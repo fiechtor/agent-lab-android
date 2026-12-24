@@ -27,6 +27,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas and runs a call.
   - `Skills.java`: pure-Java `SKILL.md` validation, exact skill snapshots, zip extraction and diffs.
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
+  - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
   - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, and the skill picks in the profile editor.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.

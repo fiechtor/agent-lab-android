@@ -113,6 +113,13 @@ final class SkillLibrary {
         staged.claimed = true;
     }
 
+    // The next number without a folder: a save that never finished can leave one behind.
+    private int freeVersion(String skillId, int from) {
+        int n = from;
+        while (versionDir(skillId, "v" + n).exists()) n++;
+        return n;
+    }
+
     private void deleteVersion(String skillId, String versionId) {
         if (versionId == null || versionId.isEmpty()) return;
         try { Quarantine.deleteTree(versionDir(skillId, versionId)); } catch (IOException ignored) {}
@@ -129,48 +136,77 @@ final class SkillLibrary {
         }
     }
 
-    // Commits a staged exact copy as the approved current version. Adding a second skill with the
-    // same name replaces the current version and keeps the old one as the previous version.
-    Store.Skill addByHand(Staged staged) throws IOException {
+    // One by-hand save, in steps so that the file work stays off the UI thread: plan and commit
+    // read and write Store, place and cleanUp only move and delete files.
+    final class Save {
+        final Staged staged;
+        final Store.Skill desired;
+        final boolean add;
+        private final String basedOn;
+        private final int basedOnNext;
+        private final String obsolete;
+        private boolean placed, committed;
+
+        private Save(Staged staged, Store.Skill existing) {
+            this.staged = staged;
+            add = existing == null;
+            desired = add ? new Store.Skill(UUID.randomUUID().toString()) : existing.copy();
+            basedOn = desired.currentVersion;
+            basedOnNext = desired.nextVersion;
+            obsolete = desired.previousVersion;
+            desired.name = staged.info.name;
+            desired.description = staged.info.description;
+            desired.previousVersion = desired.currentVersion;
+        }
+
+        void place() throws IOException {
+            int n = freeVersion(desired.id, basedOnNext);
+            desired.currentVersion = "v" + n;
+            desired.nextVersion = n + 1;
+            moveStaged(staged, versionDir(desired.id, desired.currentVersion));
+            placed = true;
+        }
+
+        Store.Skill commit() {
+            if (!placed) throw new IllegalStateException("The skill files are not in place.");
+            Store.Skill live = store.findSkill(desired.id);
+            if (add ? nameInUse(desired.name, null)
+                    : live == null || !live.currentVersion.equals(basedOn) || live.nextVersion != basedOnNext)
+                throw new IllegalArgumentException("The skill list changed while " + desired.name + " was added. Add it again.");
+            Store.Skill saved = store.saveSkill(desired, add);
+            committed = true;
+            return saved;
+        }
+
+        // Removes what the save replaced, or what it left behind when it was not committed.
+        void cleanUp() {
+            if (committed) { if (!add) deleteVersion(desired.id, obsolete); }
+            else if (placed) {
+                if (!add) deleteVersion(desired.id, desired.currentVersion);
+                else try { Quarantine.deleteTree(skillDir(desired.id)); } catch (IOException ignored) {}
+            }
+            staged.discard();
+        }
+    }
+
+    // A second skill with the same name replaces the current version and keeps the old one as the
+    // previous version.
+    Save plan(Staged staged) {
         if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
         String name = staged.info.name;
         Store.Skill existing = approvedByName(name);
-        if (existing == null) {
-            if (nameInUse(name, null))
-                throw new IllegalArgumentException("There is already a skill called " + name + ".");
-            Store.Skill desired = new Store.Skill(UUID.randomUUID().toString());
-            desired.name = name;
-            desired.description = staged.info.description;
-            String version = "v" + desired.nextVersion;
-            File target = versionDir(desired.id, version);
-            moveStaged(staged, target);
-            desired.currentVersion = version;
-            desired.previousVersion = "";
-            desired.nextVersion = 2;
-            try {
-                return store.saveSkill(desired, true);
-            } catch (RuntimeException e) {
-                try { Quarantine.deleteTree(skillDir(desired.id)); } catch (IOException ignored) {}
-                throw e;
-            }
-        }
-        Store.Skill desired = existing.copy();
-        String version = "v" + desired.nextVersion;
-        File target = versionDir(existing.id, version);
-        moveStaged(staged, target);
-        String oldPrevious = existing.previousVersion;
-        desired.name = name;
-        desired.description = staged.info.description;
-        desired.previousVersion = existing.currentVersion;
-        desired.currentVersion = version;
-        desired.nextVersion = existing.nextVersion + 1;
+        if (existing == null && nameInUse(name, null))
+            throw new IllegalArgumentException("There is already a skill called " + name + ".");
+        return new Save(staged, existing);
+    }
+
+    Store.Skill addByHand(Staged staged) throws IOException {
+        Save save = plan(staged);
         try {
-            Store.Skill live = store.saveSkill(desired, false);
-            deleteVersion(existing.id, oldPrevious);
-            return live;
-        } catch (RuntimeException e) {
-            deleteVersion(existing.id, version);
-            throw e;
+            save.place();
+            return save.commit();
+        } finally {
+            save.cleanUp();
         }
     }
 
@@ -206,13 +242,14 @@ final class SkillLibrary {
             throw new IllegalArgumentException("There is already a skill called " + name + ".");
         boolean add = existing == null;
         Store.Skill desired = add ? new Store.Skill(UUID.randomUUID().toString()) : existing.copy();
-        String version = "v" + desired.nextVersion;
+        int number = freeVersion(desired.id, desired.nextVersion);
+        String version = "v" + number;
         File target = versionDir(desired.id, version);
         moveStaged(staged, target);
         desired.pendingVersion = version;
         desired.pendingReason = reason == null ? "" : reason;
         desired.pendingTime = System.currentTimeMillis();
-        desired.nextVersion++;
+        desired.nextVersion = number + 1;
         desired.rejectedName = "";
         desired.rejectedReason = "";
         desired.rejectionNote = "";
@@ -227,13 +264,18 @@ final class SkillLibrary {
         }
     }
 
-    Store.Skill approvePending(String skillId) throws IOException {
+    // versionId is the version the owner was shown: nothing else is ever approved.
+    Store.Skill approvePending(String skillId, String versionId) throws IOException {
         Store.Skill s = requireSkill(skillId);
         if (!s.pending()) throw new IllegalArgumentException("There is no pending version to approve.");
+        if (!s.pendingVersion.equals(versionId))
+            throw new IllegalArgumentException("The pending version changed. Look at it again.");
         String pending = s.pendingVersion;
         File pendingDir = versionDir(s.id, pending);
         Skills.skillDirOf(pendingDir);
         Skills.VersionInfo info = Skills.readVersionInfo(pendingDir);
+        if (nameInUse(info.name, s.id))
+            throw new IllegalArgumentException("There is already a skill called " + info.name + ".");
         Store.Skill desired = s.copy();
         String oldPrevious = s.previousVersion;
         desired.previousVersion = s.currentVersion;
@@ -275,6 +317,8 @@ final class SkillLibrary {
             throw new IllegalArgumentException("There is no previous version to go back to.");
         Skills.VersionInfo info = Skills.readVersionInfo(versionDir(s.id, s.previousVersion));
         Skills.skillDirOf(versionDir(s.id, s.previousVersion));
+        if (nameInUse(info.name, s.id))
+            throw new IllegalArgumentException("There is already a skill called " + info.name + ".");
         Store.Skill desired = s.copy();
         String oldCurrent = desired.currentVersion;
         desired.currentVersion = desired.previousVersion;
@@ -413,6 +457,8 @@ final class SkillLibrary {
             throw new IllegalArgumentException("Not a quarantined skill.");
         Store.Skill s = skillFromExtras(item);
         if (store.findSkill(s.id) != null) throw new IllegalArgumentException("That skill record still exists.");
+        if (nameInUse(s.name, s.id))
+            throw new IllegalArgumentException("There is already a skill called " + s.name + ". Remove it first.");
         quarantine.restore(item);
         try {
             return store.restoreSkill(s);

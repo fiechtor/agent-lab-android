@@ -953,6 +953,7 @@ public class MainActivity extends Activity {
                     public void event(JSONObject e){}
                     public void status(String msg){}
                     public void failure(String msg){}
+                    public void skills(SkillCopies copies){}
                 });
                 test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
                     if(finished)authTesting=false;

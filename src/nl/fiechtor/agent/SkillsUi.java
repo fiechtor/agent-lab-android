@@ -232,21 +232,40 @@ final class SkillsUi {
         }, "skill-zip").start();
     }
 
+    // Runs on the UI thread for the records; the files are moved and deleted on a worker.
     private void finishImport(SkillLibrary.Staged staged, String error) {
-        importing = false;
         try {
             if (error != null) throw new IllegalArgumentException(error);
             if (staged == null) throw new IllegalArgumentException("Nothing was added.");
-            SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
-            if (library == null) throw new IllegalStateException("The skill store is unavailable.");
-            Store.Skill saved = library.addByHand(staged);
-            if (app.isDestroyed()) return;
-            app.showSettings();
-            app.toast("Added skill " + saved.name);
+            final SkillLibrary.Save save = app.sessions.skills.plan(staged);
+            new Thread(() -> {
+                String failed = null;
+                try { save.place(); }
+                catch (Exception e) { failed = message(e); }
+                final String failure = failed;
+                SessionManager.INSTANCE.main.post(() -> commit(save, failure));
+            }, "skill-save").start();
         } catch (Exception ex) {
-            if (staged != null) staged.discard();
-            if (!app.isDestroyed()) app.alert("Skill not added", message(ex));
+            if (staged != null) new Thread(staged::discard, "skill-discard").start();
+            notAdded(message(ex));
         }
+    }
+
+    private void commit(SkillLibrary.Save save, String error) {
+        Store.Skill saved = null;
+        if (error == null) try { saved = save.commit(); }
+        catch (Exception ex) { error = message(ex); }
+        new Thread(save::cleanUp, "skill-clean").start();
+        if (saved == null) { notAdded(error); return; }
+        importing = false;
+        if (app.isDestroyed()) return;
+        app.showSettings();
+        app.toast("Added skill " + saved.name);
+    }
+
+    private void notAdded(String error) {
+        importing = false;
+        if (!app.isDestroyed()) app.alert("Skill not added", error);
     }
 
     // ---- Android content URIs for folders ----
@@ -280,6 +299,7 @@ final class SkillsUi {
                 if (name == null) throw new IOException("A file in the chosen folder has no name.");
                 String safe = Skills.safeSegment(name);
                 File target = new File(dest, safe);
+                if (target.exists()) throw new IOException("The folder lists " + safe + " twice.");
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     if (!target.mkdirs() && !target.isDirectory())
                         throw new IOException("Could not create a folder for the skill.");
