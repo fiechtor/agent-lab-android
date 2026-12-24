@@ -11,7 +11,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2.
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
-  - `WorkspaceFiles.java`: pure-Java inbox copies and outbox copies to `Documents/AgentLab/<profile>/`, sanitizing names and refusing symlink escapes.
+  - `WorkspaceFiles.java`: pure-Java inbox copies and outbox copies to the profile's export folder under `Documents/AgentLab/`, unique persistent profile folder naming, change tracking that leaves owner edits/deletions alone until the outbox file changes, name sanitizing and symlink refusal.
   - `Outbox.java`: Android All files access check and off-UI-thread outbox copy wrapper.
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
   - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
@@ -37,7 +37,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies and symlink refusal, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
 
 ## Where things are
 
@@ -62,7 +62,7 @@ tools/smoke.sh          # tests/test_rpc.py against the pinned Pi-Bolt, download
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 

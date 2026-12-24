@@ -182,6 +182,10 @@ public class MainActivity extends Activity {
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
         filesAccessStatus=null; filesAccessButton=null;
     }
+    private String exportFolder(Store.Profile p){
+        if(p==null)return "profile";
+        return p.documentsFolder==null||p.documentsFolder.isEmpty()?WorkspaceFiles.profileFolderName(p.name):p.documentsFolder;
+    }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
     private File workspaceDir(Store.Profile p){return new File(profileDir(p),"workspace");}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
@@ -474,8 +478,8 @@ public class MainActivity extends Activity {
     private void copyOutboxFor(final String profileId,final boolean report){
         Store.Profile profile=store==null?null:store.findProfile(profileId);
         if(profile==null)return;
-        final String folder=WorkspaceFiles.profileFolderName(profile.name);
-        Outbox.copyAsync(this,profileId,profile.name,(result,count,failed,error)->{
+        final String folder=exportFolder(profile);
+        Outbox.copyAsync(this,profileId,folder,(result,count,failed,error)->{
             if(isDestroyed())return;
             if(result==Outbox.COPIED){
                 String message="Copied "+count+" file"+(count==1?"":"s")+" to Documents/AgentLab/"+folder+"/";
@@ -514,7 +518,7 @@ public class MainActivity extends Activity {
         if(filesAccessStatus==null&&filesAccessButton==null)return;
         boolean allowed=Outbox.hasAllFilesAccess(this);
         Store.Profile active=store.activeProfile();
-        String folder=WorkspaceFiles.profileFolderName(active==null?"profile":active.name);
+        String folder=exportFolder(active);
         String folderPath="Documents/AgentLab/"+folder+"/";
         if(filesAccessStatus!=null){
             filesAccessStatus.setTextColor(allowed?GREEN:AMBER);
@@ -569,7 +573,7 @@ public class MainActivity extends Activity {
         LinearLayout filesCard=card();filesCard.setClickable(false);
         filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
         Store.Profile activeProfile=store.activeProfile();
-        String profileFolder=WorkspaceFiles.profileFolderName(activeProfile==null?"profile":activeProfile.name);
+        String profileFolder=exportFolder(activeProfile);
         filesCard.addView(text("Each profile has a private workspace. Attached and shared files go to inbox/. Files in outbox/ are copied to Documents/AgentLab/"+profileFolder+"/.",12,MUTED,false));space(filesCard,8);
         filesAccessStatus=text("",12,AMBER,false);filesAccessStatus.setLineSpacing(dp(2),1f);filesCard.addView(filesAccessStatus);space(filesCard,8);
         filesAccessButton=button("",false,this::requestAllFilesAccess);filesCard.addView(filesAccessButton);

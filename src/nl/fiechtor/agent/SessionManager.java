@@ -308,7 +308,12 @@ final class SessionManager {
     void runFinished(SessionRuntime runtime, boolean failed) {
         if (runtime == null || runtime.closed) return;
         if (observer != null) observer.runSettled(runtime);
-        else if (app != null) Outbox.copyAsync(app, runtime.profileId, runtime.profileName, null);
+        else if (app != null) {
+            Store.Profile profile = store == null ? null : store.findProfile(runtime.profileId);
+            String folder = profile != null && profile.documentsFolder != null && !profile.documentsFolder.isEmpty()
+                ? profile.documentsFolder : WorkspaceFiles.profileFolderName(runtime.profileName);
+            Outbox.copyAsync(app, runtime.profileId, folder, null);
+        }
         if (runtime.confirmations.hasPending()) runtime.confirmations.clear();
         if (runtime.asks.hasPending()) runtime.asks.clear();
         boolean looked = isLookingAt(runtime);

@@ -20,9 +20,9 @@ final class Outbox {
     interface Callback { void done(int result, int count, int failed, String error); }
 
     private static final class Pending {
-        final String profileName;
+        final String folderName;
         final Callback callback;
-        Pending(String profileName, Callback callback) { this.profileName = profileName; this.callback = callback; }
+        Pending(String folderName, Callback callback) { this.folderName = folderName; this.callback = callback; }
     }
 
     private static final Object lock = new Object();
@@ -37,21 +37,21 @@ final class Outbox {
             == PackageManager.PERMISSION_GRANTED;
     }
 
-    static void copyAsync(Context context, final String profileId, final String profileName, final Callback callback) {
+    static void copyAsync(Context context, final String profileId, final String folderName, final Callback callback) {
         final Context app = context.getApplicationContext();
         final String key = profileId == null ? "" : profileId;
         synchronized (lock) {
             if (running.contains(key)) {
-                pending.put(key, new Pending(profileName, callback));
+                pending.put(key, new Pending(folderName, callback));
                 return;
             }
             running.add(key);
         }
-        start(app, key, profileId, profileName, callback);
+        start(app, key, profileId, folderName, callback);
     }
 
     private static void start(final Context app, final String key, final String profileId,
-            final String profileName, final Callback callback) {
+            final String folderName, final Callback callback) {
         new Thread(() -> {
             int result = NOTHING, count = 0, failed = 0;
             String error = null;
@@ -63,7 +63,7 @@ final class Outbox {
                     if (!allowed) result = NEED_PERMISSION;
                     else {
                         File documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
-                        WorkspaceFiles.CopyResult copied = WorkspaceFiles.copyOutboxResult(workspace, documents, profileName);
+                        WorkspaceFiles.CopyResult copied = WorkspaceFiles.copyOutboxResult(workspace, documents, folderName);
                         count = copied.copied;
                         failed = copied.failed;
                         error = copied.error;
@@ -86,7 +86,7 @@ final class Outbox {
                 next = pending.remove(key);
                 if (next != null) running.add(key);
             }
-            if (next != null) start(app, key, profileId, next.profileName, next.callback);
+            if (next != null) start(app, key, profileId, next.folderName, next.callback);
         }, "outbox-copy").start();
     }
 }
