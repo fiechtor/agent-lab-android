@@ -17,6 +17,8 @@ import java.util.*;
 final class ExtensionsUi {
     private final MainActivity app;
     private boolean importing;
+    private TestPrompt activeTestPrompt;
+    private boolean activeTestRunning;
 
     ExtensionsUi(MainActivity app) { this.app = app; }
 
@@ -625,12 +627,34 @@ final class ExtensionsUi {
         void run(Map<String,String> values, TestResultSink sink);
     }
 
+    // A pending test prompt cannot be answered after the activity is gone; cancel its Builder call.
+    void destroy() {
+        if (activeTestPrompt != null && !activeTestRunning) {
+            TestPrompt pending = activeTestPrompt;
+            activeTestPrompt = null;
+            pending.cancel();
+        }
+    }
+
+    // Back cancels a pending test prompt (but never a running test).
+    boolean onBackPressed() {
+        if (activeTestPrompt == null) return false;
+        if (activeTestRunning) { app.toast("The test is still running"); return true; }
+        TestPrompt pending = activeTestPrompt;
+        activeTestPrompt = null;
+        pending.cancel();
+        return false;
+    }
+
     void promptTest(final TestRequest request, final TestPrompt prompt) {
         if (app.deleting) { prompt.cancel(); return; }
+        activeTestPrompt = prompt;
+        activeTestRunning = false;
         final boolean[] running = {false};
         final View[] screen = {null};
         final LinearLayout form = app.page("Test extension", "Cancel", () -> {
             if (running[0]) { app.toast("The test is still running"); return; }
+            activeTestPrompt = null;
             prompt.cancel();
             app.showChat();
         });
@@ -691,11 +715,14 @@ final class ExtensionsUi {
                 return;
             }
             running[0] = true;
+            activeTestRunning = true;
             app.hideKeyboardIfAny();
             status.setText("Running the draft in a test process without the provider key…");
             runButton[0].setEnabled(false);
             runButton[0].setAlpha(.55f);
             prompt.run(raw, (passed, summary) -> {
+                activeTestPrompt = null;
+                activeTestRunning = false;
                 if (app.isDestroyed()) return;
                 if (app.frame == screen[0]) showTestResult(passed, summary);
                 else app.toast("Extension test " + (passed ? "passed" : "failed") + ": " + summary);
