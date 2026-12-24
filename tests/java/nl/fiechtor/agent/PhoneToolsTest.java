@@ -44,23 +44,65 @@ public class PhoneToolsTest {
         return new Confirmations.Request(id, tool, Grants.canonicalArgs(args), null, args);
     }
 
+    static List<String> names(List<Grants.Tool> tools) {
+        ArrayList<String> out = new ArrayList<>();
+        for (Grants.Tool t : tools) out.add(t.name);
+        return out;
+    }
+
     static void catalog() {
-        List<String> files = new ArrayList<>(), writes = new ArrayList<>();
-        for (Grants.Tool t : Grants.areaTools("Your files", null)) {
-            files.add(t.name);
-            if (t.write) writes.add(t.name);
-            equal(t.write ? "ask" : "allow", t.defaultLevel(), "default level of " + t.name);
-        }
         equal(Arrays.asList("phone_browse_files", "phone_search_files", "phone_read_file", "phone_write_file",
-            "phone_create_directory", "phone_move_file", "phone_delete_file"), files, "Your files tools");
-        equal(Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"), writes, "write tools");
+            "phone_create_directory", "phone_move_file", "phone_delete_file"),
+            names(Grants.areaTools("Your files", null)), "Your files tools");
+        equal(Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"),
+            names(Grants.areaTools("Your files", true)), "Your files write tools");
+
+        equal(Arrays.asList("phone_create_alarm", "phone_create_timer", "phone_create_reminder", "phone_get_next_alarm"),
+            names(Grants.areaTools("Alarms", null)), "Alarms tools");
+        equal(Arrays.asList("phone_create_alarm", "phone_create_timer", "phone_create_reminder"),
+            names(Grants.areaTools("Alarms", true)), "Alarms write tools");
+        equal(Arrays.asList("phone_get_current_location", "phone_get_location_address"),
+            names(Grants.areaTools("Location", null)), "Location tools");
+        check(Grants.areaTools("Location", true).isEmpty(), "Location has no write tools");
+        equal(Arrays.asList("phone_launch_app", "phone_open_deep_link", "phone_share_content", "phone_send_intent",
+            "phone_get_now_playing", "phone_media_control", "phone_get_settings", "phone_set_volume",
+            "phone_set_brightness", "phone_get_dnd_status", "phone_set_dnd_mode", "phone_toggle_flashlight",
+            "phone_set_flashlight_brightness"), names(Grants.areaTools("Phone control", null)), "Phone control tools");
+        equal(Arrays.asList("phone_launch_app", "phone_open_deep_link", "phone_share_content", "phone_send_intent",
+            "phone_media_control", "phone_set_volume", "phone_set_brightness", "phone_set_dnd_mode",
+            "phone_toggle_flashlight", "phone_set_flashlight_brightness"),
+            names(Grants.areaTools("Phone control", true)), "Phone control write tools");
+        equal(Arrays.asList("phone_web_search", "phone_fetch_webpage"),
+            names(Grants.areaTools("Web", null)), "Web tools");
+        check(Grants.areaTools("Web", true).isEmpty(), "Web tools count as reading");
+
+        Set<String> seen = new HashSet<>();
         for (PhoneTools.Tool t : PhoneTools.CATALOG) {
             check(PhoneTools.isPhone(t.name), "phone tools carry the prefix");
-            check(!t.access.isEmpty() && !t.mainArgs.isEmpty(), "access and main arguments of " + t.name);
+            check(seen.add(t.name), "phone tool names are unique: " + t.name);
+            check(t.description != null && !t.description.isEmpty(), "description of " + t.name);
+            check(t.question != null && !t.question.isEmpty(), "question of " + t.name);
+            check(t.access != null && !t.access.contains(null) && !t.access.contains(""), "access list of " + t.name);
+            if (!Arrays.asList("phone_get_next_alarm", "phone_get_now_playing", "phone_get_settings", "phone_get_dnd_status").contains(t.name))
+                check(!t.mainArgs.isEmpty(), "main arguments of " + t.name);
             check(!Grants.defaultGrants().containsKey(t.name), "a new profile has no phone tool: " + t.name);
+            Grants.Tool g = Grants.tool(t.name);
+            check(g != null, "phone tool is in the grant catalog: " + t.name);
+            equal(t.area, g.area, "area matches " + t.name);
+            equal(t.write, g.write, "write flag matches " + t.name);
+            equal(t.write ? "ask" : "allow", g.defaultLevel(), "default level of " + t.name);
         }
         for (Grants.Tool t : Grants.CATALOG)
-            if (!t.area.equals("Your files")) check(!PhoneTools.isPhone(t.name), "no engine tool takes the prefix");
+            if (!PhoneTools.isPhone(t.name)) check(PhoneTools.tool(t.name) == null, "no engine tool is in the phone catalog: " + t.name);
+        equal(Collections.singletonList(PhoneTools.ALL_FILES), PhoneTools.tool("phone_write_file").access, "files use All files access");
+        equal(Arrays.asList("android.permission.READ_CALENDAR", "android.permission.WRITE_CALENDAR"),
+            PhoneTools.tool("phone_create_reminder").access, "reminder asks for both calendar permissions");
+        equal(Collections.singletonList(PhoneTools.LOCATION), PhoneTools.tool("phone_get_current_location").access, "location access");
+        equal(Collections.singletonList(PhoneTools.NOTIFICATION_LISTENER), PhoneTools.tool("phone_media_control").access, "playback needs notification access");
+        equal(Collections.singletonList(PhoneTools.WRITE_SETTINGS), PhoneTools.tool("phone_set_brightness").access, "brightness needs modify settings access");
+        equal(Collections.singletonList(PhoneTools.DND_ACCESS), PhoneTools.tool("phone_set_dnd_mode").access, "DND control needs DND access");
+        check(PhoneTools.tool("phone_create_alarm").access.isEmpty(), "alarms need no runtime or special access");
+        check(PhoneTools.tool("phone_web_search").access.isEmpty(), "web search needs no runtime or special access");
         equal(Arrays.asList("read", "phone_read_file"),
             Grants.grantedTools(profile("phone_read_file", "allow", "read", "allow")), "granted phone tools reach the engine");
     }
@@ -83,6 +125,49 @@ public class PhoneToolsTest {
         equal("Move, replacing what is at the destination?", PhoneTools.question("phone_move_file", args), "replacing move");
         args.put("overwrite", "true");
         equal("Move this file?", PhoneTools.question("phone_move_file", args), "a string is not replacing");
+
+        equal("Set this alarm?", PhoneTools.question("phone_create_alarm", new HashMap<>()), "create alarm");
+        equal("Start this timer?", PhoneTools.question("phone_create_timer", new HashMap<>()), "create timer");
+        equal("Create this reminder?", PhoneTools.question("phone_create_reminder", new HashMap<>()), "create reminder");
+        equal("Check the next alarm?", PhoneTools.question("phone_get_next_alarm", new HashMap<>()), "next alarm");
+        equal("Read the phone's location?", PhoneTools.question("phone_get_current_location", new HashMap<>()), "location");
+        equal("Look up this location's address?", PhoneTools.question("phone_get_location_address", new HashMap<>()), "address");
+        equal("Open this app?", PhoneTools.question("phone_launch_app", new HashMap<>()), "launch app");
+        equal("Open this link?", PhoneTools.question("phone_open_deep_link", new HashMap<>()), "deep link");
+        equal("Share this text?", PhoneTools.question("phone_share_content", new HashMap<>()), "share");
+        equal("Start this app action?", PhoneTools.question("phone_send_intent", new HashMap<>()), "intent");
+        equal("See what is playing?", PhoneTools.question("phone_get_now_playing", new HashMap<>()), "now playing");
+        equal("Read these phone settings?", PhoneTools.question("phone_get_settings", new HashMap<>()), "settings");
+        equal("Set the screen brightness?", PhoneTools.question("phone_set_brightness", new HashMap<>()), "brightness");
+        equal("Check Do Not Disturb?", PhoneTools.question("phone_get_dnd_status", new HashMap<>()), "DND status");
+        equal("Turn the flashlight off?", PhoneTools.question("phone_toggle_flashlight", map("enabled", Boolean.FALSE)), "flashlight off");
+        equal("Search the web?", PhoneTools.question("phone_web_search", new HashMap<>()), "web search");
+        equal("Fetch this web page?", PhoneTools.question("phone_fetch_webpage", new HashMap<>()), "fetch page");
+
+        equal("Play this media?", PhoneTools.question("phone_media_control", map("command", "PLAY")), "play");
+        equal("Pause this media?", PhoneTools.question("phone_media_control", map("command", "pause")), "pause");
+        equal("Stop this media?", PhoneTools.question("phone_media_control", map("command", "stop")), "stop");
+        equal("Skip to the next track?", PhoneTools.question("phone_media_control", map("command", "next")), "next");
+        equal("Go to the previous track?", PhoneTools.question("phone_media_control", map("command", "previous")), "previous");
+        equal("Control this media playback?", PhoneTools.question("phone_media_control", new HashMap<>()), "media default");
+
+        equal("Set the media volume?", PhoneTools.question("phone_set_volume", new HashMap<>()), "volume default stream");
+        equal("Set the media volume?", PhoneTools.question("phone_set_volume", map("stream", "media")), "media volume");
+        equal("Set the ring volume?", PhoneTools.question("phone_set_volume", map("stream", "ring")), "ring volume");
+        equal("Set the alarm volume?", PhoneTools.question("phone_set_volume", map("stream", "alarm")), "alarm volume");
+        equal("Set the notification volume?", PhoneTools.question("phone_set_volume", map("stream", "notification")), "notification volume");
+        equal("Change the volume?", PhoneTools.question("phone_set_volume", map("stream", "other")), "unknown stream");
+
+        equal("Turn Do Not Disturb off?", PhoneTools.question("phone_set_dnd_mode", map("mode", "OFF")), "DND off");
+        equal("Set Do Not Disturb to priority?", PhoneTools.question("phone_set_dnd_mode", map("mode", "priority")), "DND priority");
+        equal("Set Do Not Disturb to alarms?", PhoneTools.question("phone_set_dnd_mode", map("mode", "alarms")), "DND alarms");
+        equal("Silence notifications with Do Not Disturb?", PhoneTools.question("phone_set_dnd_mode", map("mode", "none")), "DND none");
+
+        equal("Turn the flashlight on?", PhoneTools.question("phone_toggle_flashlight", map("enabled", Boolean.TRUE)), "flashlight on");
+        equal("Change the flashlight?", PhoneTools.question("phone_toggle_flashlight", map("enabled", "true")), "a string is not a boolean");
+        equal("Turn the flashlight off?", PhoneTools.question("phone_set_flashlight_brightness", map("level", 0)), "flashlight brightness 0");
+        equal("Change the flashlight brightness?", PhoneTools.question("phone_set_flashlight_brightness", map("level", 12)), "flashlight brightness 12");
+        equal("Allow phone_made_up?", PhoneTools.question("phone_made_up", new HashMap<>()), "unknown phone tool");
 
         equal(1L, Grants.normalizedArg(1.0d), "whole decimal runs as an integer");
         equal(1.5d, Grants.normalizedArg(1.5d), "fractional number stays a number when its text matches");
@@ -225,6 +310,24 @@ public class PhoneToolsTest {
         host.granted.clear(); host.canRequest = false; done.clear();
         wait.need(a, files, 30, done::add);
         check(done.get(0).contains("could not ask"), "no screen to ask with");
+
+        // A tool needing two Android permissions asks for them one after the other.
+        host.canRequest = true; host.visible = true; host.granted.clear(); host.requests.clear(); done.clear();
+        List<String> calendar = Arrays.asList("read_calendar", "write_calendar");
+        wait.need(a, calendar, 60, e -> done.add("calendar:" + e));
+        equal(Arrays.asList("read_calendar"), host.requests, "first missing permission asked");
+        check(done.isEmpty(), "still waiting after first ask");
+        host.granted.add("read_calendar");
+        wait.answered();
+        equal(Arrays.asList("read_calendar", "write_calendar"), host.requests, "second permission asked next");
+        check(done.isEmpty(), "still waiting after second ask");
+        host.granted.add("write_calendar");
+        wait.answered();
+        equal(Arrays.asList("calendar:null"), done, "both permissions granted releases the call");
+
+        done.clear();
+        wait.need(b, Collections.<String>emptyList(), 30, e -> done.add("none:" + e));
+        equal(Arrays.asList("none:null"), done, "a tool with no Android access runs at once");
     }
 
     public static void main(String[] args) {
