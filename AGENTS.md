@@ -19,6 +19,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
+  - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the tool-list client.
+  - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
@@ -79,7 +81,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 
 ## Gotchas
 
-- `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start`. Change both, or the test keeps passing against the old ones.
+- `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
 - `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.

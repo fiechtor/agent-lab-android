@@ -33,6 +33,8 @@ final class SessionRuntime {
     boolean lastRunFailed;
     boolean configStale;
     private Engine.Config config;
+    // MCP servers this session started without. Kept apart so loading the history keeps them.
+    private final ArrayList<String> mcpNotices = new ArrayList<>();
     private Engine engine;
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
@@ -57,6 +59,8 @@ final class SessionRuntime {
             });
     }
 
+    boolean usesServer(String serverId) { return config.mcp.servers.contains(serverId); }
+
     void start() {
         starting = true;
         ready = false;
@@ -75,6 +79,7 @@ final class SessionRuntime {
             }
         });
         engine = started;
+        for (String notice : config.mcp.notices) addMcpNotice(notice);
         started.start(config);
         manager.main.postDelayed(() -> {
             if (closed || !starting) return;
@@ -264,7 +269,9 @@ final class SessionRuntime {
             JSONObject result = e.optJSONObject("result");
             String value = content(result);
             if (value.isEmpty()) value = String.valueOf(e.opt("result"));
-            appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", redact(value));
+            String shown = redact(value);
+            if (e.optString("toolName", "").startsWith(McpServers.PREFIX)) shown = McpServers.cleanResult(shown);
+            appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", shown);
             status = running ? SessionNotices.STATUS_WORKING : "Engine ready";
             if ("todo".equals(e.optString("toolName")) && result != null) {
                 JSONObject details = result.optJSONObject("details");
@@ -308,6 +315,9 @@ final class SessionRuntime {
         String method = e.optString("method");
         if ("notify".equals(method)) {
             if (Grants.GATE_READY.equals(e.optString("message"))) { gateReady = true; maybeReady(); }
+            List<String> problems = McpServers.startupProblems(e.optString("message"));
+            for (String problem : problems) addMcpNotice(redact(problem));
+            if (!problems.isEmpty()) manager.notifyRuntime(this);
             return;
         }
         if ("input".equals(method) && Grants.GATE_TAG.equals(e.optString("title"))) {
@@ -418,6 +428,12 @@ final class SessionRuntime {
         manager.notifyRuntime(this);
     }
 
+    private void addMcpNotice(String text) {
+        if (mcpNotices.contains(text)) return;
+        mcpNotices.add(text);
+        appendEntry("Error", text);
+    }
+
     private void loadHistory(JSONArray messages) {
         if (messages == null || running || queued) return;
         ArrayList<Entry> loaded = new ArrayList<>();
@@ -440,6 +456,7 @@ final class SessionRuntime {
         if (loaded.isEmpty()) return;
         entries.clear();
         entries.addAll(loaded);
+        for (String notice : mcpNotices) appendEntry("Error", notice);
         streamingIndex = -1;
         manager.notifyRuntime(this);
     }
@@ -463,7 +480,9 @@ final class SessionRuntime {
 
     private String redact(String s) {
         if (s == null) return "Unknown error";
-        return config != null && !config.key.isEmpty() ? s.replace(config.key, "[redacted]") : s;
+        if (config == null) return s;
+        s = McpServers.redact(s, config.mcp.env.values());
+        return config.key.isEmpty() ? s : s.replace(config.key, "[redacted]");
     }
 
     private void fail(String s) {

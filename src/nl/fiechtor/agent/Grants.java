@@ -70,6 +70,10 @@ final class Grants {
             String level = p.grants.get(t.name);
             if (Store.GRANT_ASK.equals(level) || Store.GRANT_ALLOW.equals(level)) out.add(t.name);
         }
+        // MCP tools come and go with the servers; the store only keeps grants that still stand.
+        TreeSet<String> mcp = new TreeSet<>();
+        for (String name : p.grants.keySet()) if (name.startsWith(McpServers.PREFIX)) mcp.add(name);
+        out.addAll(mcp);
         return out;
     }
 
