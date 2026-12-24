@@ -6,6 +6,7 @@ mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \
   src/nl/fiechtor/agent/Store.java \
+  src/nl/fiechtor/agent/Launch.java \
   src/nl/fiechtor/agent/EngineFiles.java \
   src/nl/fiechtor/agent/Quarantine.java \
   src/nl/fiechtor/agent/SessionIndex.java \
@@ -32,7 +33,8 @@ javac -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SessionsTest.java \
   tests/java/nl/fiechtor/agent/AskTest.java \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
-  tests/java/nl/fiechtor/agent/McpTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest; do
+  tests/java/nl/fiechtor/agent/McpTest.java \
+  tests/java/nl/fiechtor/agent/LaunchTest.java
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest LaunchTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done
