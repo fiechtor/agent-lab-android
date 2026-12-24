@@ -20,6 +20,8 @@ final class Engine {
         void failure(String s);
         // The session's own skill copies, and a chat notice for each that could not be made.
         void skills(SkillCopies copies);
+        // The session's own extension copies and failure notices.
+        void extensions(ExtensionCopies copies);
     }
     static final class Config {
         final String profileId, profileName, provider, base, model, key, systemPrompt, thinking;
@@ -30,6 +32,9 @@ final class Engine {
         final ArrayList<String> skills=new ArrayList<>();
         final ArrayList<String> skillIds=new ArrayList<>();
         final ArrayList<String> skillNotices=new ArrayList<>();
+        final ArrayList<ExtensionLibrary.Runtime> extensions=new ArrayList<>();
+        final ArrayList<String> extensionNotices=new ArrayList<>();
+        final HashMap<String,String> extraEnv=new HashMap<>();
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -133,7 +138,11 @@ final class Engine {
         // Copies left by sessions of an earlier app process. Done once, before this process makes any.
         if(!sweptSkillCopies){
             File[] profiles=new File(data,"files/profiles").listFiles();
-            if(profiles!=null)for(File profile:profiles)Quarantine.deleteTree(new File(profile,"skills"));
+            if(profiles!=null)for(File profile:profiles){
+                Quarantine.deleteTree(new File(profile,"skills"));
+                Quarantine.deleteTree(new File(profile,"extensions"));
+                Quarantine.deleteTree(new File(profile,"home/.pi/agent/extension-settings.json"));
+            }
             sweptSkillCopies=true;
         }
         dns();
@@ -224,6 +233,123 @@ final class Engine {
     private static void removeTree(File f){
         File[] children=f.listFiles();if(children!=null)for(File c:children)removeTree(c);f.delete();
     }
+    // One test run of a draft extension in a separate process without the provider key.
+    // A test status line is draft-controlled output: only manifest tool names may reach a result.
+    private static ArrayList<String> safeToolNames(Extensions.Manifest manifest, List<String> names) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (names != null) for (String name : names)
+            if (name != null && manifest.tool(name) != null) out.add(name);
+        return new ArrayList<>(out);
+    }
+
+    interface ExtensionTestDone { void done(boolean passed, String summary); }
+    void testExtension(final File draftDir, final Extensions.Manifest manifest,
+            final Map<String,String> values, final ExtensionTestDone callback) {
+        new Thread(() -> {
+            File test = null;
+            boolean passed = false;
+            String summary = "";
+            try {
+                prepare();
+                test = java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(), "pi-ext-test-").toFile();
+                File home = new File(test, "home"); home.mkdirs();
+                File agent = new File(home, ".pi/agent"); agent.mkdirs();
+                File cwd = new File(test, "workspace"); cwd.mkdirs();
+                put(new File(agent, "models.json"), EngineFiles.modelsJson("Custom", "https://127.0.0.1:1", "test-model", null));
+                put(new File(agent, "settings.json"), EngineFiles.settingsJson("test-model", Store.DEFAULT_THINKING));
+                File wrapper = new File(agent, "extloader.js");
+                copy("extloader.js", wrapper);
+                File settings = new File(agent, "extension-settings.json");
+                ArrayList<Extensions.SettingsSection> sections = new ArrayList<>();
+                sections.add(new Extensions.SettingsSection(manifest.name, Extensions.settingsJson(manifest, values)));
+                put(settings, Extensions.settingsFileJson(sections));
+                String entry = Extensions.engineEntryJson(manifest.name,
+                    new File(draftDir, Extensions.ENTRY).getAbsolutePath(), manifest.tools);
+                Engine.Config cfg = new Engine.Config("ext-test", "", "Custom", "https://127.0.0.1:1",
+                    "test-model", "", "", Store.DEFAULT_THINKING, Collections.<String>emptyList(), null, null, false);
+                List<String> cmd = Arrays.asList(executable(), "--mode", "rpc", "--no-session",
+                    "--no-context-files", "--provider", "lab", "--model", "test-model",
+                    "--no-extensions", "--no-tools", "--no-mcp", "--no-skills", "--no-prompt-templates",
+                    "-e", wrapper.getPath(), "--system-prompt", "Extension test.");
+                ProcessBuilder pb = builder(cmd, home, agent, cwd, cfg);
+                pb.environment().put(Extensions.ENV_LIST, "[" + entry + "]");
+                pb.environment().put(Extensions.ENV_SETTINGS, settings.getPath());
+                pb.environment().remove("AGENT_LAB_KEY");
+                for (String name : new ArrayList<>(pb.environment().keySet()))
+                    if (name.startsWith("AGENTLAB_MCP_")) pb.environment().remove(name);
+                Process p = pb.start();
+                try {
+                    p.getOutputStream().write((object("id", "boot", "type", "get_state").toString() + "\n")
+                        .getBytes(StandardCharsets.UTF_8));
+                    p.getOutputStream().flush();
+                } catch (IOException ignored) {}
+                final StringBuilder stderr = new StringBuilder();
+                Thread err = new Thread(() -> {
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getErrorStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) synchronized (stderr) {
+                            if (stderr.length() < 3500) stderr.append(line).append('\n');
+                        }
+                    } catch (IOException ignored) {}
+                }, "pi-ext-test-stderr");
+                err.setDaemon(true); err.start();
+                final Object[] result = {null};
+                final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                Thread reader = new Thread(() -> {
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) {
+                            if (!line.startsWith("{")) continue;
+                            try {
+                                JSONObject event = new JSONObject(line);
+                                if (!"extension_ui_request".equals(event.optString("type")) || !"notify".equals(event.optString("method"))) continue;
+                                String payload = Extensions.statusPayload(event.optString("message"));
+                                if (payload == null) continue;
+                                for (Extensions.Status status : Extensions.parseStatus(payload)) {
+                                    if (status.name.equals(manifest.name)) { result[0] = status; break; }
+                                }
+                                if (result[0] != null) break;
+                            } catch (Exception ignored) {}
+                        }
+                    } catch (IOException ignored) {}
+                    finally { latch.countDown(); }
+                }, "pi-ext-test-reader");
+                reader.setDaemon(true); reader.start();
+                boolean answered = latch.await(20, TimeUnit.SECONDS);
+                p.destroy();
+                if (!p.waitFor(2, TimeUnit.SECONDS)) { p.destroyForcibly(); p.waitFor(1, TimeUnit.SECONDS); }
+                reader.join(1000); err.join(1000);
+                Extensions.Status status = (Extensions.Status) result[0];
+                if (status != null) {
+                    if (status.ok && status.missing.isEmpty()) {
+                        passed = true;
+                        ArrayList<String> safeRegistered = safeToolNames(manifest, status.registered);
+                        summary = "Loaded and registered " + safeRegistered.size() + " tool"
+                            + (safeRegistered.size() == 1 ? "" : "s")
+                            + (safeRegistered.isEmpty() ? "." : ": " + String.join(", ", safeRegistered) + ".");
+                    } else if (status.ok) {
+                        passed = false;
+                        ArrayList<String> safeMissing = safeToolNames(manifest, status.missing);
+                        summary = "Manifest lists " + String.join(", ", safeMissing)
+                            + " but the extension did not register " + (safeMissing.size() == 1 ? "it" : "them") + ".";
+                    } else {
+                        passed = false;
+                        summary = "The extension failed to load.";
+                    }
+                } else {
+                    passed = false;
+                    summary = answered ? "The test process ended without reporting a result."
+                        : "The test process did not report a result in 20 seconds.";
+                }
+            } catch (Throwable e) {
+                passed = false;
+                summary = "The test process could not run.";
+            } finally {
+                if (test != null) removeTree(test);
+            }
+            callback.done(passed, summary);
+        }, "pi-ext-test").start();
+    }
     void testAuth(Config cfg,AuthListener callback){
         new Thread(()->{
             File test=null;
@@ -271,12 +397,14 @@ final class Engine {
     void start(Config cfg) {
         new Thread(()->{
             SkillCopies skills=null;
+            ExtensionCopies extensions=null;
             try {
                 prepare();
                 if(closed)return;
                 File root=new File(new File(prefix.getParentFile(),"profiles"),safeId(cfg.profileId));
                 File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
+                new File(agent,"extension-settings.json").delete();
                 WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
                 File files=prefix.getParentFile();
                 ShellGuard.publish(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),Collections.singletonList(cfg.profileId));
@@ -302,6 +430,10 @@ final class Engine {
                     copy("phone.js",phone);
                     put(phoneList,DroidTools.definitions(app,phoneTools));
                 }
+                if(!cfg.extensions.isEmpty()){
+                    extensions=ExtensionCopies.make(cfg.extensions,new File(root,"extensions/"+UUID.randomUUID()));
+                    listener.extensions(extensions);
+                }
                 configure(agent,cfg);
                 skills=SkillCopies.make(cfg.skills,new File(root,"skills/"+UUID.randomUUID()));
                 listener.skills(skills);
@@ -321,6 +453,19 @@ final class Engine {
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
                 if(builder){cmd.add("-e");cmd.add(builderExt.getPath());}
+                if(extensions!=null&&!extensions.copied.isEmpty()){
+                    File extLoader=new File(agent,"extloader.js");
+                    copy("extloader.js",extLoader);
+                    File settingsFile=extensions.settingsFile();
+                    ArrayList<Extensions.SettingsSection> sections=new ArrayList<>();
+                    for(ExtensionLibrary.Runtime ext:cfg.extensions)
+                        sections.add(new Extensions.SettingsSection(ext.name,ext.settingsJson));
+                    put(settingsFile,Extensions.settingsFileJson(sections));
+                    cmd.add("-e");cmd.add(extLoader.getPath());
+                    final File extSettingsFile=settingsFile;
+                    cfg.extraEnv.put(Extensions.ENV_LIST,extensions.entriesJson());
+                    cfg.extraEnv.put(Extensions.ENV_SETTINGS,extSettingsFile.getPath());
+                }
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
@@ -330,6 +475,7 @@ final class Engine {
                 else if(cfg.continueLast)cmd.add("--continue");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 pb.environment().putAll(cfg.mcp.env);
+                pb.environment().putAll(cfg.extraEnv);
                 if(!phoneTools.isEmpty()){
                     pb.environment().put("AGENT_LAB_PHONE_TOOLS",phoneList.getPath());
                     pb.environment().put("AGENT_LAB_PHONE_EXT",phone.getPath());
@@ -359,7 +505,7 @@ final class Engine {
                     listener.failure("Pi-Bolt exited ("+exit+"). "+error);
                 }
             }catch(Throwable e){if(!closed)listener.failure(e.getClass().getSimpleName()+": "+e.getMessage());}
-            finally{if(skills!=null)skills.delete();}
+            finally{if(skills!=null)skills.delete();if(extensions!=null)extensions.delete();}
         },"pi-rpc").start();
     }
     synchronized void send(JSONObject command) throws IOException {

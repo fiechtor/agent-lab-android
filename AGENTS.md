@@ -30,6 +30,10 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
   - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
   - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, pending list, and the skill picks in the profile editor.
+  - `Extensions.java`: pure-Java extension manifest validation, settings normalization/JSON, file hashes/diffs, submission readability and wrapper status parsing.
+  - `ExtensionLibrary.java`: pure-Java shared extension list with versions, exact copies, settings, test records, per-session selection and quarantine.
+  - `ExtensionCopies.java`: pure-Java per-session extension copies and `AGENTLAB_EXTENSIONS` entries.
+  - `ExtensionsUi.java`: Extensions list/settings forms, profile extension picks and tool grants, approval screen and the Builder's test prompt/result screen.
   - `Builder.java`: pure-Java built-in Builder profile, its fixed id and tools, and skill-folder workspace confinement.
   - `Proposals.java`: pure-Java Builder profile-change proposals: validation, dependencies, labels, storage format and applying selected changes.
   - `BuilderTools.java`: pure-Java parsing for the Builder's tool calls and responses.
@@ -42,21 +46,21 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation/ask notices.
   - `SessionWake.java`: pure-Java wake-lock policy (acquire, periodic renewal, idempotent release).
   - `AtomicFiles.java`: pure-Java temp-file and atomic-rename writes for engine assets and config.
-  - `Quarantine.java`: pure-Java quarantine for deleted profiles, sessions and removed skills; moves, restores, purges, measures, and never follows symlinks.
+  - `Quarantine.java`: pure-Java quarantine for deleted profiles, sessions and removed skills or extensions; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `Voice.java`, `VoiceCommands.java`, `VoiceTurns.java`: pure-Java voice text rules (`<speak>`, sentences, confirmation wording, settings), spoken answer classification and voice view/turn/tap policy.
   - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/builder.js` registers the built-in Builder's `submit_skill` and `propose_profile_changes` tools and is loaded only for the Builder profile. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
+- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/builder.js` registers the built-in Builder's `submit_skill`, `propose_profile_changes`, `test_extension` and `submit_extension` tools and is loaded only for the Builder profile. `assets/extloader.js` loads picked extensions, allows only manifest-listed tools and reports status. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
 - `deps.lock`: the libraries (droid-mcp and what it needs) as `sha256 url` lines, written by `tools/resolve-deps.py`. `build.sh` dexes them once into `build/deps-out`.
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, the built-in Builder profile and tools, skill submissions and proposals; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals; run in CI.
 
 ## Where things are
 

@@ -67,6 +67,47 @@ final class Store {
         boolean approved() { return !currentVersion.isEmpty(); }
         boolean pending() { return !pendingVersion.isEmpty(); }
     }
+    static final class Extension {
+        final String id;
+        String name = "", description = "";
+        String currentVersion = "", previousVersion = "", pendingVersion = "";
+        String digest = "", previousDigest = "";
+        String pendingName = "", pendingDescription = "", pendingReason = "";
+        long pendingTime;
+        int nextVersion = 1;
+        String rejectedName = "", rejectedReason = "", rejectionNote = "";
+        long rejectedTime;
+        // Tool names the approved current manifest lists.
+        final LinkedHashSet<String> tools = new LinkedHashSet<>();
+        Extension(String id) { this.id = id; }
+        Extension copy() {
+            Extension e = new Extension(id);
+            e.name = name; e.description = description;
+            e.currentVersion = currentVersion; e.previousVersion = previousVersion;
+            e.digest = digest; e.previousDigest = previousDigest;
+            e.pendingVersion = pendingVersion; e.pendingName = pendingName;
+            e.pendingDescription = pendingDescription; e.pendingReason = pendingReason;
+            e.pendingTime = pendingTime; e.nextVersion = nextVersion;
+            e.rejectedName = rejectedName; e.rejectedReason = rejectedReason;
+            e.rejectionNote = rejectionNote; e.rejectedTime = rejectedTime;
+            e.tools.addAll(tools);
+            return e;
+        }
+        boolean approved() { return !currentVersion.isEmpty(); }
+        boolean pending() { return !pendingVersion.isEmpty(); }
+        String displayName() {
+            if (name != null && !name.isEmpty()) return name;
+            if (pendingName != null && !pendingName.isEmpty()) return pendingName;
+            return rejectedName == null ? "" : rejectedName;
+        }
+    }
+    static final class ExtensionTest {
+        String name = "", settingsDigest = "", summary = "";
+        boolean passed;
+        long time;
+        final LinkedHashMap<String,String> files = new LinkedHashMap<>();
+        final LinkedHashMap<String,String> values = new LinkedHashMap<>();
+    }
     static final class Profile {
         final String id;
         String name, systemPrompt, providerId, model, thinking, documentsFolder;
@@ -75,6 +116,8 @@ final class Store {
         final ArrayList<Rule> rules = new ArrayList<>();
         // Skill ids picked for this profile, in the order picked.
         final LinkedHashSet<String> skills = new LinkedHashSet<>();
+        // Extension ids picked for this profile, in the order picked.
+        final LinkedHashSet<String> extensions = new LinkedHashSet<>();
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
             this(id, name, systemPrompt, providerId, model, thinking, "");
         }
@@ -122,6 +165,12 @@ final class Store {
     final ArrayList<McpServers.Server> mcpServers = new ArrayList<>();
     // The shared skill list. Skill files live outside the workspace; SkillLibrary owns them.
     final ArrayList<Skill> skills = new ArrayList<>();
+    // The shared extension list. Extension files live outside the workspace; ExtensionLibrary owns them.
+    final ArrayList<Extension> extensions = new ArrayList<>();
+    // One set of setting values per extension name; secret values are encrypted.
+    final LinkedHashMap<String,LinkedHashMap<String,String>> extensionSettings = new LinkedHashMap<>();
+    // Last test run per extension name.
+    final LinkedHashMap<String,ExtensionTest> extensionTests = new LinkedHashMap<>();
     // Builder proposals waiting for the owner's review.
     final ArrayList<Proposals.Proposal> proposals = new ArrayList<>();
     // Profile id to the ids of the MCP servers it has picked.
@@ -175,7 +224,11 @@ final class Store {
     private static String grantsKey(String id) { return "profile." + id + ".grants"; }
     private static String rulesKey(String id) { return "profile." + id + ".rules"; }
     private static String profileSkillsKey(String id) { return "profile." + id + ".skills"; }
+    private static String profileExtensionsKey(String id) { return "profile." + id + ".extensions"; }
     private static String skillKey(String id, String name) { return "skill." + id + "." + name; }
+    private static String extensionKey(String id, String name) { return "extension." + id + "." + name; }
+    private static String extensionSettingsKey(String name) { return "extension.settings." + name; }
+    private static String extensionTestKey(String name, String field) { return "extension_test." + name + "." + field; }
     private static String b64(String s) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
     }
@@ -272,6 +325,9 @@ final class Store {
 
     private void read() {
         readSkills();
+        readExtensions();
+        readExtensionSettings();
+        readExtensionTests();
         readProposals();
         String pids = bytes.get("provider_ids", "");
         if (!pids.isEmpty()) for (String id : pids.split(",")) {
@@ -310,6 +366,7 @@ final class Store {
             profile.grants.keySet().removeIf(Builder::isTool);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
             readProfileSkills(profile);
+            readProfileExtensions(profile);
             profiles.add(profile);
         }
         readMcp();
@@ -683,6 +740,10 @@ final class Store {
         Set<String> valid = mcpToolNames(profile);
         next.keySet().removeIf(t -> t.startsWith(McpServers.PREFIX) && !valid.contains(t));
         kept.removeIf(r -> r.tool.startsWith(McpServers.PREFIX) && !valid.contains(r.tool));
+        Set<String> allExt = allExtensionTools();
+        Set<String> selectedExt = extensionToolsFor(profile);
+        next.keySet().removeIf(t -> allExt.contains(t) && !selectedExt.contains(t));
+        kept.removeIf(r -> allExt.contains(r.tool) && !selectedExt.contains(r.tool));
         boolean grantsChanged = !next.equals(profile.grants);
         boolean rulesChanged = kept.size() != profile.rules.size();
         if (!grantsChanged && !rulesChanged) return;
@@ -809,6 +870,7 @@ final class Store {
         profile.grants.keySet().removeIf(Builder::isTool);
         profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
         readProfileSkills(profile);
+        readProfileExtensions(profile);
         readProfileServers(profile);
         Write w = new Write();
         putProfile(w, profile);
@@ -816,6 +878,7 @@ final class Store {
         putGrants(w, profile);
         putRules(w, profile);
         w.put(profileSkillsKey(id), String.join(",", profile.skills));
+        w.put(profileExtensionsKey(id), String.join(",", profile.extensions));
         ArrayList<Profile> all = new ArrayList<>(profiles);
         all.add(profile);
         w.put("profile_ids", joinProfileIds(all));
@@ -1014,6 +1077,429 @@ final class Store {
         for (int i = 0; i < originals.size(); i++) copySkillFields(cleared.get(i), originals.get(i));
     }
 
+    // ---- Extensions: one shared list, picked per profile ----
+
+    private void readExtensions() {
+        String ids = bytes.get("extension_ids", "");
+        if (ids.isEmpty()) return;
+        for (String id : ids.split(",")) {
+            if (id.isEmpty() || findExtension(id) != null) continue;
+            Extension e = new Extension(id);
+            e.name = bytes.get(extensionKey(id, "name"), "");
+            e.description = bytes.get(extensionKey(id, "description"), "");
+            e.currentVersion = bytes.get(extensionKey(id, "current"), "");
+            e.previousVersion = bytes.get(extensionKey(id, "previous"), "");
+            e.digest = bytes.get(extensionKey(id, "digest"), "");
+            e.previousDigest = bytes.get(extensionKey(id, "previous_digest"), "");
+            e.pendingVersion = bytes.get(extensionKey(id, "pending"), "");
+            e.pendingName = bytes.get(extensionKey(id, "pending_name"), "");
+            e.pendingDescription = bytes.get(extensionKey(id, "pending_desc"), "");
+            e.pendingReason = bytes.get(extensionKey(id, "pending_reason"), "");
+            e.pendingTime = parseLong(bytes.get(extensionKey(id, "pending_time"), "0"));
+            e.nextVersion = Math.max(1, parseInt(bytes.get(extensionKey(id, "next_version"), "1"), 1));
+            e.rejectedName = bytes.get(extensionKey(id, "rejected_name"), "");
+            e.rejectedReason = bytes.get(extensionKey(id, "rejected_reason"), "");
+            e.rejectionNote = bytes.get(extensionKey(id, "rejected_note"), "");
+            e.rejectedTime = parseLong(bytes.get(extensionKey(id, "rejected_time"), "0"));
+            String tools = bytes.get(extensionKey(id, "tools"), "");
+            if (!tools.isEmpty()) for (String tool : tools.split(",")) if (!tool.isEmpty()) e.tools.add(tool);
+            extensions.add(e);
+        }
+    }
+
+    private static String joinNames(Collection<String> names, String extra) {
+        StringBuilder b = new StringBuilder();
+        for (String name : names) {
+            if (name == null || name.isEmpty()) continue;
+            if (b.length() > 0) b.append(',');
+            b.append(name);
+        }
+        if (extra != null && !extra.isEmpty()) {
+            if (b.length() > 0) b.append(',');
+            b.append(extra);
+        }
+        return b.toString();
+    }
+
+    private void readExtensionSettings() {
+        String names = bytes.get("extension_settings_names", "");
+        if (names.isEmpty()) return;
+        for (String name : names.split(",")) {
+            if (name.isEmpty() || extensionSettings.containsKey(name)) continue;
+            extensionSettings.put(name, Extensions.decodeValues(bytes.get(extensionSettingsKey(name), ""), secrets));
+        }
+    }
+
+    LinkedHashMap<String,String> extensionSettings(String name) {
+        LinkedHashMap<String,String> found = name == null ? null : extensionSettings.get(name);
+        return found == null ? new LinkedHashMap<String,String>() : new LinkedHashMap<>(found);
+    }
+
+    void setExtensionSettings(String name, Map<String,String> values) throws Exception {
+        if (name == null || name.isEmpty()) throw new IllegalArgumentException("Extension name is missing.");
+        LinkedHashMap<String,String> next = new LinkedHashMap<>();
+        if (values != null) for (Map.Entry<String,String> e : values.entrySet())
+            if (e.getKey() != null && e.getValue() != null) next.put(e.getKey(), e.getValue());
+        LinkedHashMap<String,String> old = extensionSettings.get(name);
+        if (old == null && next.isEmpty()) return;
+        if (old != null && old.equals(next)) return;
+        String encoded = Extensions.encodeValues(next, secrets);
+        Write w = new Write();
+        if (encoded.isEmpty()) w.remove(extensionSettingsKey(name));
+        else w.put(extensionSettingsKey(name), encoded);
+        if (!extensionSettings.containsKey(name) && !next.isEmpty())
+            w.put("extension_settings_names", joinNames(extensionSettings.keySet(), name));
+        w.commit(bytes);
+        if (next.isEmpty()) extensionSettings.remove(name);
+        else extensionSettings.put(name, next);
+    }
+
+    private void readExtensionTests() {
+        String names = bytes.get("extension_test_names", "");
+        if (names.isEmpty()) return;
+        for (String name : names.split(",")) {
+            if (name.isEmpty() || extensionTests.containsKey(name)) continue;
+            ExtensionTest t = new ExtensionTest();
+            t.name = name;
+            t.files.putAll(Extensions.decodeHashes(bytes.get(extensionTestKey(name, "files"), "")));
+            t.settingsDigest = bytes.get(extensionTestKey(name, "settings"), "");
+            t.passed = "1".equals(bytes.get(extensionTestKey(name, "passed"), ""));
+            t.summary = bytes.get(extensionTestKey(name, "summary"), "");
+            t.time = parseLong(bytes.get(extensionTestKey(name, "time"), "0"));
+            t.values.putAll(Extensions.decodeValues(bytes.get(extensionTestKey(name, "values"), ""), secrets));
+            extensionTests.put(name, t);
+        }
+    }
+
+    ExtensionTest extensionTest(String name) {
+        return name == null ? null : extensionTests.get(name);
+    }
+
+    void saveExtensionTest(String name, Map<String,String> files, String settingsDigest,
+            boolean passed, String summary, long time) {
+        saveExtensionTestEncoded(name, files, settingsDigest, passed, summary, "", null, time);
+    }
+
+    void saveExtensionTest(String name, Map<String,String> files, String settingsDigest,
+            boolean passed, String summary, Map<String,String> values, long time) throws Exception {
+        LinkedHashMap<String,String> copied = new LinkedHashMap<>();
+        if (values != null) for (Map.Entry<String,String> e : values.entrySet())
+            if (e.getKey() != null && e.getValue() != null) copied.put(e.getKey(), e.getValue());
+        String encoded = copied.isEmpty() ? "" : Extensions.encodeValues(copied, secrets);
+        saveExtensionTestEncoded(name, files, settingsDigest, passed, summary, encoded, copied, time);
+    }
+
+    private void saveExtensionTestEncoded(String name, Map<String,String> files, String settingsDigest,
+            boolean passed, String summary, String encodedValues, Map<String,String> values, long time) {
+        if (name == null || name.isEmpty()) throw new IllegalArgumentException("Extension name is missing.");
+        ExtensionTest t = new ExtensionTest();
+        t.name = name;
+        if (files != null) t.files.putAll(files);
+        t.settingsDigest = settingsDigest == null ? "" : settingsDigest;
+        t.passed = passed;
+        t.summary = summary == null ? "" : summary;
+        t.time = time;
+        if (values != null) t.values.putAll(values);
+        Write w = new Write();
+        w.put(extensionTestKey(name, "files"), Extensions.encodeHashes(t.files));
+        w.put(extensionTestKey(name, "settings"), t.settingsDigest);
+        w.put(extensionTestKey(name, "passed"), passed ? "1" : "0");
+        w.put(extensionTestKey(name, "summary"), t.summary);
+        w.put(extensionTestKey(name, "time"), String.valueOf(t.time));
+        if (encodedValues == null || encodedValues.isEmpty()) w.remove(extensionTestKey(name, "values"));
+        else w.put(extensionTestKey(name, "values"), encodedValues);
+        if (!extensionTests.containsKey(name))
+            w.put("extension_test_names", joinNames(extensionTests.keySet(), name));
+        w.commit(bytes);
+        extensionTests.put(name, t);
+    }
+
+    private void removeExtensionTestIn(Write w, String name) {
+        if (name == null || name.isEmpty() || !extensionTests.containsKey(name)) return;
+        for (String field : new String[]{"files", "settings", "passed", "summary", "time", "values"})
+            w.remove(extensionTestKey(name, field));
+        ArrayList<String> remaining = new ArrayList<>(extensionTests.keySet());
+        remaining.remove(name);
+        w.put("extension_test_names", joinNames(remaining, null));
+    }
+
+    void clearExtensionTest(String name) {
+        if (name == null || name.isEmpty() || !extensionTests.containsKey(name)) return;
+        Write w = new Write();
+        removeExtensionTestIn(w, name);
+        w.commit(bytes);
+        extensionTests.remove(name);
+    }
+
+    private void readProfileExtensions(Profile profile) {
+        profile.extensions.clear();
+        String ids = bytes.get(profileExtensionsKey(profile.id), "");
+        if (!ids.isEmpty()) for (String id : ids.split(",")) {
+            if (id.isEmpty()) continue;
+            Extension e = findExtension(id);
+            if (e != null && e.approved()) profile.extensions.add(id);
+        }
+        Set<String> all = allExtensionTools();
+        Set<String> valid = extensionToolsFor(profile);
+        profile.grants.keySet().removeIf(t -> all.contains(t) && !valid.contains(t));
+        profile.rules.removeIf(r -> all.contains(r.tool) && !valid.contains(r.tool));
+    }
+
+    Extension findExtension(String id) {
+        if (id == null) return null;
+        for (Extension e : extensions) if (e.id.equals(id)) return e;
+        return null;
+    }
+
+    List<Extension> extensionsFor(Profile profile) {
+        ArrayList<Extension> out = new ArrayList<>();
+        if (profile == null) return out;
+        for (String id : profile.extensions) {
+            Extension e = findExtension(id);
+            if (e != null && e.approved()) out.add(e);
+        }
+        return out;
+    }
+
+    List<String> profilesUsingExtension(String extensionId) {
+        ArrayList<String> out = new ArrayList<>();
+        if (extensionId == null) return out;
+        for (Profile p : profiles) if (p.extensions.contains(extensionId)) out.add(p.id);
+        return out;
+    }
+
+    private Set<String> allExtensionTools() {
+        HashSet<String> out = new HashSet<>();
+        for (Extension e : extensions) out.addAll(e.tools);
+        return out;
+    }
+
+    private Set<String> extensionToolsFor(Profile profile) {
+        return extensionToolsForIds(profile == null ? Collections.<String>emptySet() : profile.extensions);
+    }
+
+    private Set<String> extensionToolsForIds(Collection<String> ids) {
+        HashSet<String> out = new HashSet<>();
+        if (ids != null) for (String id : ids) {
+            Extension e = findExtension(id);
+            if (e != null && e.approved()) out.addAll(e.tools);
+        }
+        return out;
+    }
+
+    private void putExtensionFields(Write w, Extension e) {
+        w.put(extensionKey(e.id, "name"), e.name == null ? "" : e.name);
+        w.put(extensionKey(e.id, "description"), e.description == null ? "" : e.description);
+        w.put(extensionKey(e.id, "current"), e.currentVersion == null ? "" : e.currentVersion);
+        w.put(extensionKey(e.id, "previous"), e.previousVersion == null ? "" : e.previousVersion);
+        w.put(extensionKey(e.id, "digest"), e.digest == null ? "" : e.digest);
+        w.put(extensionKey(e.id, "previous_digest"), e.previousDigest == null ? "" : e.previousDigest);
+        w.put(extensionKey(e.id, "pending"), e.pendingVersion == null ? "" : e.pendingVersion);
+        w.put(extensionKey(e.id, "pending_name"), e.pendingName == null ? "" : e.pendingName);
+        w.put(extensionKey(e.id, "pending_desc"), e.pendingDescription == null ? "" : e.pendingDescription);
+        w.put(extensionKey(e.id, "pending_reason"), e.pendingReason == null ? "" : e.pendingReason);
+        w.put(extensionKey(e.id, "pending_time"), String.valueOf(e.pendingTime));
+        w.put(extensionKey(e.id, "next_version"), String.valueOf(Math.max(1, e.nextVersion)));
+        w.put(extensionKey(e.id, "rejected_name"), e.rejectedName == null ? "" : e.rejectedName);
+        w.put(extensionKey(e.id, "rejected_reason"), e.rejectedReason == null ? "" : e.rejectedReason);
+        w.put(extensionKey(e.id, "rejected_note"), e.rejectionNote == null ? "" : e.rejectionNote);
+        w.put(extensionKey(e.id, "rejected_time"), String.valueOf(e.rejectedTime));
+        w.put(extensionKey(e.id, "tools"), String.join(",", e.tools));
+    }
+
+    private void copyExtensionFields(Extension from, Extension to) {
+        to.name = from.name; to.description = from.description;
+        to.currentVersion = from.currentVersion; to.previousVersion = from.previousVersion;
+        to.digest = from.digest; to.previousDigest = from.previousDigest;
+        to.pendingVersion = from.pendingVersion; to.pendingName = from.pendingName;
+        to.pendingDescription = from.pendingDescription; to.pendingReason = from.pendingReason;
+        to.pendingTime = from.pendingTime; to.nextVersion = from.nextVersion;
+        to.rejectedName = from.rejectedName; to.rejectedReason = from.rejectedReason;
+        to.rejectionNote = from.rejectionNote; to.rejectedTime = from.rejectedTime;
+        to.tools.clear(); to.tools.addAll(from.tools);
+    }
+
+    private static String joinExtensionIds(List<Extension> list, Extension extra) {
+        StringBuilder b = new StringBuilder();
+        for (Extension e : list) { if (b.length() > 0) b.append(','); b.append(e.id); }
+        if (extra != null) { if (b.length() > 0) b.append(','); b.append(extra.id); }
+        return b.toString();
+    }
+
+    Extension saveExtension(Extension desired, boolean add) {
+        if (desired == null || desired.id == null || desired.id.isEmpty())
+            throw new IllegalArgumentException("Extension not found.");
+        Extension existing = findExtension(desired.id);
+        if (add && existing != null) throw new IllegalArgumentException("Extension already exists.");
+        if (!add && existing == null) throw new IllegalArgumentException("Extension not found.");
+        Write w = new Write();
+        putExtensionFields(w, desired);
+        if (add) w.put("extension_ids", joinExtensionIds(extensions, desired));
+        w.commit(bytes);
+        if (add) {
+            extensions.add(desired);
+            return desired;
+        }
+        copyExtensionFields(desired, existing);
+        return existing;
+    }
+
+    // Removes grants and rules for extension tools no current manifest offers anymore.
+    void pruneExtensionTools(Collection<String> removedTools) {
+        if (removedTools == null || removedTools.isEmpty()) return;
+        HashSet<String> gone = new HashSet<>(removedTools);
+        Write w = new Write();
+        ArrayList<Runnable> apply = new ArrayList<>();
+        for (Profile p : profiles) {
+            LinkedHashMap<String,String> grants = new LinkedHashMap<>(p.grants);
+            grants.keySet().removeIf(gone::contains);
+            ArrayList<Rule> rules = new ArrayList<>(p.rules);
+            rules.removeIf(r -> gone.contains(r.tool));
+            boolean grantsChanged = !grants.equals(p.grants);
+            boolean rulesChanged = rules.size() != p.rules.size();
+            if (grantsChanged) w.put(grantsKey(p.id), encodeGrants(grants));
+            if (rulesChanged) w.put(rulesKey(p.id), encodeRules(rules));
+            if (grantsChanged || rulesChanged) apply.add(() -> {
+                if (grantsChanged) { p.grants.clear(); p.grants.putAll(grants); }
+                if (rulesChanged) { p.rules.clear(); p.rules.addAll(rules); }
+            });
+        }
+        if (apply.isEmpty()) return;
+        w.commit(bytes);
+        for (Runnable r : apply) r.run();
+    }
+
+    // Removes an extension record and its picks, grants and rules from profiles in one commit.
+    Extension removeExtension(String id) {
+        Extension existing = findExtension(id);
+        if (existing == null) throw new IllegalArgumentException("Extension not found.");
+        ArrayList<Extension> remaining = new ArrayList<>();
+        for (Extension e : extensions) if (!e.id.equals(id)) remaining.add(e);
+        HashSet<String> ownTools = new HashSet<>(existing.tools);
+        Write w = new Write();
+        for (String field : new String[]{"name", "description", "current", "previous", "digest", "previous_digest", "pending", "pending_name",
+                "pending_desc", "pending_reason", "pending_time", "next_version", "rejected_name",
+                "rejected_reason", "rejected_note", "rejected_time", "tools"})
+            w.remove(extensionKey(id, field));
+        w.put("extension_ids", joinExtensionIds(remaining, null));
+        ArrayList<Runnable> apply = new ArrayList<>();
+        for (Profile p : profiles) {
+            boolean picked = p.extensions.contains(id);
+            LinkedHashSet<String> nextPicks = new LinkedHashSet<>(p.extensions);
+            nextPicks.remove(id);
+            LinkedHashMap<String,String> grants = new LinkedHashMap<>(p.grants);
+            grants.keySet().removeIf(ownTools::contains);
+            ArrayList<Rule> rules = new ArrayList<>(p.rules);
+            rules.removeIf(r -> ownTools.contains(r.tool));
+            boolean grantsChanged = !grants.equals(p.grants);
+            boolean rulesChanged = rules.size() != p.rules.size();
+            if (picked) w.put(profileExtensionsKey(p.id), String.join(",", nextPicks));
+            if (grantsChanged) w.put(grantsKey(p.id), encodeGrants(grants));
+            if (rulesChanged) w.put(rulesKey(p.id), encodeRules(rules));
+            if (picked || grantsChanged || rulesChanged) apply.add(() -> {
+                if (picked) { p.extensions.clear(); p.extensions.addAll(nextPicks); }
+                if (grantsChanged) { p.grants.clear(); p.grants.putAll(grants); }
+                if (rulesChanged) { p.rules.clear(); p.rules.addAll(rules); }
+            });
+        }
+        for (String profileId : profileFolders.keySet()) {
+            if (findProfile(profileId) != null) continue;
+            LinkedHashSet<String> next = new LinkedHashSet<>(Arrays.asList(bytes.get(profileExtensionsKey(profileId), "").split(",")));
+            if (next.remove(id)) w.put(profileExtensionsKey(profileId), String.join(",", next));
+        }
+        String testName = existing.name == null ? "" : existing.name;
+        removeExtensionTestIn(w, testName);
+        w.commit(bytes);
+        for (Runnable r : apply) r.run();
+        extensionTests.remove(testName);
+        extensions.remove(existing);
+        return existing;
+    }
+
+    // Saves an approved extension record and its merged shared settings in one commit.
+    Extension saveApprovedExtension(Extension desired, String settingsName, Map<String,String> values,
+            boolean clearTest) throws Exception {
+        Extension existing = findExtension(desired.id);
+        if (existing == null) throw new IllegalArgumentException("Extension not found.");
+        LinkedHashMap<String,String> next = new LinkedHashMap<>();
+        if (values != null) for (Map.Entry<String,String> e : values.entrySet())
+            if (e.getKey() != null && e.getValue() != null) next.put(e.getKey(), e.getValue());
+        String encoded = next.isEmpty() ? "" : Extensions.encodeValues(next, secrets);
+        Write w = new Write();
+        putExtensionFields(w, desired);
+        if (settingsName != null && !settingsName.isEmpty()) {
+            if (encoded.isEmpty()) w.remove(extensionSettingsKey(settingsName));
+            else w.put(extensionSettingsKey(settingsName), encoded);
+            if (!extensionSettings.containsKey(settingsName) && !next.isEmpty())
+                w.put("extension_settings_names", joinNames(extensionSettings.keySet(), settingsName));
+        }
+        if (clearTest) removeExtensionTestIn(w, settingsName);
+        w.commit(bytes);
+        copyExtensionFields(desired, existing);
+        if (settingsName != null && !settingsName.isEmpty()) {
+            if (next.isEmpty()) extensionSettings.remove(settingsName);
+            else extensionSettings.put(settingsName, next);
+        }
+        if (clearTest) extensionTests.remove(settingsName);
+        return existing;
+    }
+
+    Extension restoreExtension(Extension extension) {
+        if (extension == null || extension.id == null || extension.id.isEmpty() || findExtension(extension.id) != null)
+            throw new IllegalArgumentException("Extension already exists.");
+        Write w = new Write();
+        putExtensionFields(w, extension);
+        w.put("extension_ids", joinExtensionIds(extensions, extension));
+        w.commit(bytes);
+        extensions.add(extension);
+        return extension;
+    }
+
+    void setProfileExtensions(String profileId, Collection<String> ids) {
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        LinkedHashSet<String> next = new LinkedHashSet<>();
+        if (ids != null) for (String id : ids) {
+            Extension e = findExtension(id);
+            if (e != null && e.approved()) next.add(id);
+        }
+        if (next.equals(profile.extensions)) return;
+        Set<String> allExt = allExtensionTools();
+        Set<String> valid = extensionToolsForIds(next);
+        LinkedHashMap<String,String> grants = new LinkedHashMap<>(profile.grants);
+        grants.keySet().removeIf(t -> allExt.contains(t) && !valid.contains(t));
+        ArrayList<Rule> rules = new ArrayList<>(profile.rules);
+        rules.removeIf(r -> allExt.contains(r.tool) && !valid.contains(r.tool));
+        Write w = new Write();
+        w.put(profileExtensionsKey(profileId), String.join(",", next));
+        boolean grantsChanged = !grants.equals(profile.grants);
+        boolean rulesChanged = rules.size() != profile.rules.size();
+        if (grantsChanged) w.put(grantsKey(profileId), encodeGrants(grants));
+        if (rulesChanged) w.put(rulesKey(profileId), encodeRules(rules));
+        w.commit(bytes);
+        profile.extensions.clear(); profile.extensions.addAll(next);
+        if (grantsChanged) { profile.grants.clear(); profile.grants.putAll(grants); }
+        if (rulesChanged) { profile.rules.clear(); profile.rules.addAll(rules); }
+    }
+
+    // Clears rejection notes for an extension name once a new submission has delivered them.
+    void clearExtensionRejections(String name, String exceptId) {
+        if (name == null || name.isEmpty()) return;
+        ArrayList<Extension> originals = new ArrayList<>(), cleared = new ArrayList<>();
+        for (Extension e : extensions) {
+            if (exceptId != null && e.id.equals(exceptId)) continue;
+            if (e.rejectedTime <= 0 || !name.equals(e.rejectedName)) continue;
+            Extension next = e.copy();
+            next.rejectedName = ""; next.rejectedReason = ""; next.rejectionNote = ""; next.rejectedTime = 0;
+            originals.add(e); cleared.add(next);
+        }
+        if (cleared.isEmpty()) return;
+        Write w = new Write();
+        for (Extension e : cleared) putExtensionFields(w, e);
+        w.commit(bytes);
+        for (int i = 0; i < originals.size(); i++) copyExtensionFields(cleared.get(i), originals.get(i));
+    }
+
     // ---- Builder proposals: pending review ----
 
     private static String proposalKey(String id, String name) { return "proposal." + id + "." + name; }
@@ -1025,7 +1511,7 @@ final class Store {
             if (id.isEmpty() || findProposal(id) != null) continue;
             String data = bytes.get(proposalKey(id, "data"), "");
             if (data.isEmpty()) continue;
-            try { proposals.add(Proposals.decode(id, data)); }
+            try { proposals.add(Proposals.decode(this, id, data)); }
             catch (RuntimeException ignored) {}
         }
     }

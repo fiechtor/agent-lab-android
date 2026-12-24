@@ -12,6 +12,7 @@ final class Quarantine {
     static final String KIND_PROFILE = "profile";
     static final String KIND_SESSION = "session";
     static final String KIND_SKILL = "skill";
+    static final String KIND_EXTENSION = "extension";
     static final String MANIFEST = "manifest.properties";
     static final String PAYLOAD = "payload";
     private static final String EXTRA = "extra.";

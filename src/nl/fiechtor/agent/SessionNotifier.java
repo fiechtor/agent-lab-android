@@ -179,6 +179,7 @@ final class SessionNotifier {
         Intent intent = new Intent(app, MainActivity.class);
         intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if ("s".equals(kind)) intent.putExtra(MainActivity.EXTRA_APPROVAL_SKILL, id);
+        else if ("e".equals(kind)) intent.putExtra(MainActivity.EXTRA_APPROVAL_EXTENSION, id);
         else intent.putExtra(MainActivity.EXTRA_APPROVAL_PROPOSAL, id);
         intent.putExtra(Launch.EXTRA_TOKEN, launchToken);
         return PendingIntent.getActivity(app, requestCode, intent, flags());
@@ -205,6 +206,31 @@ final class SessionNotifier {
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(approvalIntent(kind, skillId, notificationId));
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle("Approval waiting")
+            .setContentText("Tap to review in Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        nm.notify(notificationId, b.build());
+    }
+
+    void showExtensionApproval(String extensionId, String extensionName, String reason) {
+        String kind = "e";
+        int notificationId = approvalId(kind, extensionId);
+        String name = McpServers.clean(extensionName == null ? "" : extensionName);
+        String title = "Extension waiting for approval";
+        String text = name.isEmpty() ? "New extension submitted by the Builder"
+            : name + (reason != null && !reason.isEmpty() ? " · " + clip(reason, 120) : "");
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_APPROVALS)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(approvalIntent(kind, extensionId, notificationId));
         Notification publicVersion = new Notification.Builder(app, CHANNEL_APPROVALS)
             .setSmallIcon(smallIcon)
             .setContentTitle("Approval waiting")

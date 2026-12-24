@@ -26,6 +26,8 @@ final class SessionManager {
     Store store;
     boolean storeLoaded;
     SkillLibrary skills;
+    ExtensionLibrary extensions;
+    MainActivity activity;
     private SessionNotifier notifier;
     private AgentService service;
     private boolean serviceStarting;
@@ -86,6 +88,7 @@ final class SessionManager {
             this.store = store;
             storeLoaded = loaded;
             skills = new SkillLibrary(this.store, new File(app.getFilesDir(), "skills"));
+            extensions = new ExtensionLibrary(this.store, new File(app.getFilesDir(), "extensions"));
         }
         syncApprovals();
     }
@@ -98,6 +101,12 @@ final class SessionManager {
             if (!s.pending()) continue;
             final String id = s.id, name = s.name == null ? "" : s.name, reason = s.pendingReason == null ? "" : s.pendingReason;
             wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason));
+        }
+        for (Store.Extension e : store.extensions) {
+            if (!e.pending()) continue;
+            final String id = e.id, name = e.pendingName == null ? "" : e.pendingName,
+                reason = e.pendingReason == null ? "" : e.pendingReason;
+            wanted.put("e:" + id, () -> notifier.showExtensionApproval(id, name, reason));
         }
         for (Proposals.Proposal p : store.proposals) {
             final String id = p.id, reason = p.reason == null ? "" : p.reason;
@@ -187,6 +196,13 @@ final class SessionManager {
             config.skills.addAll(selection.paths);
             config.skillIds.addAll(selection.ids);
             config.skillNotices.addAll(selection.notices);
+        }
+        if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+        if (extensions != null) {
+            ExtensionLibrary.Selection selection = extensions.selection(profile);
+            config.extensions.addAll(selection.extensions);
+            config.extensionNotices.addAll(selection.notices);
+            for (String tool : selection.toolNames) if (!config.tools.contains(tool)) config.tools.add(tool);
         }
         return config;
     }
@@ -506,6 +522,14 @@ final class SessionManager {
     void restartUsingSkill(String skillId, Runnable after) {
         ArrayList<SessionRuntime> list = new ArrayList<>();
         for (SessionRuntime r : runtimes.values()) if (r.usesSkill(skillId)) list.add(r);
+        removeRuntimes(list, false, true, after);
+    }
+
+    // Removing an extension ends the sessions whose engine loaded it, so no running reply uses
+    // a version that is moving to quarantine.
+    void restartUsingExtension(String extensionId, Runnable after) {
+        ArrayList<SessionRuntime> list = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) if (r.usesExtension(extensionId)) list.add(r);
         removeRuntimes(list, false, true, after);
     }
 

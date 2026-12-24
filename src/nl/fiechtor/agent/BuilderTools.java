@@ -41,6 +41,22 @@ final class BuilderTools {
             if (!(rawChanges instanceof List)) throw new IOException("A proposal needs a \"changes\" array.");
             return new Request(tool, reason, null, (List<?>) rawChanges);
         }
+        if (Builder.TEST_EXTENSION.equals(tool)) {
+            Object rawPath = params.get("path");
+            if (!(rawPath instanceof String))
+                throw new IOException("Name a folder in your workspace that contains manifest.json and index.js.");
+            File folder = Builder.extensionFolder(workspace, home, (String) rawPath);
+            return new Request(tool, "", folder, null);
+        }
+        if (Builder.SUBMIT_EXTENSION.equals(tool)) {
+            Object rawPath = params.get("path");
+            if (!(rawPath instanceof String))
+                throw new IOException("Name a folder in your workspace that contains manifest.json and index.js.");
+            Object rawReason = params.get("reason");
+            String reason = Builder.reason(rawReason instanceof String ? (String) rawReason : "");
+            File folder = Builder.extensionFolder(workspace, home, (String) rawPath);
+            return new Request(tool, reason, folder, null);
+        }
         throw new IOException("Unknown Builder tool: " + tool);
     }
 
