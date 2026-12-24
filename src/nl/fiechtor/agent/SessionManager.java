@@ -399,6 +399,14 @@ final class SessionManager {
         else if (after != null) main.post(after);
     }
 
+    // A changed or deleted MCP server ends every session whose engine was started with it, running,
+    // waiting or idle, so its old address and token are not used again.
+    void restartUsing(String serverId, Runnable after) {
+        ArrayList<SessionRuntime> list = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) if (r.usesServer(serverId)) list.add(r);
+        removeRuntimes(list, false, true, after);
+    }
+
     private void removeRuntimes(List<SessionRuntime> list, boolean notifyFinish, boolean wait, final Runnable after) {
         ArrayList<Engine> engines = new ArrayList<>();
         ArrayList<String> keys = new ArrayList<>();

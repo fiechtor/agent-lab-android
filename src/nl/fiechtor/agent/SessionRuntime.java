@@ -59,6 +59,8 @@ final class SessionRuntime {
             });
     }
 
+    boolean usesServer(String serverId) { return config.mcp.servers.contains(serverId); }
+
     void start() {
         starting = true;
         ready = false;

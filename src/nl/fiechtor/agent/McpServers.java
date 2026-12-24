@@ -30,7 +30,40 @@ final class McpServers {
         final LinkedHashMap<String,String> headers = new LinkedHashMap<>();
         final ArrayList<Tool> tools = new ArrayList<>();
         boolean keyError;
+        // Counts URL changes, so grants made against an earlier address are not trusted.
+        int urlRevision;
         Server(String id, String name, String url) { this.id = id; this.name = name; this.url = url; }
+    }
+
+    // Server text as shown to the owner: no control, bidi or other invisible characters.
+    static String clean(String text) {
+        if (text == null) return "";
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            i += Character.charCount(c);
+            int type = Character.getType(c);
+            if (type == Character.FORMAT || type == Character.SURROGATE) continue;
+            if (type == Character.CONTROL || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) b.append(' ');
+            else b.appendCodePoint(c);
+        }
+        return b.toString().trim();
+    }
+
+    // Whether saving these values changes what a running engine was started with.
+    static boolean changed(Server server, String name, String url, Map<String,String> headers) {
+        return server.keyError || !server.name.equals(name.trim()) || !server.url.equals(url.trim()) || !server.headers.equals(headers);
+    }
+
+    // Only the latest tool-list request of a server may save its answer. Main thread only.
+    static final class Latest {
+        private final HashMap<String,Integer> requests = new HashMap<>();
+        int begin(String serverId) {
+            int next = requests.containsKey(serverId) ? requests.get(serverId) + 1 : 1;
+            requests.put(serverId, next);
+            return next;
+        }
+        boolean is(String serverId, int request) { return Integer.valueOf(request).equals(requests.get(serverId)); }
     }
 
     // ---- names ----
@@ -65,7 +98,7 @@ final class McpServers {
             if (!seen.add(plain)) duplicate.add(plain);
         }
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
-        HashSet<String> taken = new HashSet<>();
+        HashSet<String> taken = new HashSet<>(), ambiguous = new HashSet<>();
         for (Tool t : server.tools) {
             if (out.containsKey(t.name)) continue;
             String name = plainName(server.name, t.name);
@@ -73,9 +106,12 @@ final class McpServers {
                 String hash = sha256(server.name + "\0" + t.name).substring(0, 8);
                 name = name.substring(0, Math.min(name.length(), MAX_TOOL_NAME - hash.length() - 1)) + "_" + hash;
             }
-            taken.add(name);
+            // The engine does not check the hashed name again: two tools can end up under one name,
+            // and a grant could then reach the wrong one. Neither can be granted.
+            if (!taken.add(name)) ambiguous.add(name);
             out.put(t.name, name);
         }
+        out.values().removeIf(ambiguous::contains);
         return out;
     }
 
@@ -105,8 +141,9 @@ final class McpServers {
         String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
         if ((!scheme.equals("https") && !scheme.equals("http")) || u.getHost() == null)
             throw new IllegalArgumentException("Enter a full https:// or http:// URL.");
-        if (u.getUserInfo() != null || u.getFragment() != null)
-            throw new IllegalArgumentException("Leave user names, passwords and # out of the URL; use a header.");
+        // The URL is stored and shown in the clear, so nothing secret may travel in it.
+        if (u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null)
+            throw new IllegalArgumentException("Leave user names, passwords, ? and # out of the URL; send a token in a header.");
         if (scheme.equals("http") && !isPrivateAddress(u.getHost()))
             throw new IllegalArgumentException("http:// is only allowed to a private or VPN IP address. Use https:// for anything else.");
         return url;
@@ -215,6 +252,8 @@ final class McpServers {
     static final class Setup {
         // Null when no server is used, and the engine then gets --no-mcp.
         String json;
+        // Ids of the servers with a granted tool; a change to one of them restarts the session.
+        final LinkedHashSet<String> servers = new LinkedHashSet<>();
         final LinkedHashMap<String,String> env = new LinkedHashMap<>();
         final ArrayList<String> notices = new ArrayList<>();
     }
@@ -228,6 +267,7 @@ final class McpServers {
             for (Map.Entry<String,String> t : engineNames(server).entrySet())
                 if (granted.contains(t.getValue())) exposure.put(t.getKey(), "direct");
             if (exposure.isEmpty()) continue;
+            setup.servers.add(server.id);
             String problem = null;
             if (server.keyError) problem = "its stored token is unavailable; enter it again in Settings";
             else try { checkUrl(server.url); } catch (IllegalArgumentException e) { problem = e.getMessage(); }
@@ -270,7 +310,7 @@ final class McpServers {
             if (!line.startsWith("  ")) continue;
             int colon = line.indexOf(": ");
             if (colon < 0) continue;
-            String server = line.substring(0, colon).trim(), state = line.substring(colon + 2);
+            String server = clean(line.substring(0, colon)), state = clean(line.substring(colon + 2));
             if (state.startsWith("failed")) out.add(notice(server, state));
             else if (state.startsWith("needs")) out.add(notice(server, "it wants a sign-in, or rejected the token"));
             else out.add("MCP server " + server + ": " + state);

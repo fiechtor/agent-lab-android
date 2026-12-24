@@ -60,6 +60,9 @@ public class McpTest {
         setupFiles();
         storeGrants();
         upgrade();
+        movedServer();
+        renamedByRefresh();
+        shownText();
         problems();
         client();
         System.out.println("McpTest: " + checks + " checks passed.");
@@ -74,11 +77,20 @@ public class McpTest {
                 "http://172.32.0.1/", "http://100.128.0.1/", "http://127.0.0.1/", "http://localhost/", "http://169.254.1.1/",
                 "http://010.0.0.1/", "http://10.0.0.256/", "http://10.0.1/", "http://2130706433/", "http://[::1]/",
                 "http://[fe80::1]/", "http://[2001:db8::1]/", "http://[::ffff:10.0.0.1]/", "http://10.0.0.1@example.com/",
-                "https://user:pw@example.com/", "https://example.com/mcp#x", "ftp://10.0.0.1/", "example.com/mcp", ""})
+                "https://user:pw@example.com/", "https://example.com/mcp#x",
+                "https://example.com/mcp?token=abc", "https://example.com/mcp?", "http://10.0.0.1/mcp?key=1", "ftp://10.0.0.1/", "example.com/mcp", ""})
             refused(() -> McpServers.checkUrl(bad), "refused " + bad);
     }
 
     static void names() {
+        McpServers.Server clash = new McpServers.Server("1", "s", "https://a");
+        String hashed = "a_b_" + McpServers.sha256("s\0a-b").substring(0, 8);
+        clash.tools.addAll(tools(hashed, "a-b", "a_b", "other"));
+        Map<String,String> clashing = McpServers.engineNames(clash);
+        check(!clashing.containsKey(hashed) && !clashing.containsKey("a-b"), "a hashed name already taken grants neither tool");
+        equal(new HashSet<>(clashing.values()).size(), clashing.size(), "no two tools share a name");
+        check(clashing.containsKey("a_b") && clashing.containsKey("other"), "the rest stay");
+
         equal("home-assistant", McpServers.checkName(" home-assistant "), "name trimmed");
         for (String bad : new String[]{"", "a b", "a__b", "a-_b", "_a", "a-", "x".repeat(33), "é"})
             refused(() -> McpServers.checkName(bad), "refused name " + bad);
@@ -153,6 +165,7 @@ public class McpTest {
         a.url = "http://10.0.0.3/mcp";
         McpServers.Setup moved = McpServers.setup(Arrays.asList(a), Arrays.asList("mcp__ha__on"));
         check(!moved.env.containsKey(variable), "another URL uses another variable");
+        equal(Collections.singleton("id-a"), moved.servers, "the session knows which servers it uses");
 
         equal(null, McpServers.setup(Arrays.asList(a), Arrays.asList("read")).json, "no granted MCP tool, no MCP");
         a.url = "http://example.com/mcp";
@@ -235,6 +248,76 @@ public class McpTest {
         McpServers.Server locked = store.addServer("locked", "https://a/mcp", headers("Authorization", "x"));
         secrets.broken = true;
         check(load(bytes, secrets).findServer(locked.id).keyError, "unreadable token is flagged");
+    }
+
+    static void movedServer() throws Exception {
+        Bytes bytes = new Bytes();
+        Secrets secrets = new Secrets();
+        Store store = load(bytes, secrets);
+        Store.Provider provider = store.addProvider("Custom", "https://api.example.com/v1", "k");
+        Store.Profile profile = store.addProfile("P", "", provider.id, "m", "medium", Grants.defaultGrants());
+        Store.Profile deleted = store.addProfile("Q", "", provider.id, "m", "medium", Grants.defaultGrants());
+        McpServers.Server ha = store.addServer("ha", "https://a/mcp", headers("Authorization", "t"));
+        store.setServerTools(ha.id, tools("on", "off"));
+        for (Store.Profile p : Arrays.asList(profile, deleted)) {
+            store.setProfileServers(p.id, Arrays.asList(ha.id));
+            store.setGrants(p.id, headers("mcp__ha__on", "allow", "mcp__ha__off", "ask"));
+            store.addRule(p.id, "mcp__ha__off", headers("name", "\"lamp\""));
+        }
+        store.removeProfile(deleted.id);
+
+        check(!McpServers.changed(ha, "ha", "https://a/mcp", headers("Authorization", "t")), "an unchanged save restarts nothing");
+        check(McpServers.changed(ha, "ha", "https://a/mcp", headers("Authorization", "u")), "a new token restarts");
+        check(McpServers.changed(ha, "ha", "https://b/mcp", ha.headers), "a new URL restarts");
+
+        store.updateServer(ha.id, "ha", "https://a/mcp", headers("Authorization", "u"));
+        equal("allow", profile.grants.get("mcp__ha__on"), "a new token keeps grants");
+        store.updateServer(ha.id, "house", "https://a/mcp", ha.headers);
+        equal("allow", profile.grants.get("mcp__house__on"), "a rename keeps Allow");
+        equal(1, profile.rules.size(), "and rules");
+
+        store.updateServer(ha.id, "house", "https://b/mcp", ha.headers);
+        equal("ask", profile.grants.get("mcp__house__on"), "a new URL asks again");
+        equal("ask", profile.grants.get("mcp__house__off"), "for every tool");
+        equal(0, profile.rules.size(), "and drops rules");
+        equal("allow", profile.grants.get("read"), "other grants stay");
+        store.setGrants(profile.id, headers("mcp__house__on", "allow"));
+        equal("allow", load(bytes, secrets).findProfile(profile.id).grants.get("mcp__house__on"),
+            "a grant given for the new URL survives a restart");
+
+        // Back to the first URL while the profile is deleted: still another change.
+        store.updateServer(ha.id, "ha", "https://a/mcp", ha.headers);
+        Store later = load(bytes, secrets);
+        Store.Profile back = later.restoreProfile(deleted.id, "Q", "", provider.id, "m", "medium");
+        equal("ask", back.grants.get("mcp__ha__on"), "a restored profile does not keep Allow for an old URL");
+        equal(0, back.rules.size(), "nor its rules");
+        equal("ask", load(bytes, secrets).findProfile(deleted.id).grants.get("mcp__ha__on"), "and this is stored");
+    }
+
+    static void renamedByRefresh() throws Exception {
+        Store store = load(new Bytes(), new Secrets());
+        Store.Provider provider = store.addProvider("Custom", "https://api.example.com/v1", "k");
+        Store.Profile profile = store.addProfile("P", "", provider.id, "m", "medium", null);
+        McpServers.Server s = store.addServer("ha", "https://a/mcp", headers());
+        store.setServerTools(s.id, tools("get-state"));
+        store.setProfileServers(profile.id, Arrays.asList(s.id));
+        store.setGrants(profile.id, headers("mcp__ha__get_state", "allow"));
+        equal(Arrays.asList(profile.id), store.setServerTools(s.id, tools("get-state", "get_state")),
+            "a granted tool that gets another name restarts its profile");
+        String renamed = McpServers.engineNames(s).get("get-state");
+        equal("allow", profile.grants.get(renamed), "the grant moves to the new name");
+        equal(null, profile.grants.get(McpServers.engineNames(s).get("get_state")), "the new tool is off");
+
+        McpServers.Latest latest = new McpServers.Latest();
+        int first = latest.begin("a"), second = latest.begin("a"), other = latest.begin("b");
+        check(!latest.is("a", first) && latest.is("a", second) && latest.is("b", other), "only the latest request saves");
+    }
+
+    static void shownText() {
+        equal("delete all", McpServers.clean("\u202edelete\n\u2066all\u200f\u0007"), "bidi and control characters go");
+        equal("café 🙂", McpServers.clean("café 🙂"), "ordinary text stays");
+        List<String> found = McpServers.startupProblems("MCP servers need attention:\n  ha: failed: bad\u202etext\u001b[2J");
+        check(!found.get(0).contains("\u202e") && !found.get(0).contains("\u001b"), "server errors are cleaned");
     }
 
     // Data written by the current release has no MCP keys and must read unchanged.
