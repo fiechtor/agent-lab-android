@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/fiechtor/agent-lab-android/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* add MCP servers over streamable HTTP ([3bf5701](https://github.com/fiechtor/agent-lab-android/commit/3bf57017761cdb71b5a922c68caa9904c175e70a))
+* add MCP servers over streamable HTTP ([11403b0](https://github.com/fiechtor/agent-lab-android/commit/11403b08f85277117485205f146ab110eff129c6)), refs [#48](https://github.com/fiechtor/agent-lab-android/issues/48)
+* add workspace inbox, outbox and All files access ([18291d6](https://github.com/fiechtor/agent-lab-android/commit/18291d6e1caaa149e09b8f5542cb3ad9e36c1cdc))
+* add workspace inbox, outbox and All files access ([#43](https://github.com/fiechtor/agent-lab-android/issues/43)) ([094f7c4](https://github.com/fiechtor/agent-lab-android/commit/094f7c4ffebd4912fba7d64bdf0614d13b760b85))
+
+
+### Bug Fixes
+
+* address second review of workspaces and files ([#43](https://github.com/fiechtor/agent-lab-android/issues/43)) ([f53f15a](https://github.com/fiechtor/agent-lab-android/commit/f53f15a92db91edc777555cf14ce10c466473a4b))
+* allow only the Authorization header for MCP servers ([c719cde](https://github.com/fiechtor/agent-lab-android/commit/c719cdef5cac0b99650859daea28c660fc6a1fd3))
+* close remaining MCP review findings ([e56445d](https://github.com/fiechtor/agent-lab-android/commit/e56445da36f3f6c3e8c78b08bff999866e080517))
+* close review gaps in MCP servers ([1f00c5f](https://github.com/fiechtor/agent-lab-android/commit/1f00c5f383008565f08ffa4709ae1421c662cb3d))
+* harden workspace inbox and outbox copies ([#43](https://github.com/fiechtor/agent-lab-android/issues/43)) ([567a6e7](https://github.com/fiechtor/agent-lab-android/commit/567a6e76360343e894d54cba81c4211ce8dfc47b))
+* keep profile export folders and outbox change state ([#43](https://github.com/fiechtor/agent-lab-android/issues/43)) ([f77625d](https://github.com/fiechtor/agent-lab-android/commit/f77625d496ee4512c2c4174d8570f761a244d746))
+* retry loading settings after a failed load instead of sharing the empty fallback ([#43](https://github.com/fiechtor/agent-lab-android/issues/43)) ([6bfe8f0](https://github.com/fiechtor/agent-lab-android/commit/6bfe8f08089707d1ba702f467baf716022d1b378))
+
 ## [0.4.0](https://github.com/fiechtor/agent-lab-android/compare/v0.3.0...v0.4.0) (2026-12-23)
 
 
