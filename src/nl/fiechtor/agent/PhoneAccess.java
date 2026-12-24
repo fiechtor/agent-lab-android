@@ -1,6 +1,8 @@
 package nl.fiechtor.agent;
 
 import android.app.Activity;
+import android.app.NotificationManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -10,7 +12,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 
 // The Android side of AccessWait: what is granted, and which dialog or settings screen asks for it.
-// Access names other than PhoneTools.ALL_FILES are runtime permission names.
+// Access names other than ALL_FILES and NOTIFICATION_ACCESS are runtime permission names.
 final class PhoneAccess implements AccessWait.Host {
     static final int REQUEST = 45;
 
@@ -23,6 +25,11 @@ final class PhoneAccess implements AccessWait.Host {
     @Override public boolean granted(String access) {
         Context app = sessions.app;
         if (PhoneTools.ALL_FILES.equals(access)) return Outbox.hasAllFilesAccess(app);
+        if (PhoneTools.NOTIFICATION_ACCESS.equals(access)) {
+            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null && nm.isNotificationListenerAccessGranted(
+                new ComponentName(app, DroidTools.PhoneNotificationService.class));
+        }
         return app.checkSelfPermission(access) == PackageManager.PERMISSION_GRANTED;
     }
 
@@ -45,12 +52,19 @@ final class PhoneAccess implements AccessWait.Host {
             }
             access = android.Manifest.permission.WRITE_EXTERNAL_STORAGE;
         }
+        if (PhoneTools.NOTIFICATION_ACCESS.equals(access)) {
+            try {
+                activity.startActivityForResult(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS), REQUEST);
+                return true;
+            } catch (Exception e) { return false; }
+        }
         activity.requestPermissions(new String[]{access}, REQUEST);
         return true;
     }
 
     @Override public String label(String access) {
         if (PhoneTools.ALL_FILES.equals(access)) return "All files access";
+        if (PhoneTools.NOTIFICATION_ACCESS.equals(access)) return "notification access";
         return access.substring(access.lastIndexOf('.') + 1).replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
     }
 
