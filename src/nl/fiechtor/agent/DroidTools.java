@@ -1,9 +1,22 @@
 package nl.fiechtor.agent;
 
+import android.content.ComponentName;
 import android.content.Context;
 import io.droidmcp.core.DroidMcp;
 import io.droidmcp.core.McpTool;
 import io.droidmcp.core.ToolResult;
+import io.droidmcp.calendar.CreateEventTool;
+import io.droidmcp.calendar.DeleteEventTool;
+import io.droidmcp.calendar.ListCalendarsTool;
+import io.droidmcp.calendar.ReadCalendarTool;
+import io.droidmcp.calendar.SearchEventsTool;
+import io.droidmcp.calendar.UpdateEventTool;
+import io.droidmcp.contacts.CreateContactTool;
+import io.droidmcp.contacts.DeleteContactTool;
+import io.droidmcp.contacts.ListContactsTool;
+import io.droidmcp.contacts.ReadContactTool;
+import io.droidmcp.contacts.SearchContactsTool;
+import io.droidmcp.contacts.UpdateContactTool;
 import io.droidmcp.files.BrowseFilesTool;
 import io.droidmcp.files.CreateDirectoryTool;
 import io.droidmcp.files.DeleteFileTool;
@@ -11,6 +24,16 @@ import io.droidmcp.files.MoveFileTool;
 import io.droidmcp.files.ReadFileTool;
 import io.droidmcp.files.SearchFilesTool;
 import io.droidmcp.files.WriteFileTool;
+import io.droidmcp.notification.McpNotificationListenerServiceBase;
+import io.droidmcp.notification.NotificationListenerHolder;
+import io.droidmcp.notificationsreply.DismissNotificationTool;
+import io.droidmcp.notificationsreply.InvokeNotificationActionTool;
+import io.droidmcp.notificationsreply.ListNotificationsTool;
+import io.droidmcp.notificationsreply.ListRepliableNotificationsTool;
+import io.droidmcp.notificationsreply.ReplyToNotificationTool;
+import io.droidmcp.sms.ReadMessagesTool;
+import io.droidmcp.sms.SearchMessagesTool;
+import io.droidmcp.sms.SendMessageTool;
 import java.util.*;
 import kotlin.coroutines.Continuation;
 import kotlin.coroutines.EmptyCoroutineContext;
@@ -22,14 +45,23 @@ import org.json.*;
 // The only class that touches droid-mcp. Tools are made one by one: a module's all() leaves write
 // tools out when the permission is missing, and core's composite tools must not slip in.
 // Only tools in PhoneTools.CATALOG are registered.
-final class DroidTools {
+public final class DroidTools {
     private static DroidMcp mcp;
 
     private static synchronized DroidMcp mcp(Context app) {
         if (mcp == null) {
+            NotificationListenerHolder.INSTANCE.set(new ComponentName(app, PhoneNotificationService.class));
             ArrayList<McpTool> tools = new ArrayList<>(Arrays.<McpTool>asList(
                 new BrowseFilesTool(app), new SearchFilesTool(app), new ReadFileTool(app),
-                new WriteFileTool(), new CreateDirectoryTool(), new MoveFileTool(), new DeleteFileTool()));
+                new WriteFileTool(), new CreateDirectoryTool(), new MoveFileTool(), new DeleteFileTool(),
+                new ListNotificationsTool(app), new ListRepliableNotificationsTool(app),
+                new ReplyToNotificationTool(app), new DismissNotificationTool(app),
+                new InvokeNotificationActionTool(app),
+                new ListCalendarsTool(app), new ReadCalendarTool(app), new SearchEventsTool(app),
+                new CreateEventTool(app), new UpdateEventTool(app), new DeleteEventTool(app),
+                new ListContactsTool(app), new SearchContactsTool(app), new ReadContactTool(app),
+                new CreateContactTool(app), new UpdateContactTool(app), new DeleteContactTool(app),
+                new ReadMessagesTool(app), new SearchMessagesTool(app), new SendMessageTool(app)));
             tools.removeIf(t -> PhoneTools.tool(PhoneTools.PREFIX + t.getName()) == null);
             mcp = DroidMcp.Companion.builder().addTools(tools).build();
         }
@@ -66,4 +98,8 @@ final class DroidTools {
         if (!result.isSuccess()) throw new Exception(result.getErrorMessage());
         return String.valueOf(JSONObject.wrap(result.getData()));
     }
+
+    // Android binds this when the owner grants notification access. Only the methods inherited
+    // from droid-mcp's base are needed: it keeps the notification store the reply tools read.
+    public static final class PhoneNotificationService extends McpNotificationListenerServiceBase {}
 }

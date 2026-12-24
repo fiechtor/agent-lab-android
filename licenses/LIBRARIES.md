@@ -3,8 +3,11 @@
 The APK ships these libraries unmodified, compiled to Android's dex format. The pinned files are listed in
 `deps.lock`. All are under the Apache License, Version 2.0, whose text follows this list.
 
-- droid-mcp 0.20.0, `core` and `files` (https://github.com/stixez/droid-mcp):
-  droid-mcp-core-0.20.0, droid-mcp-files-0.20.0
+- droid-mcp 0.20.0, `core`, `files`, `notification-listener`, `notifications-reply`, `calendar`,
+  `contacts` and `sms` (https://github.com/stixez/droid-mcp):
+  droid-mcp-core-0.20.0, droid-mcp-files-0.20.0, droid-mcp-notification-listener-0.20.0,
+  droid-mcp-notifications-reply-0.20.0, droid-mcp-calendar-0.20.0, droid-mcp-contacts-0.20.0,
+  droid-mcp-sms-0.20.0
 - AndroidX (https://developer.android.com/jetpack/androidx), Copyright The Android Open Source Project:
   annotation-experimental-1.4.1, annotation-jvm-1.8.1, collection-jvm-1.4.2, concurrent-futures-1.1.0,
   core-1.18.0, core-common-2.2.0, core-ktx-1.18.0, core-runtime-2.2.0, core-viewtree-1.0.0, interpolator-1.0.0,

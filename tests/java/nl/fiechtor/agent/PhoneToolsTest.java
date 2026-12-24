@@ -44,25 +44,75 @@ public class PhoneToolsTest {
         return new Confirmations.Request(id, tool, Grants.canonicalArgs(args), null, args);
     }
 
-    static void catalog() {
-        List<String> files = new ArrayList<>(), writes = new ArrayList<>();
-        for (Grants.Tool t : Grants.areaTools("Your files", null)) {
-            files.add(t.name);
+    static void area(String name, List<String> read, List<String> write) {
+        List<String> all = new ArrayList<>(), writes = new ArrayList<>();
+        for (Grants.Tool t : Grants.areaTools(name, null)) {
+            all.add(t.name);
             if (t.write) writes.add(t.name);
             equal(t.write ? "ask" : "allow", t.defaultLevel(), "default level of " + t.name);
         }
-        equal(Arrays.asList("phone_browse_files", "phone_search_files", "phone_read_file", "phone_write_file",
-            "phone_create_directory", "phone_move_file", "phone_delete_file"), files, "Your files tools");
-        equal(Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"), writes, "write tools");
+        List<String> expectedAll = new ArrayList<>(read);
+        expectedAll.addAll(write);
+        equal(expectedAll, all, name + " tools");
+        equal(write, writes, name + " write tools");
+    }
+
+    static void catalog() {
+        area("Your files",
+            Arrays.asList("phone_browse_files", "phone_search_files", "phone_read_file"),
+            Arrays.asList("phone_write_file", "phone_create_directory", "phone_move_file", "phone_delete_file"));
+        area("Notifications",
+            Arrays.asList("phone_list_notifications", "phone_list_repliable_notifications"),
+            Arrays.asList("phone_reply_to_notification", "phone_dismiss_notification", "phone_invoke_notification_action"));
+        area("Calendar",
+            Arrays.asList("phone_list_calendars", "phone_read_calendar", "phone_search_events"),
+            Arrays.asList("phone_create_event", "phone_update_event", "phone_delete_event"));
+        area("Contacts",
+            Arrays.asList("phone_list_contacts", "phone_search_contacts", "phone_read_contact"),
+            Arrays.asList("phone_create_contact", "phone_update_contact", "phone_delete_contact"));
+        area("SMS",
+            Arrays.asList("phone_read_messages", "phone_search_messages"),
+            Arrays.asList("phone_send_message"));
+        equal(Arrays.asList("Workspace files", "Shell", "Asking", "Todo list", "Sessions", "Your files",
+            "Notifications", "Calendar", "Contacts", "SMS"), Grants.areas(), "areas");
         for (PhoneTools.Tool t : PhoneTools.CATALOG) {
             check(PhoneTools.isPhone(t.name), "phone tools carry the prefix");
-            check(!t.access.isEmpty() && !t.mainArgs.isEmpty(), "access and main arguments of " + t.name);
+            check(!t.access.isEmpty(), "access of " + t.name);
             check(!Grants.defaultGrants().containsKey(t.name), "a new profile has no phone tool: " + t.name);
         }
         for (Grants.Tool t : Grants.CATALOG)
-            if (!t.area.equals("Your files")) check(!PhoneTools.isPhone(t.name), "no engine tool takes the prefix");
+            if (PhoneTools.tool(t.name) == null) check(!PhoneTools.isPhone(t.name), "no engine tool takes the prefix");
         equal(Arrays.asList("read", "phone_read_file"),
             Grants.grantedTools(profile("phone_read_file", "allow", "read", "allow")), "granted phone tools reach the engine");
+
+        // Each tool asks Android for exactly what it needs.
+        List<String> calendarRead = Collections.singletonList(PhoneTools.READ_CALENDAR);
+        List<String> calendarWrite = Arrays.asList(PhoneTools.READ_CALENDAR, PhoneTools.WRITE_CALENDAR);
+        List<String> contactsRead = Collections.singletonList(PhoneTools.READ_CONTACTS);
+        List<String> contactsWrite = Arrays.asList(PhoneTools.READ_CONTACTS, PhoneTools.WRITE_CONTACTS);
+        List<String> smsRead = Collections.singletonList(PhoneTools.READ_SMS);
+        List<String> smsSend = Collections.singletonList(PhoneTools.SEND_SMS);
+        List<String> notifications = Collections.singletonList(PhoneTools.NOTIFICATION_ACCESS);
+        equal(notifications, PhoneTools.tool("phone_list_notifications").access, "notification list access");
+        equal(notifications, PhoneTools.tool("phone_list_repliable_notifications").access, "repliable list access");
+        equal(notifications, PhoneTools.tool("phone_reply_to_notification").access, "reply access");
+        equal(notifications, PhoneTools.tool("phone_dismiss_notification").access, "dismiss access");
+        equal(notifications, PhoneTools.tool("phone_invoke_notification_action").access, "notification action access");
+        equal(calendarRead, PhoneTools.tool("phone_list_calendars").access, "list calendars access");
+        equal(calendarRead, PhoneTools.tool("phone_read_calendar").access, "read calendar access");
+        equal(calendarRead, PhoneTools.tool("phone_search_events").access, "search events access");
+        equal(calendarWrite, PhoneTools.tool("phone_create_event").access, "create event access");
+        equal(calendarWrite, PhoneTools.tool("phone_update_event").access, "update event access");
+        equal(calendarWrite, PhoneTools.tool("phone_delete_event").access, "delete event access");
+        equal(contactsRead, PhoneTools.tool("phone_list_contacts").access, "list contacts access");
+        equal(contactsRead, PhoneTools.tool("phone_search_contacts").access, "search contacts access");
+        equal(contactsRead, PhoneTools.tool("phone_read_contact").access, "read contact access");
+        equal(contactsWrite, PhoneTools.tool("phone_create_contact").access, "create contact access");
+        equal(contactsWrite, PhoneTools.tool("phone_update_contact").access, "update contact access");
+        equal(contactsWrite, PhoneTools.tool("phone_delete_contact").access, "delete contact access");
+        equal(smsRead, PhoneTools.tool("phone_read_messages").access, "read messages access");
+        equal(smsRead, PhoneTools.tool("phone_search_messages").access, "search messages access");
+        equal(smsSend, PhoneTools.tool("phone_send_message").access, "send message access");
     }
 
     static void wording() {
@@ -83,6 +133,32 @@ public class PhoneToolsTest {
         equal("Move, replacing what is at the destination?", PhoneTools.question("phone_move_file", args), "replacing move");
         args.put("overwrite", "true");
         equal("Move this file?", PhoneTools.question("phone_move_file", args), "a string is not replacing");
+
+        // Every tool in the four new areas has its own wording.
+        String[][] questions = {
+            {"phone_list_notifications", "List your notifications?"},
+            {"phone_list_repliable_notifications", "List notifications you can reply to?"},
+            {"phone_reply_to_notification", "Send this reply?"},
+            {"phone_dismiss_notification", "Dismiss this notification?"},
+            {"phone_invoke_notification_action", "Press this notification button?"},
+            {"phone_list_calendars", "List your calendars?"},
+            {"phone_read_calendar", "Read your calendar?"},
+            {"phone_search_events", "Search your calendar?"},
+            {"phone_create_event", "Create this event?"},
+            {"phone_update_event", "Change this event?"},
+            {"phone_delete_event", "Delete this event?"},
+            {"phone_list_contacts", "List your contacts?"},
+            {"phone_search_contacts", "Search your contacts?"},
+            {"phone_read_contact", "Read this contact?"},
+            {"phone_create_contact", "Add this contact?"},
+            {"phone_update_contact", "Change this contact?"},
+            {"phone_delete_contact", "Delete this contact?"},
+            {"phone_read_messages", "Read your messages?"},
+            {"phone_search_messages", "Search your messages?"},
+            {"phone_send_message", "Send this text?"}
+        };
+        for (String[] pair : questions)
+            equal(pair[1], PhoneTools.question(pair[0], new HashMap<>()), "wording of " + pair[0]);
 
         equal(1L, Grants.normalizedArg(1.0d), "whole decimal runs as an integer");
         equal(1.5d, Grants.normalizedArg(1.5d), "fractional number stays a number when its text matches");
