@@ -260,7 +260,8 @@ public final class DroidTools {
                 String[] projection = {
                     CalendarContract.Events._ID, CalendarContract.Events.TITLE,
                     CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND, CalendarContract.Events.ALL_DAY,
-                    CalendarContract.Events.RRULE, CalendarContract.Events.RDATE, CalendarContract.Events.CALENDAR_ACCESS_LEVEL
+                    CalendarContract.Events.RRULE, CalendarContract.Events.RDATE, CalendarContract.Events.CALENDAR_ACCESS_LEVEL,
+                    CalendarContract.Events.DURATION
                 };
                 String selection = CalendarContract.Events._ID + " = ? AND " + CalendarContract.Events.DELETED + " != 1";
                 try (Cursor c = app.getContentResolver().query(CalendarContract.Events.CONTENT_URI,
@@ -270,7 +271,7 @@ public final class DroidTools {
                     Long end = c.isNull(3) ? null : c.getLong(3);
                     boolean allDay = c.getInt(4) == 1;
                     boolean recurring = !isEmpty(c.getString(5)) || !isEmpty(c.getString(6));
-                    return new PhoneTargets.Event(c.getLong(0), c.getString(1), start, end, allDay, recurring, c.getInt(7));
+                    return new PhoneTargets.Event(c.getLong(0), c.getString(1), start, end, allDay, recurring, c.getInt(7), c.getString(8));
                 } catch (Exception e) {
                     return null;
                 }

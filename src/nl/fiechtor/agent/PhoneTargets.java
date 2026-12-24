@@ -2,6 +2,8 @@ package nl.fiechtor.agent;
 
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 // Pure-Java lookup model and change checks for phone tools that act on one notification, calendar
 // event or contact. Android reads the target through Source; the confirmation sheet shows these
@@ -42,12 +44,13 @@ final class PhoneTargets {
     static final class Event {
         final long id, start;
         final Long end;
-        final String title;
+        final String title, duration;
         final boolean allDay, recurring;
         final int accessLevel;
-        Event(long id, String title, long start, Long end, boolean allDay, boolean recurring, int accessLevel) {
+        Event(long id, String title, long start, Long end, boolean allDay, boolean recurring, int accessLevel, String duration) {
             this.id = id; this.title = title; this.start = start; this.end = end;
             this.allDay = allDay; this.recurring = recurring; this.accessLevel = accessLevel;
+            this.duration = duration;
         }
     }
 
@@ -186,7 +189,7 @@ final class PhoneTargets {
         }
         LinkedHashMap<String,String> rows = new LinkedHashMap<>();
         rows.put(ROW_EVENT_TITLE, displayOr(e.title, "(untitled event)"));
-        rows.put(ROW_EVENT_TIME, formatEventTime(e.start, e.end, e.allDay, TimeZone.getDefault()));
+        rows.put(ROW_EVENT_TIME, eventTimeRow(e, TimeZone.getDefault()));
         rows.put(ROW_EVENT_REPEATS, e.recurring ? "Yes (every occurrence)" : "No");
         LinkedHashMap<String,Object> snapshot = new LinkedHashMap<>();
         snapshot.put("kind", "event");
@@ -197,6 +200,7 @@ final class PhoneTargets {
         snapshot.put("allDay", e.allDay);
         snapshot.put("recurring", e.recurring);
         snapshot.put("accessLevel", e.accessLevel);
+        snapshot.put("duration", e.duration);
         return Result.found(new Target(tool, rows, Grants.canonical(snapshot), null, e.recurring));
     }
 
@@ -269,13 +273,57 @@ final class PhoneTargets {
         } catch (NumberFormatException e) { return null; }
     }
 
+    static String eventTimeRow(Event e, TimeZone zone) {
+        Long end = e.end;
+        if (end == null && e.duration != null) {
+            Long ms = parseDurationMs(e.duration);
+            if (ms != null && ms > 0) end = e.start + ms;
+        }
+        String text;
+        if (allDayAndNoEnd(e, end)) text = formatEventDate(e.start) + " (all day, no end)";
+        else text = formatEventTime(e.start, end, e.allDay, zone);
+        return e.recurring ? text + " (first occurrence)" : text;
+    }
+
+    private static boolean allDayAndNoEnd(Event e, Long end) { return e.allDay && end == null; }
+
+    private static String formatEventDate(long start) {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return f.format(new Date(start));
+    }
+
+    // CalendarContract stores all-day ends at UTC midnight, exclusive. The sheet shows the
+    // inclusive last day, and a one-day event as just its date.
     static String formatEventTime(long start, Long end, boolean allDay, TimeZone zone) {
-        TimeZone tz = allDay ? TimeZone.getTimeZone("UTC") : (zone == null ? TimeZone.getDefault() : zone);
-        SimpleDateFormat f = new SimpleDateFormat(allDay ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm", Locale.US);
+        if (allDay) {
+            String from = formatEventDate(start);
+            if (end == null || end <= start) return from + " (all day" + (end == null ? ", no end" : "") + ")";
+            String last = formatEventDate(end - 1L);
+            return last.equals(from) ? from + " (all day)" : from + " to " + last + " (all day)";
+        }
+        TimeZone tz = zone == null ? TimeZone.getDefault() : zone;
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
         f.setTimeZone(tz);
         String from = f.format(new Date(start));
         if (end == null) return from + " (no end)";
         return from + " to " + f.format(new Date(end));
+    }
+
+    // RFC 5545 duration as CalendarContract stores it for repeating events, e.g. PT1H or P1W.
+    static Long parseDurationMs(String duration) {
+        if (duration == null) return null;
+        Matcher m = Pattern.compile("^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T?(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?)?$")
+            .matcher(duration.trim());
+        if (!m.matches()) return null;
+        boolean any = false;
+        long ms = 0;
+        if (m.group(1) != null) { any = true; ms += Long.parseLong(m.group(1)) * 7L * 86400000L; }
+        if (m.group(2) != null) { any = true; ms += Long.parseLong(m.group(2)) * 86400000L; }
+        if (m.group(3) != null) { any = true; ms += Long.parseLong(m.group(3)) * 3600000L; }
+        if (m.group(4) != null) { any = true; ms += Long.parseLong(m.group(4)) * 60000L; }
+        if (m.group(5) != null) { any = true; ms += Long.parseLong(m.group(5)) * 1000L; }
+        return any ? ms : null;
     }
 
     static LinkedHashMap<String,String> displayArgs(LinkedHashMap<String,String> argDisplay, Target target) {
@@ -297,9 +345,22 @@ final class PhoneTargets {
         return value == null || value.isEmpty() ? empty : safe(value);
     }
 
-    // Raw text from a notification or contact can carry control or bidi characters; the sheet
-    // strips those the same way it does for quoted arguments.
+    // Raw text from a notification or contact can carry control or bidi characters. The sheet
+    // strips those, but keeps line breaks so multi-line messages stay readable.
     private static String safe(String value) {
-        return value == null ? null : Grants.display(Grants.canonical(value));
+        if (value == null) return null;
+        String text = value.replace("\r\n", "\n").replace('\r', '\n');
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') { b.append(c); continue; }
+            if (Character.isISOControl(c)) continue;
+            if (c == '\u061C' || c == '\u200E' || c == '\u200F') continue;
+            if (c >= '\u202A' && c <= '\u202E') continue;
+            if (c >= '\u2066' && c <= '\u2069') continue;
+            if (c == '\u2028' || c == '\u2029') continue;
+            b.append(c);
+        }
+        return b.toString();
     }
 }
