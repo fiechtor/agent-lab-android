@@ -35,6 +35,7 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/AccessWait.java \
   src/nl/fiechtor/agent/Skills.java \
   src/nl/fiechtor/agent/SkillLibrary.java \
+  src/nl/fiechtor/agent/SkillCopies.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \

@@ -39,6 +39,7 @@ final class SessionRuntime {
     private final ArrayList<String> mcpNotices = new ArrayList<>();
     private final ArrayList<String> skillNotices = new ArrayList<>();
     private Engine engine;
+    private SkillCopies skillCopies;
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
         this.manager = manager;
@@ -81,6 +82,15 @@ final class SessionRuntime {
             }
             public void failure(final String s) {
                 manager.main.post(() -> { if (!closed) fail(s); });
+            }
+            public void skills(final SkillCopies copies) {
+                manager.main.post(() -> {
+                    if (closed) return;
+                    skillCopies = copies;
+                    confirmations.readRoots(copies.paths);
+                    for (String notice : copies.notices) addSkillNotice(notice);
+                    if (!copies.notices.isEmpty()) manager.notifyRuntime(SessionRuntime.this);
+                });
             }
         });
         engine = started;
@@ -241,6 +251,19 @@ final class SessionRuntime {
                 JSONObject data = e.optJSONObject("data");
                 if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("messages"));
                 historyLoaded = true;
+                manager.notifyRuntime(this);
+                return;
+            }
+            if ("skills".equals(id)) {
+                JSONObject data = e.optJSONObject("data");
+                JSONArray commands = data == null ? null : data.optJSONArray("commands");
+                if (commands == null || skillCopies == null) return;
+                HashSet<String> loaded = new HashSet<>();
+                for (int i = 0; i < commands.length(); i++) {
+                    JSONObject command = commands.optJSONObject(i);
+                    if (command != null && "skill".equals(command.optString("source"))) loaded.add(command.optString("name"));
+                }
+                for (String notice : skillCopies.missing(loaded)) addSkillNotice(notice);
                 manager.notifyRuntime(this);
                 return;
             }

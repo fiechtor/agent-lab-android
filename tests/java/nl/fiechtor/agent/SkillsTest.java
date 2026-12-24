@@ -84,6 +84,8 @@ public class SkillsTest {
             rejectionsAndCollisions(tmp);
             removalAndQuarantine(tmp);
             failedSelection(tmp);
+        sessionCopies(tempDir(tmp, "copies"));
+        staleAndColliding(tempDir(tmp, "stale"));
         } finally {
             Quarantine.deleteTree(tmp);
         }
@@ -236,7 +238,7 @@ public class SkillsTest {
         check(hasChange(changes, "removed", "refs/old.md"), "diff sees removed file");
         check(new File(library.approvedDir(s.id), "refs/new.md").isFile(), "approvedDir still old version");
 
-        Store.Skill approved = library.approvePending(s.id);
+        Store.Skill approved = library.approvePending(s.id, store.findSkill(s.id).pendingVersion);
         equal("v3", approved.currentVersion, "approved version active");
         equal("v2", approved.previousVersion, "previous version kept");
         equal("", approved.pendingVersion, "pending cleared");
@@ -246,7 +248,7 @@ public class SkillsTest {
         equal("newer", new String(readBytes(new File(library.approvedDir(s.id), "refs/new.md")), StandardCharsets.UTF_8), "new files active");
         check(!new File(library.approvedDir(s.id), "refs/old.md").exists(), "old files gone from new version");
         equal(0, library.pendingChanges(s.id).size(), "no changes once approved");
-        check(refused(() -> library.approvePending(s.id), "approve without pending refused").contains("pending"), "approve error");
+        check(refused(() -> library.approvePending(s.id, store.findSkill(s.id).pendingVersion), "approve without pending refused").contains("pending"), "approve error");
 
         Store.Skill back = library.goBack(s.id);
         equal("v2", back.currentVersion, "go back restores previous version");
@@ -308,7 +310,7 @@ public class SkillsTest {
         equal(alpha.id, upd.id, "submitting by approved name targets that skill");
         library.rejectPending(alpha.id, "later");
 
-        check(refused(() -> library.approvePending("no-such-skill"), "approve unknown skill refused").contains("not found"), "unknown skill");
+        check(refused(() -> library.approvePending("no-such-skill", "v1"), "approve unknown skill refused").contains("not found"), "unknown skill");
     }
 
     static void removalAndQuarantine(File tmp) throws Exception {
@@ -373,5 +375,96 @@ public class SkillsTest {
         check(sel.notices.get(0).contains("failed to load"), "notice says it failed");
         check(sel.notices.get(0).contains("starts without it"), "notice says it is omitted");
         check(sel.notices.get(0).contains("SKILL.md"), "notice gives the reason");
+    }
+
+    // The files the session reads: a per-session copy, read-only for the file tools.
+    static void sessionCopies(File tmp) throws Exception {
+        File source = skill(tempDir(tmp, "src"), "copied", "copied", "Copied skill", "body");
+        write(new File(source, "scripts/run.sh"), "echo hi\n");
+        File workspace = tempDir(tmp, "workspace");
+        SkillCopies copies = SkillCopies.make(Arrays.asList(source.getAbsolutePath(), new File(tmp, "gone").getAbsolutePath()),
+            new File(tempDir(tmp, "session"), "copy"));
+        equal(1, copies.paths.size(), "the readable skill is copied");
+        equal(1, copies.notices.size(), "the missing one gets a notice");
+        check(copies.notices.get(0).contains("gone"), "notice names it");
+        String copy = copies.paths.get(0);
+        equal("echo hi\n", new String(readBytes(new File(copy, "scripts/run.sh")), StandardCharsets.UTF_8), "scripts copied");
+
+        equal(0, copies.missing(new HashSet<>(Arrays.asList("skill:copied"))).size(), "loaded skill has no notice");
+        List<String> missing = copies.missing(new HashSet<String>());
+        equal(1, missing.size(), "a skill the engine did not load is reported");
+        check(missing.get(0).contains("copied") && missing.get(0).contains("starts without it"), "engine notice wording");
+
+        String md = Grants.canonicalArgs(Collections.singletonMap("path", copy + "/SKILL.md")).get("path");
+        for (String tool : new String[]{"read", "grep", "find", "ls"}) {
+            Map<String,String> args = Collections.singletonMap("path", md);
+            check(Workspace.check(tool, args, workspace.getPath(), null, copies.paths) == null, tool + " may read the copy");
+            check(Workspace.check(tool, args, workspace.getPath(), null) != null, tool + " is refused without the skill");
+        }
+        for (String tool : new String[]{"write", "edit"})
+            check(Workspace.check(tool, Collections.singletonMap("path", md), workspace.getPath(), null, copies.paths) != null,
+                tool + " stays in the workspace");
+        check(Workspace.check("read", Collections.singletonMap("path", Grants.canonicalArgs(Collections.singletonMap("path", copy + "/../other")).get("path")),
+            workspace.getPath(), null, copies.paths) != null, "no walking out of the copy");
+
+        copies.delete();
+        check(!copies.dir.exists(), "copies removed with the session");
+        check(source.isDirectory(), "source untouched");
+    }
+
+    static void staleAndColliding(File tmp) throws Exception {
+        Bytes bytes = new Bytes();
+        Store store = load(bytes);
+        SkillLibrary library = new SkillLibrary(store, tempDir(tmp, "store"));
+        Quarantine quarantine = new Quarantine(tempDir(tmp, "quarantine"));
+
+        // A save planned before the list changed is not committed, and leaves nothing behind.
+        File source = skill(tempDir(tmp, "a"), "alpha", "alpha", "Alpha", "1");
+        SkillLibrary.Save first = library.plan(library.stage(source, "alpha"));
+        SkillLibrary.Save second = library.plan(library.stage(source, "alpha"));
+        first.place();
+        second.place();
+        Store.Skill alpha = first.commit();
+        first.cleanUp();
+        check(refused(second::commit, "stale save refused").contains("changed"), "stale save message");
+        second.cleanUp();
+        check(!library.skillDir(second.desired.id).exists(), "uncommitted files removed");
+        equal(1, library.approved().size(), "one alpha");
+        SkillLibrary.Save update = library.plan(library.stage(source, "alpha"));
+        library.addByHand(source, "alpha");
+        update.place();
+        check(refused(update::commit, "stale update refused").contains("changed"), "stale update message");
+        update.cleanUp();
+        check(library.approvedDir(alpha.id).isDirectory(), "the committed version survives a stale update");
+
+        SkillLibrary.Save gone = library.plan(library.stage(source, "alpha"));
+        gone.place();
+        library.remove(alpha.id, quarantine);
+        check(refused(gone::commit, "update of a removed skill refused").contains("changed"), "removed message");
+        gone.cleanUp();
+        library.restore(quarantine.list().get(0), quarantine);
+
+        // Only the version that was shown is approved.
+        library.submitPending(alpha.id, skill(tempDir(tmp, "b"), "alpha", "alpha", "Alpha two", "2"), "alpha", "why");
+        String shown = store.findSkill(alpha.id).pendingVersion;
+        library.rejectPending(alpha.id, "");
+        library.submitPending(alpha.id, skill(tempDir(tmp, "c"), "alpha", "alpha", "Alpha three", "3"), "alpha", "why");
+        check(refused(() -> library.approvePending(alpha.id, shown), "unseen version refused").contains("changed"), "unseen message");
+        library.rejectPending(alpha.id, "");
+
+        // A removed skill cannot be restored over one that has taken its name.
+        library.remove(alpha.id, quarantine);
+        library.addByHand(source, "alpha");
+        Quarantine.Item item = quarantine.list().get(0);
+        check(refused(() -> library.restore(item, quarantine), "duplicate name on restore refused").contains("already"), "restore message");
+        equal(1, quarantine.list().size(), "it stays in quarantine");
+
+        // Going back cannot take a name another skill now has.
+        Store.Skill renamed = library.addByHand(skill(tempDir(tmp, "d"), "old-name", "old-name", "Old", "o"), "old-name");
+        String id = renamed.id;
+        library.submitPending(id, skill(tempDir(tmp, "e"), "new-name", "new-name", "New", "n"), "new-name", "rename");
+        library.approvePending(id, store.findSkill(id).pendingVersion);
+        library.addByHand(skill(tempDir(tmp, "f"), "old-name", "old-name", "Other", "x"), "old-name");
+        check(refused(() -> library.goBack(id), "duplicate name on go back refused").contains("already"), "go back message");
     }
 }
