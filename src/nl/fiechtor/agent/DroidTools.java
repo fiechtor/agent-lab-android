@@ -1,5 +1,6 @@
 package nl.fiechtor.agent;
 
+import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.Notification;
 import android.app.PendingIntent;
@@ -186,6 +187,8 @@ public final class DroidTools {
         PendingIntent pending = action.actionIntent;
         if (pending == null)
             throw new Exception("action '" + (actionLabel == null ? String.valueOf(index) : actionLabel) + "' has no PendingIntent");
+        if (pending.isActivity() && !inForeground())
+            throw new Exception("This notification button opens a screen, and Android blocks that while Agent Lab is in the background. Open Agent Lab and try again.");
         Bundle options = null;
         if (Build.VERSION.SDK_INT >= 34) {
             ActivityOptions opts = ActivityOptions.makeBasic();
@@ -203,6 +206,12 @@ public final class DroidTools {
         result.put("action_label", actionLabel);
         result.put("package_name", sbn.getPackageName());
         return result.toString();
+    }
+
+    private static boolean inForeground() {
+        ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(info);
+        return info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
     }
 
     // Reads the target of a phone tool that acts on one notification, event or contact, off the
