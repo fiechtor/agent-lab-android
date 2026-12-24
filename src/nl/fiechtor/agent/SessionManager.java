@@ -25,6 +25,7 @@ final class SessionManager {
     Context app;
     Store store;
     boolean storeLoaded;
+    SkillLibrary skills;
     private SessionNotifier notifier;
     private AgentService service;
     private boolean serviceStarting;
@@ -83,6 +84,7 @@ final class SessionManager {
         if (this.store == null || !storeLoaded) {
             this.store = store;
             storeLoaded = loaded;
+            skills = new SkillLibrary(this.store, new File(app.getFilesDir(), "skills"));
         }
     }
 
@@ -151,6 +153,13 @@ final class SessionManager {
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
+        if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
+        if (skills != null) {
+            SkillLibrary.Selection selection = skills.selection(profile);
+            config.skills.addAll(selection.paths);
+            config.skillIds.addAll(selection.ids);
+            config.skillNotices.addAll(selection.notices);
+        }
         return config;
     }
 
@@ -455,6 +464,14 @@ final class SessionManager {
     void restartUsing(String serverId, Runnable after) {
         ArrayList<SessionRuntime> list = new ArrayList<>();
         for (SessionRuntime r : runtimes.values()) if (r.usesServer(serverId)) list.add(r);
+        removeRuntimes(list, false, true, after);
+    }
+
+    // Removing a skill ends the sessions whose engine loaded it, so no running reply uses a
+    // version that is moving to quarantine.
+    void restartUsingSkill(String skillId, Runnable after) {
+        ArrayList<SessionRuntime> list = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) if (r.usesSkill(skillId)) list.add(r);
         removeRuntimes(list, false, true, after);
     }
 

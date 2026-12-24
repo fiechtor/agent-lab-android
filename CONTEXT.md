@@ -33,7 +33,7 @@ The private folder of one agent profile, where its files and `AGENTS.md` live. A
 _Avoid_: Sandbox, working directory
 
 **Quarantine**:
-Where deleted agent profiles and sessions are kept. No agent can read it.
+Where deleted agent profiles, sessions and removed skills are kept. No agent can read it.
 _Avoid_: Trash, archive
 
 **Extension**:
