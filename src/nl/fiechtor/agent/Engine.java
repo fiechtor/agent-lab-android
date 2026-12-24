@@ -162,7 +162,7 @@ final class Engine {
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
         env.put("AGENT_LAB_KEY",keyValue(cfg));
         File files=prefix.getParentFile();
-        env.put("CC_SAFETY_NET_HOME",ShellGuard.policyDir(files).getPath());
+        env.put("CC_SAFETY_NET_HOME",ShellGuard.policyDir(files,cfg.profileId).getPath());
         env.put("CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY","1");
         return pb;
     }
@@ -266,7 +266,7 @@ final class Engine {
                 cwd.mkdirs(); agent.mkdirs();
                 WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
                 File files=prefix.getParentFile();
-                File guardPolicy=ShellGuard.policyFile(files);
+                File guardPolicy=ShellGuard.policyFile(files,cfg.profileId);
                 put(guardPolicy,ShellGuard.policyJson(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),cfg.profileId));
                 File gate=new File(agent,"gate.js");
                 copy("gate.js",gate);

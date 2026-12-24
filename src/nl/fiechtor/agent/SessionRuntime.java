@@ -330,12 +330,11 @@ final class SessionRuntime {
                 LinkedHashMap<String,String> canonical = Grants.canonicalArgs(rawArgs);
                 LinkedHashMap<String,String> display = new LinkedHashMap<>();
                 for (Map.Entry<String,String> entry : canonical.entrySet()) display.put(entry.getKey(), Grants.display(entry.getValue()));
-                String guardRuleId = null, guardReason = null;
-                JSONObject guard = payload.optJSONObject("guard");
-                if (guard != null) {
-                    guardRuleId = guard.optString("ruleId", "");
-                    guardReason = guard.optString("reason", "");
-                }
+                boolean guardClaimed = payload.has("guard");
+                Object guardValue = guardClaimed ? plain(payload.opt("guard")) : null;
+                String[] guardFields = Grants.guardFields(guardClaimed, guardValue);
+                String guardRuleId = guardFields == null ? null : guardFields[0];
+                String guardReason = guardFields == null ? null : guardFields[1];
                 Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
                 String workspace = engine != null ? engine.workspaceFor(profileId) : null;
                 String home = engine != null ? engine.homeFor(profileId) : null;

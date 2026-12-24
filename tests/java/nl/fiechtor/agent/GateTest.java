@@ -298,6 +298,23 @@ public class GateTest {
         }
     }
 
+    static void guardPayloadParsing() {
+        equal(null, Grants.guardFields(false, null), "absent guard claim means unguarded");
+        LinkedHashMap<String,Object> valid = new LinkedHashMap<>();
+        valid.put("ruleId", "secret.deny-path");
+        valid.put("reason", "Blocked");
+        String[] fields = Grants.guardFields(true, valid);
+        equal("secret.deny-path", fields[0], "guard rule id parsed");
+        equal("Blocked", fields[1], "guard reason parsed");
+        for (Object bad : new Object[]{null, "text", Arrays.asList("a", "b"), Collections.emptyMap(),
+                Collections.singletonMap("ruleId", "x"), Collections.singletonMap("ruleId", 7L),
+                new LinkedHashMap<String,Object>(valid) {{ put("reason", 9L); }}}) {
+            boolean rejected = false;
+            try { Grants.guardFields(true, bad); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "malformed guard claim is rejected: " + bad);
+        }
+    }
+
     static void catalog() {
         equal("allow", Grants.tool("ask").defaultLevel(), "ask is Allow on new profiles");
         equal("allow", Grants.tool("todo").defaultLevel(), "todo is Allow on new profiles");
@@ -330,6 +347,7 @@ public class GateTest {
         workspaceConfinement();
         confirmations();
         guardConfirmations();
+        guardPayloadParsing();
         catalog();
         System.out.println("PASS: " + checks + " checks");
     }
