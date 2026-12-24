@@ -10,6 +10,9 @@ exported `MainActivity`) with:
 - `nl.fiechtor.agent.PROFILE_NAME`: exact profile name (required).
 - `nl.fiechtor.agent.PROMPT`: optional prompt. It is put in the message box and
   **not** sent.
+- `nl.fiechtor.agent.MODE`: optional `voice` or `text`. It chooses the profile's
+  voice view or the chat. Without it the profile's default applies. Another
+  app's voice launch opens the full voice screen with the microphone off.
 
 The app switches to that profile and opens its last saved session. If the name
 does not match a profile, the app shows an error dialog and the Settings
@@ -31,7 +34,7 @@ plain hex). Only an app signed by that certificate is granted it.
 
 Start either the explicit component `nl.fiechtor.agent/.WakeRouterActivity` or
 the exported action `nl.fiechtor.agent.action.WAKE_LAUNCH` with the same
-`PROFILE_NAME` and optional `PROMPT` extras. Its prompt is sent as soon as the
+`PROFILE_NAME` and optional `PROMPT` and `MODE` extras. Its prompt is sent as soon as the
 engine is ready, and if the profile's last session is replying or waiting, the
 prompt starts in a new session instead. A locked phone defers the launch until
 unlock.
@@ -57,4 +60,6 @@ published (the launcher limit). Shortcut and notification intents carry a random
 per-install token; without that token their extra profile/session fields have no
 more effect than a public launch by name.
 
-Voice mode is not built yet; no launch starts listening.
+A voice launch (the `MODE` extra is `voice`, or the profile defaults to voice)
+opens the full voice screen. Only Wake Router and Agent Lab's own shortcuts
+start listening; another app's voice launch opens with the microphone off.

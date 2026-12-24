@@ -62,9 +62,12 @@ public class MainActivity extends Activity {
     private long gateShownMs;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
     private boolean pickingRule;
-    private static final int REQ_ATTACH=42, REQ_ALL_FILES=43, REQ_WRITE_STORAGE=44;
+    private static final int REQ_ATTACH=42, REQ_ALL_FILES=43, REQ_WRITE_STORAGE=44, REQ_MIC=46;
     private TextView filesAccessStatus,filesAccessButton;
     private long outboxPermissionToastAt;
+    private VoiceController voice;
+    private String pendingComposerText;
+    private boolean pendingWakeSpoken;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
@@ -93,7 +96,7 @@ public class MainActivity extends Activity {
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
                 if(r.sessionPath!=null&&!r.sessionPath.isEmpty()){currentSessionPath=r.sessionPath;newSessionSelected=false;}
-                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();}
+                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();if(voice!=null)voice.onRuntimeChanged();}
                 updateBanner();
             }else updateBanner();
             if(r==pendingWakeRuntime)deliverPendingWakePrompt();
@@ -101,19 +104,20 @@ public class MainActivity extends Activity {
         public void runtimeDelta(SessionRuntime r){
             if(runtime!=r||settings)return;
             if(r.streamingIndex>=0&&currentAssistant!=null&&selectedMessage==r.streamingIndex){
-                currentAssistant.setText(r.entries.get(r.streamingIndex).text);
+                currentAssistant.setText(displayEntry(r.entries.get(r.streamingIndex)));
                 if(scroll!=null)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
             }else renderChat();
         }
         public void sessionsChanged(){
             if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
             if(pendingWakeRuntime!=null&&pendingWakeRuntime.closed)deliverPendingWakePrompt();
-            if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
+            if(runtime!=null&&runtime.closed){if(voice!=null)voice.close();runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
-            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
+            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();if(voice!=null)voice.onRuntimeChanged();}
         }
         public void runSettled(SessionRuntime r){
             if(deleting||r==null)return;
+            if(voice!=null)voice.onRunFinished(r);
             copyOutboxFor(r.profileId,true);
         }
     };
@@ -150,6 +154,29 @@ public class MainActivity extends Activity {
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
         sessions.phoneScreen.screen=this;
+        voice=new VoiceController(this,new VoiceController.Host(){
+            public SessionRuntime currentRuntime(){return runtime;}
+            public Store.Profile currentProfile(){return store==null?null:store.activeProfile();}
+            public boolean submitVoicePrompt(String text){return submitVoicePromptInternal(text);}
+            public void interruptVoiceReply(){stopReplyForVoice();}
+            public void voiceAllow(Confirmations.Request request){voiceAllowRequest(request);}
+            public void voiceDeny(Confirmations.Request request){voiceDenyRequest(request);}
+            public void voiceAnswerAsk(Ask.Request request,String text){voiceAnswerRequest(request,text);}
+            public void requestVoiceMic(){requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},REQ_MIC);}
+            public boolean hasVoiceMic(){return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;}
+            public String toolTitle(Confirmations.Request request){return confirmationTitle(request);}
+            public boolean otherAudioPlaying(){
+                android.media.AudioManager am=(android.media.AudioManager)getSystemService(Context.AUDIO_SERVICE);
+                if(am==null)return false;
+                int mode=am.getMode();
+                return am.isMusicActive()||mode==android.media.AudioManager.MODE_IN_CALL
+                    ||mode==android.media.AudioManager.MODE_IN_COMMUNICATION;
+            }
+            public void voiceShowChat(){showChat();}
+            public void voiceShowFull(){showVoiceFull();}
+            public void voiceToast(String message){toast(message);}
+        });
+        voice.setEngine(store.speechEngine);
         launchProcessed=false;
         boolean restoredPending=false;
         if(b!=null){
@@ -259,20 +286,23 @@ public class MainActivity extends Activity {
         clean.addCategory(Intent.CATEGORY_LAUNCHER);
         return clean;
     }
-    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;}
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;}
     private void deliverPendingWakePrompt(){
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
         Launch.Delivery delivery=Launch.delivery(r.closed,r.starting,r.ready,r.historyLoaded);
         if(delivery==Launch.Delivery.WAIT)return;
         String prompt=pendingWakePrompt;
+        boolean spoken=pendingWakeSpoken;
         clearPendingWakePrompt();
         if(delivery==Launch.Delivery.FILL){
             if(runtime==r&&composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
+            else if(runtime==r&&composer==null)pendingComposerText=prompt;
             if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
-        boolean waited=sessions.submitPrompt(r,prompt);
+        if(spoken&&voice!=null&&voice.isActive())voice.onTypedPrompt();
+        boolean waited=sessions.submitPrompt(r,prompt,spoken);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
         if(!drainingPendingLaunches)drainPendingLaunches();
@@ -292,7 +322,8 @@ public class MainActivity extends Activity {
             intent.getStringExtra(Launch.EXTRA_PROFILE_NAME),
             intent.getStringExtra(Launch.EXTRA_PROMPT),
             source==Launch.Source.PUBLIC?null:intent.getStringExtra(Launch.EXTRA_PROFILE_ID),
-            source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null);
+            source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null,
+            intent.getStringExtra(Launch.EXTRA_MODE));
         if(Launch.isBringForward(request)){
             if(initial)return false;
             setIntent(cleanIntent());
@@ -319,15 +350,18 @@ public class MainActivity extends Activity {
         }
         if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
         setRuntime(next);
-        showChat();
+        boolean voiceLaunch=next!=null&&Voice.MODE_VOICE.equals(Voice.launchMode(request.mode,profile.voiceMode));
+        boolean willSendPrompt=request.prompt!=null&&Launch.sendsPrompt(request);
+        if(voiceLaunch)voice.openFull(VoiceTurns.startsListeningOnLaunch(source)&&!willSendPrompt);
+        else{voice.close();showChat();}
         if(request.prompt!=null){
             if(Launch.sendsPrompt(request)&&next!=null){
-                pendingWakeRuntime=next;pendingWakePrompt=request.prompt;
+                pendingWakeRuntime=next;pendingWakePrompt=request.prompt;pendingWakeSpoken=voiceLaunch;
                 deliverPendingWakePrompt();
             }else if(composer!=null){
                 composer.setText(request.prompt);
                 composer.setSelection(composer.getText().length());
-            }
+            }else pendingComposerText=request.prompt;
         }
         setIntent(cleanIntent());
         return true;
@@ -397,6 +431,7 @@ public class MainActivity extends Activity {
     TextView heading(String s){TextView t=text(s.toUpperCase(Locale.ROOT),11,MUTED,true);t.setLetterSpacing(.08f);pad(t,2,10);return t;}
     void alert(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
     private void base(){
+        if(voice!=null)voice.clearViews();
         frame=new FrameLayout(this);frame.setBackgroundColor(BG);
         frame.setOnApplyWindowInsetsListener((v,insets)->{
             int ime=0, bottom=insets.getSystemWindowInsetBottom();
@@ -417,6 +452,7 @@ public class MainActivity extends Activity {
         confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
         filesAccessStatus=null; filesAccessButton=null;
+        composer=null; send=null; stop=null; status=null; chatList=null; scroll=null; currentAssistant=null; modelLabel=null;
     }
     private String exportFolder(Store.Profile p){
         if(p==null)return "profile";
@@ -454,6 +490,7 @@ public class MainActivity extends Activity {
         if(newSessionSelected)next=sessions.openNew(active.id);
         else if(currentSessionPath!=null&&!currentSessionPath.isEmpty())next=sessions.openExisting(active.id,currentSessionPath);
         else next=sessions.openForProfile(active.id);
+        if(voice!=null&&runtime!=next&&voice.isActive())voice.close();
         runtime=next;
         if(next==null){state=activeKeyUnavailable()?KEY_WARNING:"Not configured";sessions.focus(null);sessions.setLooking(null);return;}
         currentSessionPath=next.sessionPath==null?"":next.sessionPath;
@@ -464,6 +501,7 @@ public class MainActivity extends Activity {
     }
     private void setRuntime(SessionRuntime next){
         resetConfirmUiState();
+        if(voice!=null&&runtime!=next&&voice.isActive())voice.close();
         runtime=next;
         selectedMessage=next==null?-1:next.streamingIndex;
         if(next!=null){
@@ -549,16 +587,21 @@ public class MainActivity extends Activity {
         renderChat();
         LinearLayout bottom=column();pad(bottom,16,12);
         todoBox=column();bottom.addView(todoBox);renderTodo();
+        LinearLayout voiceSlot=column();bottom.addView(voiceSlot);
+        if(voice!=null)voice.attachBarSlot(voiceSlot);
         LinearLayout input=row();
-        TextView attach=button("Attach",false,this::pickAttachments);attach.setTextSize(12);input.addView(attach);
+        TextView mic=button("Mic",false,this::micClicked);mic.setTextSize(12);input.addView(mic);
+        TextView attach=button("Attach",false,this::pickAttachments);attach.setTextSize(12);marginLeft(input,attach,6);
         composer=new EditText(this);composer.setTextColor(WHITE);composer.setHintTextColor(MUTED);composer.setTextSize(15);composer.setHint("Message agent…");composer.setBackground(shape(PANEL,LINE,14));pad(composer,14,12);
         composer.setMinLines(1);composer.setMaxLines(5);composer.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        if(pendingComposerText!=null){composer.setText(pendingComposerText);composer.setSelection(composer.getText().length());pendingComposerText=null;}
         LinearLayout.LayoutParams composerParams=new LinearLayout.LayoutParams(0,-2,1);composerParams.leftMargin=dp(6);input.addView(composer,composerParams);
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
         stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
         root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
+        if(voice!=null)voice.onRuntimeChanged();
     }
     private void newSessionClicked(){
         if(deleting){toast("Wait for the deletion to finish");return;}
@@ -612,12 +655,16 @@ public class MainActivity extends Activity {
         }else for(int i=0;i<entries.size();i++) addRow(entries.get(i),i);
         scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
     }
+    private static String displayEntry(SessionRuntime.Entry e){
+        return e!=null&&"Assistant".equals(e.role)?Voice.chatText(e.text):(e==null?"":e.text);
+    }
     private void addRow(SessionRuntime.Entry e,int idx){
         LinearLayout card=column();pad(card,14,12);
         boolean user=e.role.equals("You"),tool=e.role.startsWith("Tool");
         card.setBackground(shape(user?SELECTED:PANEL,user?0:LINE,12));
         card.addView(text(e.role,12,tool||user?GREEN:MUTED,true));space(card,7);
-        TextView body=text(e.text.isEmpty()?"…":e.text,15,e.role.equals("Error")?RED:WHITE,false);
+        String shown=displayEntry(e);
+        TextView body=text(shown.isEmpty()?"…":shown,15,e.role.equals("Error")?RED:WHITE,false);
         body.setTextIsSelectable(true);body.setLineSpacing(dp(2),1f);card.addView(body);
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(10);if(user)params.leftMargin=dp(24);
         chatList.addView(card,params);
@@ -642,6 +689,7 @@ public class MainActivity extends Activity {
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
         selectedMessage=-1;
+        if(voice!=null)voice.onTypedPrompt();
         boolean waited=sessions.submitPrompt(runtime,t);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
@@ -789,6 +837,7 @@ public class MainActivity extends Activity {
         if(filesAccessButton!=null)filesAccessButton.setText(allowed?"All files access settings":"Allow all files access");
     }
     void showSettings(){
+        if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Settings",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -853,6 +902,31 @@ public class MainActivity extends Activity {
         confirmCard.addView(text("Change · "+timeoutLabel(store.confirmTimeoutSeconds),13,GREEN,true));
         confirmCard.setOnClickListener(v->chooseTimeout());
         form.addView(confirmCard);
+        space(form,24);form.addView(text("Voice",19,WHITE,true));space(form,10);
+        LinearLayout voiceCard=card();voiceCard.setClickable(false);
+        voiceCard.addView(text("Speech engine",15,WHITE,true));space(voiceCard,4);
+        voiceCard.addView(text("App-wide text-to-speech engine with offline voices. Audio stays on the phone.",12,MUTED,false));space(voiceCard,6);
+        String engineLabel=store.speechEngine.isEmpty()?"System default":store.speechEngine;
+        voiceCard.addView(button("Engine · "+engineLabel,false,this::chooseSpeechEngine));
+        form.addView(voiceCard);space(form,10);
+        LinearLayout recCard=card();recCard.setClickable(false);
+        recCard.addView(text("On-device recognition",15,WHITE,true));space(recCard,4);
+        Store.Profile voiceProfile=store.activeProfile();
+        final String voiceLang=voiceProfile==null?Voice.DEFAULT_LANGUAGE:Voice.normalizeLanguage(voiceProfile.voiceLanguage);
+        recCard.addView(text("Speech recognition stays on the phone and needs Android 12 or later. Language is set in each profile (active: "+voiceLang+").",12,MUTED,false));space(recCard,6);
+        final TextView recogStatus=text("Check the recognition model for "+voiceLang+".",12,MUTED,false);
+        recogStatus.setLineSpacing(dp(2),1f);recCard.addView(recogStatus);space(recCard,6);
+        recCard.addView(button("Check recognition model",false,()->{
+            if(voice==null)return;
+            recogStatus.setTextColor(MUTED);recogStatus.setText("Checking "+voiceLang+"…");
+            voice.checkModelForSettings(voiceLang,(state,message)->runOnUiThread(()->{
+                if(isDestroyed())return;
+                recogStatus.setText(message);
+                recogStatus.setTextColor(state==VoiceIO.Input.MODEL_READY?GREEN
+                    :(state==VoiceIO.Input.MODEL_UNSUPPORTED||state==VoiceIO.Input.MODEL_ERROR?RED:MUTED));
+            }));
+        }));
+        form.addView(recCard);
         space(form,24);form.addView(text("Runtime",19,WHITE,true));space(form,10);
         LinearLayout info=card();info.setClickable(false);
         info.addView(text("Pi-Bolt · arm64",15,GREEN,true));space(info,6); info.addView(text("Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.",13,MUTED,false));space(info,8);
@@ -896,6 +970,7 @@ public class MainActivity extends Activity {
         return Store.presetModel(preset);
     }
     private void showProviderForm(String id){
+        if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
         Store.Provider existing=id==null?null:store.findProvider(id);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"Add provider":"Provider",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
@@ -971,6 +1046,7 @@ public class MainActivity extends Activity {
         return Character.toUpperCase(level.charAt(0))+level.substring(1);
     }
     private void showProfileEditor(String id){
+        if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
         Store.Profile existing=id==null?null:store.findProfile(id);
         Store.Profile active=store.activeProfile();
@@ -1029,6 +1105,48 @@ public class MainActivity extends Activity {
             target.addView(chip,lp);
         }
         updateThinking.run();space(form,22);
+        form.addView(text("Voice",14,WHITE,true));space(form,4);
+        form.addView(text("Default view for a voice launch, the spoken language and the voice. Typed messages still get silent replies.",13,MUTED,false));space(form,8);
+        final String[] voiceMode={existing==null?Voice.MODE_TEXT:Voice.normalizeMode(existing.voiceMode)};
+        final TextView[] modeText={button("Text",false,()->{})},modeVoice={button("Voice",false,()->{})};
+        Runnable updateMode=()->{
+            modeText[0].setBackground(shape(Voice.MODE_TEXT.equals(voiceMode[0])?GREEN:PANEL,Voice.MODE_TEXT.equals(voiceMode[0])?0:LINE,10));
+            modeText[0].setTextColor(Voice.MODE_TEXT.equals(voiceMode[0])?INK:WHITE);
+            modeVoice[0].setBackground(shape(Voice.MODE_VOICE.equals(voiceMode[0])?GREEN:PANEL,Voice.MODE_VOICE.equals(voiceMode[0])?0:LINE,10));
+            modeVoice[0].setTextColor(Voice.MODE_VOICE.equals(voiceMode[0])?INK:WHITE);
+        };
+        modeText[0].setOnClickListener(v->{voiceMode[0]=Voice.MODE_TEXT;updateMode.run();});
+        modeVoice[0].setOnClickListener(v->{voiceMode[0]=Voice.MODE_VOICE;updateMode.run();});
+        LinearLayout modeRow=row();LinearLayout.LayoutParams mp1=new LinearLayout.LayoutParams(0,-2,1);modeRow.addView(modeText[0],mp1);
+        LinearLayout.LayoutParams mp2=new LinearLayout.LayoutParams(0,-2,1);mp2.leftMargin=dp(6);modeRow.addView(modeVoice[0],mp2);
+        form.addView(modeRow);updateMode.run();space(form,12);
+        form.addView(text("Language",13,WHITE,true));space(form,6);
+        final String[] voiceLang={existing==null?Voice.DEFAULT_LANGUAGE:Voice.normalizeLanguage(existing.voiceLanguage)};
+        final String[] voiceChoice={existing==null?"":Voice.normalizeVoiceName(existing.voiceName)};
+        final TextView[] voiceBtn=new TextView[1];
+        Runnable updateVoiceLabel=()->{if(voiceBtn[0]!=null)voiceBtn[0].setText("Voice · "+(voiceChoice[0].isEmpty()?"System default":voiceChoice[0]));};
+        LinearLayout langRow1=row(),langRow2=row();form.addView(langRow1);space(form,6);form.addView(langRow2);
+        final TextView[] langChips=new TextView[Voice.LANGUAGES.length];
+        final Runnable[] updateLang={null};
+        updateLang[0]=()->{
+            for(int j=0;j<langChips.length;j++){
+                boolean on=Voice.LANGUAGES[j].equals(voiceLang[0]);
+                langChips[j].setBackground(shape(on?GREEN:PANEL,on?0:LINE,10));
+                langChips[j].setTextColor(on?INK:WHITE);
+            }
+        };
+        for(int i=0;i<Voice.LANGUAGES.length;i++){
+            final int idx=i;final String code=Voice.LANGUAGES[i];
+            TextView chip=text(code,11,WHITE,true);pad(chip,7,8);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
+            chip.setOnClickListener(v->{voiceLang[0]=code;voiceChoice[0]="";updateLang[0].run();updateVoiceLabel.run();});
+            langChips[i]=chip;
+            LinearLayout target=i<3?langRow1:langRow2;
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);int pos=i<3?i:i-3;if(pos>0)lp.leftMargin=dp(6);
+            target.addView(chip,lp);
+        }
+        updateLang[0].run();space(form,8);
+        voiceBtn[0]=button("Voice",false,()->chooseProfileVoice(voiceLang[0],voiceChoice[0],picked->{voiceChoice[0]=picked;updateVoiceLabel.run();}));
+        updateVoiceLabel.run();form.addView(voiceBtn[0]);space(form,22);
         form.addView(text("Tools",14,WHITE,true));space(form,4);
         form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
         LinearLayout grantsBox=column();form.addView(grantsBox);space(form,18);
@@ -1048,7 +1166,7 @@ public class MainActivity extends Activity {
                 Store.Profile saved;
                 boolean removedGrant=false;
                 if(existing==null){
-                    saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
+                    saved=store.addProfile(nm,pr,pid,md,th,grantsDraft,voiceMode[0],voiceChoice[0],voiceLang[0]);
                     publishGuard();
                     store.setProfileServers(saved.id,serverDraft);
                     store.setProfileSkills(saved.id,skillDraft);
@@ -1056,7 +1174,7 @@ public class MainActivity extends Activity {
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
                     for(String oldKey:existing.grants.keySet())if(!grantsDraft.containsKey(oldKey))removedGrant=true;
                     for(String oldSkill:existing.skills)if(!skillDraft.contains(oldSkill))removedGrant=true;
-                    store.updateProfile(existing.id,nm,pr,pid,md,th);
+                    store.updateProfile(existing.id,nm,pr,pid,md,th,voiceMode[0],voiceChoice[0],voiceLang[0]);
                     store.setProfileServers(existing.id,serverDraft);
                     store.setProfileSkills(existing.id,skillDraft);
                     if(grantsChanged){
@@ -1080,6 +1198,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("Delete",(dialog,which)->action.run()).show();
     }
     private void showSessions(){
+        if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Sessions",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -1149,6 +1268,7 @@ public class MainActivity extends Activity {
                     Map<String,String> extra=new LinkedHashMap<>();
                     extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
                     extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);
+                    extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
                     store.removeProfile(profile.id);
@@ -1230,7 +1350,8 @@ public class MainActivity extends Activity {
         try{
             quarantine.restore(item);
             try{
-                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"));
+                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"),
+                    item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"));
             }catch(Exception ex){
                 // Put the files back so a failed record write does not orphan them.
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
@@ -1365,6 +1486,7 @@ public class MainActivity extends Activity {
             shownGate=null;pickingRule=false;pickedArgs.clear();
             uiHandler.removeCallbacks(confirmTickRunnable);
             removeConfirmOverlay();
+            if(voice!=null)voice.onConfirmation(null);
             return;
         }
         if(frame==null)return;
@@ -1376,6 +1498,7 @@ public class MainActivity extends Activity {
             uiHandler.removeCallbacks(confirmTickRunnable);
             uiHandler.postDelayed(confirmTickRunnable,200);
         }else updateConfirmCountdown();
+        if(voice!=null)voice.onConfirmation(request);
     }
     private void afterDecision(){
         if(runtime!=null)sessions.confirmationChanged(runtime);
@@ -1545,6 +1668,7 @@ public class MainActivity extends Activity {
             shownAsk=null;
             uiHandler.removeCallbacks(askTickRunnable);
             removeAskOverlay();
+            if(voice!=null)voice.onAsk(null);
             return;
         }
         if(frame==null)return;
@@ -1555,6 +1679,7 @@ public class MainActivity extends Activity {
             uiHandler.removeCallbacks(askTickRunnable);
             uiHandler.postDelayed(askTickRunnable,200);
         }else updateAskCountdown();
+        if(voice!=null)voice.onAsk(request);
     }
     private void afterAskDecision(){
         if(runtime!=null)sessions.askChanged(runtime);
@@ -1617,7 +1742,7 @@ public class MainActivity extends Activity {
     private void renderTodo(){
         if(todoBox==null)return;
         todoBox.removeAllViews();
-        if(runtime==null||settings)return;
+        if(runtime==null||settings||(voice!=null&&voice.isActive()))return;
         String line=Todos.line(runtime.todoTasks);
         if(line.isEmpty())return;
         TextView head=text((runtime.todoExpanded?"\u25BE ":"\u25B8 ")+line,12,GREEN,true);pad(head,2,6);head.setClickable(true);
@@ -1632,6 +1757,88 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(6);r.addView(subject,lp);
             todoBox.addView(r);
         }
+    }
+    private void micClicked(){
+        if(deleting){toast("Wait for the deletion to finish");return;}
+        if(voice==null)return;
+        if(!voice.isActive())voice.openBar();
+        else if(voice.view()==VoiceTurns.View.BAR)voice.tapMic();
+        else voice.openBar();
+    }
+    private void showVoiceFull(){
+        settings=false;base();
+        if(voice!=null)voice.attachFull(root);
+        sessions.setLooking(runtime);
+        syncConfirmationUi();syncAskUi();
+        if(voice!=null)voice.onRuntimeChanged();
+    }
+    private boolean submitVoicePromptInternal(String text){
+        if(store.activeProfile()==null)return false;
+        if(runtime==null||runtime.closed){
+            openCurrentSelection();
+            if(runtime==null)return false;
+        }
+        if(!runtime.ready||runtime.running||runtime.queued)return false;
+        selectedMessage=-1;
+        boolean waited=sessions.submitPrompt(runtime,text,true);
+        if(waited)toast("3 sessions are running — this prompt waits for a free slot");
+        updateStatus();updateControls();updateBanner();
+        return true;
+    }
+    private void stopReplyForVoice(){
+        if(runtime!=null&&!runtime.closed)sessions.stop(runtime);
+        updateStatus();updateControls();updateBanner();
+    }
+    private String confirmationTitle(Confirmations.Request g){
+        PhoneTools.Tool phone=PhoneTools.tool(g.tool);
+        return phone!=null?PhoneTools.question(g.tool,g.phoneArgs!=null?g.phoneArgs:g.displayArgs)
+            :"Allow "+mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool)+"?";
+    }
+    private void voiceAllowRequest(Confirmations.Request expected){
+        Confirmations c=currentConfirmations();
+        if(c==null||expected==null||c.pending()!=expected)return;
+        c.allowOnce();afterDecision();
+    }
+    private void voiceDenyRequest(Confirmations.Request expected){
+        Confirmations c=currentConfirmations();
+        if(c==null||expected==null||c.pending()!=expected)return;
+        c.deny(Confirmations.DENY_REASON);afterDecision();
+    }
+    private void voiceAnswerRequest(Ask.Request expected,String text){
+        Ask a=currentAsks();
+        if(a==null||expected==null||a.pending()!=expected)return;
+        a.answer(text);afterAskDecision();
+    }
+    private interface VoicePick { void pick(String name); }
+    private void chooseProfileVoice(final String language,final String current,final VoicePick callback){
+        List<String> list=voice==null?new ArrayList<>():voice.voices(language);
+        final String[] labels=new String[list.size()+1],values=new String[list.size()+1];
+        labels[0]="System default";values[0]="";
+        for(int i=0;i<list.size();i++){labels[i+1]=list.get(i);values[i+1]=list.get(i);}
+        int selected=0;
+        for(int i=0;i<values.length;i++)if(values[i].equals(current==null?"":current))selected=i;
+        new AlertDialog.Builder(this).setTitle("Voice · "+language)
+            .setSingleChoiceItems(labels,selected,(d,w)->{d.dismiss();callback.pick(values[w]);})
+            .setNegativeButton("Cancel",null).show();
+    }
+    private void chooseSpeechEngine(){
+        List<String[]> list=voice==null?new ArrayList<>():voice.engines();
+        final String[] labels=new String[list.size()+1],values=new String[list.size()+1];
+        labels[0]="System default";values[0]="";
+        for(int i=0;i<list.size();i++){
+            labels[i+1]=list.get(i)[1]+" ("+list.get(i)[0]+")";
+            values[i+1]=list.get(i)[0];
+        }
+        int selected=0;
+        for(int i=0;i<values.length;i++)if(values[i].equals(store.speechEngine))selected=i;
+        new AlertDialog.Builder(this).setTitle("Speech engine (app-wide)")
+            .setSingleChoiceItems(labels,selected,(d,w)->{
+                d.dismiss();
+                try{store.setSpeechEngine(values[w]);if(voice!=null)voice.setEngine(values[w]);}
+                catch(Exception ex){toast(ex.getMessage());}
+                showSettings();
+            })
+            .setNegativeButton("Cancel",null).show();
     }
     void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
@@ -1664,6 +1871,11 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==REQ_MIC){
+            boolean granted=grantResults!=null&&grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED;
+            if(voice!=null)voice.onMicPermission(granted);
+            return;
+        }
         if(requestCode==PhoneAccess.REQUEST){
             refreshFilesAccessUi();
             sessions.phoneAccess.answered();
@@ -1720,14 +1932,20 @@ public class MainActivity extends Activity {
         super.onResume();
         if(isLocked())return;
         onUnlocked();
+        if(voice!=null)voice.onResume();
     }
     @Override protected void onStop(){
         super.onStop();
+        if(voice!=null)voice.onLeave();
         unregisterUserPresent();
         sessions.setLooking(null);
         sessions.setAppVisible(false);
     }
     @Override public void onBackPressed(){
+        if(!settings&&voice!=null){
+            if(voice.view()==VoiceTurns.View.FULL&&voice.isActive()){voice.showChatView();return;}
+            if(voice.view()==VoiceTurns.View.BAR&&voice.isActive()){voice.close();showChat();return;}
+        }
         if(!settings){
             Ask a=currentAsks();
             if(a!=null&&a.hasPending()){answerAsk(null);return;}
@@ -1741,6 +1959,7 @@ public class MainActivity extends Activity {
         if(settings)showChat();else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        if(voice!=null){voice.destroy();voice=null;}
         unregisterUserPresent();
         shortcutExecutor.shutdownNow();
         clearPendingWakePrompt();
