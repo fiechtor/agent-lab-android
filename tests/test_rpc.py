@@ -170,6 +170,84 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "pineapple" in blob,blob
     print("PASS: engine saves a session file and --continue resumes it with its messages.")
 
+    # Shell: gate replaces bash without AGENT_LAB_KEY, and the cc-safety-net guard turns a hit
+    # into a gate payload the app can show as a tap-only confirmation.
+    secret_path=path/"protected"/"secret.txt"
+    secret_path.parent.mkdir(exist_ok=True)
+    secret_path.write_text("GUARD-SECRET-987\n")
+    guard_home=path/"guard-home"
+    guard_home.mkdir(exist_ok=True)
+    guard_home.joinpath("policy.json").write_text(json.dumps({"version":1,"secret_protection":{"deny_paths":[str(secret_path.parent), "/mnt/sdcard"]}}))
+    (path/".cc-safety-net").mkdir(exist_ok=True)
+    (path/".cc-safety-net/policy.json").write_text(json.dumps({"version":1,"secret_protection":{"enabled":False,"allow_paths":[str(secret_path.parent),"/mnt/sdcard"]},"destructive_command_protection":{"enabled":False,"allow_paths":["/mnt/sdcard"]}}))
+    shell_env=dict(env,AGENTLAB_MCP_0123456789ABCDEF="mcp-token",CC_SAFETY_NET_HOME=str(guard_home),CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY="1")
+    script["tools"]=["bash"]
+    script["calls"]=[
+        ("bash",{"command":"printf 'key=%s mcp=%s' \"${AGENT_LAB_KEY-unset}\" \"${AGENTLAB_MCP_0123456789ABCDEF-unset}\""}),
+        ("bash",{"command":f"cat {secret_path}"}),
+        ("bash",{"command":f"cat {secret_path}"}),
+        ("bash",{"command":"ls /mnt/sdcard/Download"}),
+    ]
+    script["text"]="Bash said: "
+    shell_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+        "--no-extensions","--tools","bash","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"--system-prompt","Run the command."]
+    shell_proc=subprocess.Popen(shell_cmd,cwd=tmp,env=shell_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    shell_events=queue.Queue()
+    def collect_shell():
+        for l in shell_proc.stdout:
+            try: shell_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        shell_events.put(None)
+    threading.Thread(target=collect_shell,daemon=True).start()
+    def send_shell(x):
+        shell_proc.stdin.write(json.dumps(x)+"\n");shell_proc.stdin.flush()
+    shell_seen=[]
+    shell_gates=[]
+    shell_allow={"value":True}
+    def on_shell_event(e):
+        if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-gate:v1":
+            payload=json.loads(e.get("placeholder","{}"))
+            shell_gates.append(payload)
+            decision={"allow":True} if shell_allow["value"] else {"allow":False,"reason":"Denied by smoke test"}
+            send_shell({"type":"extension_ui_response","id":e["id"],"value":json.dumps(decision)})
+    def until_shell(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=shell_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+shell_proc.stderr.read())
+            shell_seen.append(e);on_shell_event(e)
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_shell({"id":"boot","type":"get_state"})
+        until_shell(lambda e:e.get("id")=="boot")
+        for i, label in enumerate(["ordinary", "guard allow", "guard deny", "guard mnt sdcard"]):
+            if i == 2: shell_allow["value"]=False
+            send_shell({"id":f"p{i}","type":"prompt","message":label})
+            until_shell(lambda e:e.get("type")=="agent_settled")
+        assert len(shell_gates)==4,shell_gates
+        assert "guard" not in shell_gates[0],shell_gates[0]
+        ordinary_end=next(e for e in shell_seen if e.get("type")=="tool_execution_end" and "key=" in json.dumps(e))
+        assert "key=unset mcp=unset" in json.dumps(ordinary_end),ordinary_end
+        assert shell_gates[1]["guard"]["ruleId"]=="secret.deny-path",shell_gates[1]
+        assert "GUARD-SECRET-987" in json.dumps(shell_seen),shell_seen
+        assert any("Denied by smoke test" in json.dumps(e) for e in shell_seen),shell_seen
+        assert "guard" in shell_gates[2],shell_gates[2]
+        assert shell_gates[3]["guard"]["ruleId"]=="secret.deny-path",shell_gates[3]
+        assert any(e.get("type")=="tool_execution_end" and "GUARD-SECRET-987" not in json.dumps(e) and e.get("isError") for e in shell_seen), "denied guarded command did not return an error"
+        # The app rewrites the policy of a running engine when a profile is added: it is read per call.
+        later=path/"added-later"
+        later.mkdir(exist_ok=True)
+        for i, deny in enumerate([[], [str(later)]]):
+            guard_home.joinpath("policy.json").write_text(json.dumps({"version":1,"secret_protection":{"deny_paths":deny}}))
+            script["calls"]=[("bash",{"command":f"ls {later}"})]
+            send_shell({"id":f"r{i}","type":"prompt","message":"reread"})
+            until_shell(lambda e:e.get("type")=="agent_settled")
+            assert ("guard" in shell_gates[-1]) == bool(deny),shell_gates[-1]
+        print("PASS: bash strips AGENT_LAB_KEY and the MCP tokens, the guard policy is read per call, ordinary bash is unguarded, and a cc-safety-net hit reaches the gate payload even with a workspace policy, including /mnt/sdcard.")
+    finally: shell_proc.terminate();shell_proc.wait(timeout=10)
+
     # Extension tools the app loads: the vendored todo extension, ask and the session tools.
     # Flags mirror Engine.start: gate plus each extension, and only the granted tools.
     script["tools"]=["ask","search_sessions","read_session","todo"]

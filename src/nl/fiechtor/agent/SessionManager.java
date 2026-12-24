@@ -156,7 +156,20 @@ final class SessionManager {
         return SessionPaths.isInside(sessionDir(profileId), sessionPath);
     }
 
+    // Tells every engine's command guard which other profiles exist, running ones included.
+    // Returns null, or why the policies could not be written.
+    String publishGuard() {
+        if (app == null || store == null) return null;
+        ArrayList<String> ids = new ArrayList<>();
+        for (Store.Profile p : store.profiles) ids.add(p.id);
+        try {
+            ShellGuard.publish(new File(app.getApplicationInfo().dataDir), app.getFilesDir(), app.getPackageName(), ids);
+            return null;
+        } catch (IOException e) { return String.valueOf(e.getMessage()); }
+    }
+
     private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath) {
+        publishGuard(); // Engine.start writes again and fails the session if the disk refuses.
         SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath);
         runtimes.put(runtime.id, runtime);
         String key = sessionKey(profile.id, sessionPath);
