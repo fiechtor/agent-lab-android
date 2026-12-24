@@ -335,18 +335,22 @@ final class VoiceController {
         Ask.Request a = r == null ? null : r.asks.pending();
         if (c != null) {
             if (confirmReadId != null && confirmReadId.equals(c.id)) {
-                state = VoiceTurns.State.CONFIRMING;
-                reading = false;
-                notice = confirmTapRequired ? "Tap Allow or Deny" : "Tap Allow or Deny, or tap the mic";
+                if (!listening && !reading) {
+                    state = VoiceTurns.State.CONFIRMING;
+                    reading = false;
+                    notice = confirmTapRequired ? "Tap Allow or Deny" : "Tap Allow or Deny, or tap the mic";
+                }
                 render();
             } else onConfirmation(c);
             return;
         }
         if (a != null) {
             if (askReadId != null && askReadId.equals(a.id)) {
-                state = VoiceTurns.State.ASKING;
-                reading = false;
-                notice = "Tap to answer, or use the sheet";
+                if (!listening && !reading) {
+                    state = VoiceTurns.State.ASKING;
+                    reading = false;
+                    notice = "Tap to answer, or use the sheet";
+                }
                 render();
             } else onAsk(a);
             return;
