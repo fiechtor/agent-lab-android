@@ -13,6 +13,12 @@ final class Workspace {
     private static final String UNICODE_SPACES = "[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]";
 
     static String check(String tool, Map<String,String> canonicalArgs, String cwd, String homeDir) {
+        return check(tool, canonicalArgs, cwd, homeDir, Collections.<String>emptyList());
+    }
+
+    // readRoots are the session's own copies of its picked skills: read-only tools may use them too.
+    static String check(String tool, Map<String,String> canonicalArgs, String cwd, String homeDir,
+            Collection<String> readRoots) {
         if (!takesPath(tool)) return null;
         boolean required = requiredPath(tool);
         String raw = null;
@@ -31,7 +37,10 @@ final class Workspace {
             String lexical = resolve(raw, cwd, homeDir);
             String root = new File(cwd).getCanonicalPath();
             String candidate = new File(lexical).getCanonicalPath();
-            if (!within(root, candidate)) return String.format(OUTSIDE, tool);
+            boolean allowed = within(root, candidate);
+            if (!allowed && readsOnly(tool)) for (String extra : readRoots)
+                if (within(new File(extra).getCanonicalPath(), candidate)) allowed = true;
+            if (!allowed) return String.format(OUTSIDE, tool);
         } catch (Exception e) {
             return "Outside the workspace: the " + tool + " path could not be resolved inside this profile's workspace.";
         }
@@ -41,6 +50,10 @@ final class Workspace {
     static boolean takesPath(String tool) {
         return "read".equals(tool) || "write".equals(tool) || "edit".equals(tool)
             || "grep".equals(tool) || "find".equals(tool) || "ls".equals(tool);
+    }
+
+    static boolean readsOnly(String tool) {
+        return "read".equals(tool) || "grep".equals(tool) || "find".equals(tool) || "ls".equals(tool);
     }
 
     static boolean requiredPath(String tool) {

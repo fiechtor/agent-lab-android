@@ -51,7 +51,7 @@ final class Grants {
     private static Tool[] catalog() {
         ArrayList<Tool> out = new ArrayList<>(Arrays.asList(ENGINE));
         for (PhoneTools.Tool t : PhoneTools.CATALOG)
-            out.add(new Tool(t.name, t.area, t.description, t.write, t.write ? Store.GRANT_ASK : Store.GRANT_ALLOW, false));
+            out.add(new Tool(t.name, t.area, t.description, t.write, PhoneTools.defaultLevel(t), false));
         return out.toArray(new Tool[0]);
     }
 
