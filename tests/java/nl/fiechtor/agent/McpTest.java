@@ -60,6 +60,7 @@ public class McpTest {
         setupFiles();
         storeGrants();
         upgrade();
+        storedOtherHeader();
         movedServer();
         renamedByRefresh();
         shownText();
@@ -112,14 +113,15 @@ public class McpTest {
 
     static void headerLines() {
         Map<String,String> stored = headers("Authorization", "Bearer old");
-        Map<String,String> parsed = McpServers.parseHeaders("Authorization: " + McpServers.KEPT + "\n\n X-Key :  a:b \n", stored);
-        equal(headers("Authorization", "Bearer old", "X-Key", "a:b"), parsed, "kept value and new header");
+        equal(stored, McpServers.parseHeaders("\n Authorization : " + McpServers.KEPT + " \n", stored), "kept value");
+        equal(headers("authorization", "Basic a:b"), McpServers.parseHeaders("authorization: Basic a:b", null), "any case");
+        for (String other : new String[]{"X-Api-Key: k", "Cookie: a=b", "Authorization: a\nX-Key: b", "Proxy-Authorization: x"})
+            check(refused(() -> McpServers.parseHeaders(other, null), "only Authorization: " + other).contains("redirects"), "says why");
         refused(() -> McpServers.parseHeaders("Other: " + McpServers.KEPT, stored), "kept value needs a stored one");
         refused(() -> McpServers.parseHeaders("Authorization: " + McpServers.KEPT, null), "nothing stored");
         refused(() -> McpServers.parseHeaders("no colon", null), "needs a colon");
-        refused(() -> McpServers.parseHeaders("A: 1\na: 2", null), "twice");
-        refused(() -> McpServers.parseHeaders("A b: 1", null), "space in name");
-        String message = refused(() -> McpServers.parseHeaders("A: sécret", null), "non-ASCII value");
+        refused(() -> McpServers.parseHeaders("Authorization: 1\nauthorization: 2", null), "twice");
+        String message = refused(() -> McpServers.parseHeaders("Authorization: sécret", null), "non-ASCII value");
         check(!message.contains("sécret"), "the value is not echoed");
     }
 
@@ -132,13 +134,15 @@ public class McpTest {
             + "\"var\":{\"url\":\"https://a/mcp\",\"headers\":{\"Authorization\":\"Bearer ${TOKEN}\"}},"
             + "\"cmd\":{\"url\":\"https://a/mcp\",\"headers\":{\"Authorization\":\"!cat secret\"}},"
             + "\"plain\":{\"url\":\"http://example.com/mcp\"},"
+            + "\"keyed\":{\"url\":\"https://a/mcp\",\"headers\":{\"Authorization\":\"Bearer t\",\"X-Api-Key\":\"secret\"}},"
             + "\"open\":{\"url\":\"https://example.com/mcp\"}}}");
         equal(2, p.servers.size(), "two usable servers");
         equal("Home-Assistant", p.servers.get(0).name, "name made usable");
         equal("Bearer tok", p.servers.get(0).headers.get("Authorization"), "header kept");
         equal("open", p.servers.get(1).name, "server without headers");
-        equal(6, p.skipped.size(), "the rest are reported: " + p.skipped);
+        equal(7, p.skipped.size(), "the rest are reported: " + p.skipped);
         for (String line : p.skipped) check(!line.contains("secret") && !line.contains("TOKEN"), "no values in " + line);
+        check(p.skipped.toString().contains("keyed: Only the Authorization header"), "another header is refused with the reason");
         refused(() -> McpServers.parsePaste("{\"servers\":{}}"), "needs mcpServers");
         refused(() -> McpServers.parsePaste("not json"), "needs JSON");
     }
@@ -318,6 +322,27 @@ public class McpTest {
         equal("café 🙂", McpServers.clean("café 🙂"), "ordinary text stays");
         List<String> found = McpServers.startupProblems("MCP servers need attention:\n  ha: failed: bad\u202etext\u001b[2J");
         check(!found.get(0).contains("\u202e") && !found.get(0).contains("\u001b"), "server errors are cleaned");
+    }
+
+    static void storedOtherHeader() throws Exception {
+        Bytes bytes = new Bytes();
+        Secrets secrets = new Secrets();
+        Store store = load(bytes, secrets);
+        refused(() -> store.addServer("x", "https://a/mcp", headers("X-Api-Key", "k")), "not saved");
+        McpServers.Server saved = store.addServer("ha", "https://a/mcp", headers("Authorization", "Bearer good"));
+        store.setServerTools(saved.id, tools("on"));
+        // As an earlier build could have stored it, next to a good header.
+        Base64.Encoder b64 = Base64.getUrlEncoder().withoutPadding();
+        String key = "mcp." + saved.id + ".headers";
+        bytes.map.put(key, bytes.map.get(key) + "," + b64.encodeToString("X-Api-Key".getBytes()) + ":"
+            + b64.encodeToString("iv".getBytes()) + ":" + b64.encodeToString("terces".getBytes()));
+        McpServers.Server old = load(bytes, secrets).findServer(saved.id);
+        equal("secret", old.headers.get("X-Api-Key"), "the stored header is read");
+        McpServers.Setup setup = McpServers.setup(Arrays.asList(old), Arrays.asList("mcp__ha__on"));
+        check(setup.json == null && setup.env.isEmpty(), "nothing of that server reaches the engine");
+        check(setup.notices.size() == 1 && setup.notices.get(0).contains("Authorization"), "and the chat says why");
+        check(refused(() -> McpClient.listTools("https://127.0.0.1:1/", old.headers, 500), "the app does not send it either")
+            .contains("Authorization"), "refused before any request");
     }
 
     // Data written by the current release has no MCP keys and must read unchanged.

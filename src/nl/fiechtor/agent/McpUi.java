@@ -60,7 +60,7 @@ final class McpUi {
         if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         McpServers.Server existing = id == null ? null : app.store.findServer(id);
         LinearLayout form = app.page(existing == null ? "Add MCP server" : "MCP server", app::showSettings);
-        form.addView(app.text("Streamable HTTP only. Fixed headers; no OAuth.", 14, app.MUTED, false));
+        form.addView(app.text("Streamable HTTP only, with an Authorization header. No OAuth.", 14, app.MUTED, false));
         app.space(form, 18);
         EditText name = app.field(form, "Name", "e.g. home-assistant", existing == null ? "" : existing.name, false);
         EditText url = app.field(form, "URL", "https://example.com/mcp", existing == null ? "" : existing.url, false);
@@ -79,9 +79,10 @@ final class McpUi {
         StringBuilder stored = new StringBuilder();
         if (existing != null) for (String header : existing.headers.keySet())
             stored.append(header).append(": ").append(McpServers.KEPT).append('\n');
-        EditText headers = app.area(form, "Headers, one per line", "Authorization: Bearer …", stored.toString().trim());
+        EditText headers = app.area(form, "Header", "Authorization: Bearer …", stored.toString().trim());
         secretInput(headers);
-        form.addView(app.text("Values are stored using Android Keystore encryption. " + McpServers.KEPT + " keeps the stored value.", 12, app.MUTED, false));
+        form.addView(app.text(McpServers.HEADER_RULE, 12, app.MUTED, false));
+        form.addView(app.text("The value is stored using Android Keystore encryption. " + McpServers.KEPT + " keeps the stored value.", 12, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.button("Save and fetch tools", true, () -> {
             if (app.deleting) { app.toast("Wait for the change to finish"); return; }

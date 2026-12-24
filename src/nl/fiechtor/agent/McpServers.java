@@ -143,7 +143,7 @@ final class McpServers {
             throw new IllegalArgumentException("Enter a full https:// or http:// URL.");
         // The URL is stored and shown in the clear, so nothing secret may travel in it.
         if (u.getRawUserInfo() != null || u.getRawQuery() != null || u.getRawFragment() != null)
-            throw new IllegalArgumentException("Leave user names, passwords, ? and # out of the URL; send a token in a header.");
+            throw new IllegalArgumentException("Leave user names, passwords, ? and # out of the URL; send a token in the Authorization header.");
         if (scheme.equals("http") && !isPrivateAddress(u.getHost()))
             throw new IllegalArgumentException("http:// is only allowed to a private or VPN IP address. Use https:// for anything else.");
         return url;
@@ -175,9 +175,12 @@ final class McpServers {
 
     // ---- headers ----
 
+    // The engine follows redirects. It drops Authorization when one leaves the origin, but carries
+    // every other header along, so no other header may ever hold a token.
+    static final String HEADER_RULE = "Only the Authorization header is allowed: the engine follows redirects and would send any other header on to another address.";
+
     static void checkHeader(String name, String value) {
-        if (name == null || !name.matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+"))
-            throw new IllegalArgumentException("Header names cannot contain spaces or colons.");
+        if (name == null || !name.equalsIgnoreCase("Authorization")) throw new IllegalArgumentException(HEADER_RULE);
         if (value == null || value.isEmpty()) throw new IllegalArgumentException("Header " + name + " needs a value.");
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
@@ -270,7 +273,10 @@ final class McpServers {
             setup.servers.add(server.id);
             String problem = null;
             if (server.keyError) problem = "its stored token is unavailable; enter it again in Settings";
-            else try { checkUrl(server.url); } catch (IllegalArgumentException e) { problem = e.getMessage(); }
+            else try {
+                checkUrl(server.url);
+                for (Map.Entry<String,String> h : server.headers.entrySet()) checkHeader(h.getKey(), h.getValue());
+            } catch (IllegalArgumentException e) { problem = e.getMessage(); }
             if (problem != null) { setup.notices.add(notice(server.name, problem)); continue; }
             LinkedHashMap<String,Object> headers = new LinkedHashMap<>();
             for (Map.Entry<String,String> h : server.headers.entrySet()) {

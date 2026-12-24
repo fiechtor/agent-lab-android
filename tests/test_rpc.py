@@ -310,4 +310,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any("Denied by smoke test" in json.dumps(e) for e in seen),seen
         print("PASS: MCP with -e builtin:mcp declares only the granted tool, sends the header from the environment, passes the gate, names the server that is down and ignores a project mcp.json.")
     finally: proc.terminate();proc.wait(timeout=10);mcp_server.shutdown()
+
+    # The app allows only the Authorization header because the engine follows redirects and drops
+    # just that one when the redirect leaves the origin. An engine bump must not change this.
+    carried=[]
+    class Target(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*a): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            carried.append(self.headers.get("Authorization"))
+            self.send_response(404);self.send_header("Content-Length","0");self.end_headers()
+        do_GET=lambda self:(self.send_response(405),self.send_header("Content-Length","0"),self.end_headers())
+    target=http.server.ThreadingHTTPServer(("127.0.0.1",0),Target)
+    class Redirect(Target):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(307);self.send_header("Location",f"http://127.0.0.1:{target.server_port}/mcp");self.send_header("Content-Length","0");self.end_headers()
+    redirect=http.server.ThreadingHTTPServer(("127.0.0.1",0),Redirect)
+    for s in (target,redirect): threading.Thread(target=s.serve_forever,daemon=True).start()
+    (path/"mcp.json").write_text(json.dumps({"mcpServers":{"moved":{"url":f"http://127.0.0.1:{redirect.server_port}/mcp","headers":{"Authorization":"${AGENTLAB_MCP_TEST}"}}}}))
+    subprocess.run([str(executable),"mcp","list"],cwd=tmp,env=dict(env,AGENTLAB_MCP_TEST="Bearer mcp-token"),capture_output=True,timeout=60)
+    assert carried and set(carried)=={None},carried
+    target.shutdown();redirect.shutdown()
+    print("PASS: the engine drops Authorization on a redirect to another origin.")
 server.shutdown()
