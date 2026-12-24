@@ -261,16 +261,15 @@ public class MainActivity extends Activity {
     private void deliverPendingWakePrompt(){
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
-        if(r.closed||(!r.starting&&!r.ready)){
-            String prompt=pendingWakePrompt;
-            clearPendingWakePrompt();
-            if(composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
+        Launch.Delivery delivery=Launch.delivery(r.closed,r.starting,r.ready,r.historyLoaded);
+        if(delivery==Launch.Delivery.WAIT)return;
+        String prompt=pendingWakePrompt;
+        clearPendingWakePrompt();
+        if(delivery==Launch.Delivery.FILL){
+            if(runtime==r&&composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
             if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
-        if(!r.ready)return;
-        String prompt=pendingWakePrompt;
-        clearPendingWakePrompt();
         boolean waited=sessions.submitPrompt(r,prompt);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
@@ -311,12 +310,10 @@ public class MainActivity extends Activity {
         if(Launch.usesExplicitSession(request)&&sessions.isSessionPath(profile.id,request.sessionPath)){
             next=sessions.openExisting(profile.id,request.sessionPath);
         }else{
-            boolean lastActive=false;
-            if(source==Launch.Source.WAKE_ROUTER){
-                SessionRuntime last=sessions.lastRuntime(profile.id);
-                lastActive=last!=null&&last.isActive();
-            }
-            next=Launch.opensNewWhenBusy(source,lastActive)?sessions.openNew(profile.id):sessions.openForProfile(profile.id);
+            SessionRuntime unsaved=sessions.unsavedActive(profile.id);
+            SessionRuntime last=unsaved!=null?unsaved:sessions.lastRuntime(profile.id);
+            if(Launch.opensNewWhenBusy(source,last!=null&&last.isActive()))next=sessions.openNew(profile.id);
+            else next=unsaved!=null?unsaved:sessions.openForProfile(profile.id);
         }
         if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
         setRuntime(next);

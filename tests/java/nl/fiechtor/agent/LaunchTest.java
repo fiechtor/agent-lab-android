@@ -123,6 +123,13 @@ public class LaunchTest {
         check(!Launch.opensNewWhenBusy(Launch.Source.SHORTCUT, true), "shortcut always opens last session");
         check(!Launch.opensNewWhenBusy(Launch.Source.NOTIFICATION, true), "notification opens its explicit session");
 
+        equal(Launch.Delivery.WAIT, Launch.delivery(false, true, false, false), "prompt waits for the engine");
+        equal(Launch.Delivery.WAIT, Launch.delivery(false, true, false, true), "prompt waits for readiness after history");
+        equal(Launch.Delivery.WAIT, Launch.delivery(false, false, true, false), "prompt waits for the history");
+        equal(Launch.Delivery.SEND, Launch.delivery(false, false, true, true), "prompt is sent with engine and history ready");
+        equal(Launch.Delivery.FILL, Launch.delivery(false, false, false, false), "failed start keeps the prompt in the box");
+        equal(Launch.Delivery.FILL, Launch.delivery(true, false, true, true), "closed session keeps the prompt in the box");
+
         Store store = storeWithProfiles();
         equal(store.findProfileByName("Work").id, Launch.resolve(store, Launch.request(Launch.Source.PUBLIC, "Work", "p", null, null)).id,
             "prompt travels with the resolved profile");
