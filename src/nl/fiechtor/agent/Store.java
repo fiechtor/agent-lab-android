@@ -71,6 +71,7 @@ final class Store {
         final String id;
         String name = "", description = "";
         String currentVersion = "", previousVersion = "", pendingVersion = "";
+        String digest = "", previousDigest = "";
         String pendingName = "", pendingDescription = "", pendingReason = "";
         long pendingTime;
         int nextVersion = 1;
@@ -83,6 +84,7 @@ final class Store {
             Extension e = new Extension(id);
             e.name = name; e.description = description;
             e.currentVersion = currentVersion; e.previousVersion = previousVersion;
+            e.digest = digest; e.previousDigest = previousDigest;
             e.pendingVersion = pendingVersion; e.pendingName = pendingName;
             e.pendingDescription = pendingDescription; e.pendingReason = pendingReason;
             e.pendingTime = pendingTime; e.nextVersion = nextVersion;
@@ -104,6 +106,7 @@ final class Store {
         boolean passed;
         long time;
         final LinkedHashMap<String,String> files = new LinkedHashMap<>();
+        final LinkedHashMap<String,String> values = new LinkedHashMap<>();
     }
     static final class Profile {
         final String id;
@@ -1086,6 +1089,8 @@ final class Store {
             e.description = bytes.get(extensionKey(id, "description"), "");
             e.currentVersion = bytes.get(extensionKey(id, "current"), "");
             e.previousVersion = bytes.get(extensionKey(id, "previous"), "");
+            e.digest = bytes.get(extensionKey(id, "digest"), "");
+            e.previousDigest = bytes.get(extensionKey(id, "previous_digest"), "");
             e.pendingVersion = bytes.get(extensionKey(id, "pending"), "");
             e.pendingName = bytes.get(extensionKey(id, "pending_name"), "");
             e.pendingDescription = bytes.get(extensionKey(id, "pending_desc"), "");
@@ -1160,6 +1165,7 @@ final class Store {
             t.passed = "1".equals(bytes.get(extensionTestKey(name, "passed"), ""));
             t.summary = bytes.get(extensionTestKey(name, "summary"), "");
             t.time = parseLong(bytes.get(extensionTestKey(name, "time"), "0"));
+            t.values.putAll(Extensions.decodeValues(bytes.get(extensionTestKey(name, "values"), ""), secrets));
             extensionTests.put(name, t);
         }
     }
@@ -1170,6 +1176,20 @@ final class Store {
 
     void saveExtensionTest(String name, Map<String,String> files, String settingsDigest,
             boolean passed, String summary, long time) {
+        saveExtensionTestEncoded(name, files, settingsDigest, passed, summary, "", null, time);
+    }
+
+    void saveExtensionTest(String name, Map<String,String> files, String settingsDigest,
+            boolean passed, String summary, Map<String,String> values, long time) throws Exception {
+        LinkedHashMap<String,String> copied = new LinkedHashMap<>();
+        if (values != null) for (Map.Entry<String,String> e : values.entrySet())
+            if (e.getKey() != null && e.getValue() != null) copied.put(e.getKey(), e.getValue());
+        String encoded = copied.isEmpty() ? "" : Extensions.encodeValues(copied, secrets);
+        saveExtensionTestEncoded(name, files, settingsDigest, passed, summary, encoded, copied, time);
+    }
+
+    private void saveExtensionTestEncoded(String name, Map<String,String> files, String settingsDigest,
+            boolean passed, String summary, String encodedValues, Map<String,String> values, long time) {
         if (name == null || name.isEmpty()) throw new IllegalArgumentException("Extension name is missing.");
         ExtensionTest t = new ExtensionTest();
         t.name = name;
@@ -1178,16 +1198,36 @@ final class Store {
         t.passed = passed;
         t.summary = summary == null ? "" : summary;
         t.time = time;
+        if (values != null) t.values.putAll(values);
         Write w = new Write();
         w.put(extensionTestKey(name, "files"), Extensions.encodeHashes(t.files));
         w.put(extensionTestKey(name, "settings"), t.settingsDigest);
         w.put(extensionTestKey(name, "passed"), passed ? "1" : "0");
         w.put(extensionTestKey(name, "summary"), t.summary);
         w.put(extensionTestKey(name, "time"), String.valueOf(t.time));
+        if (encodedValues == null || encodedValues.isEmpty()) w.remove(extensionTestKey(name, "values"));
+        else w.put(extensionTestKey(name, "values"), encodedValues);
         if (!extensionTests.containsKey(name))
             w.put("extension_test_names", joinNames(extensionTests.keySet(), name));
         w.commit(bytes);
         extensionTests.put(name, t);
+    }
+
+    private void removeExtensionTestIn(Write w, String name) {
+        if (name == null || name.isEmpty() || !extensionTests.containsKey(name)) return;
+        for (String field : new String[]{"files", "settings", "passed", "summary", "time", "values"})
+            w.remove(extensionTestKey(name, field));
+        ArrayList<String> remaining = new ArrayList<>(extensionTests.keySet());
+        remaining.remove(name);
+        w.put("extension_test_names", joinNames(remaining, null));
+    }
+
+    void clearExtensionTest(String name) {
+        if (name == null || name.isEmpty() || !extensionTests.containsKey(name)) return;
+        Write w = new Write();
+        removeExtensionTestIn(w, name);
+        w.commit(bytes);
+        extensionTests.remove(name);
     }
 
     private void readProfileExtensions(Profile profile) {
@@ -1251,6 +1291,8 @@ final class Store {
         w.put(extensionKey(e.id, "description"), e.description == null ? "" : e.description);
         w.put(extensionKey(e.id, "current"), e.currentVersion == null ? "" : e.currentVersion);
         w.put(extensionKey(e.id, "previous"), e.previousVersion == null ? "" : e.previousVersion);
+        w.put(extensionKey(e.id, "digest"), e.digest == null ? "" : e.digest);
+        w.put(extensionKey(e.id, "previous_digest"), e.previousDigest == null ? "" : e.previousDigest);
         w.put(extensionKey(e.id, "pending"), e.pendingVersion == null ? "" : e.pendingVersion);
         w.put(extensionKey(e.id, "pending_name"), e.pendingName == null ? "" : e.pendingName);
         w.put(extensionKey(e.id, "pending_desc"), e.pendingDescription == null ? "" : e.pendingDescription);
@@ -1267,6 +1309,7 @@ final class Store {
     private void copyExtensionFields(Extension from, Extension to) {
         to.name = from.name; to.description = from.description;
         to.currentVersion = from.currentVersion; to.previousVersion = from.previousVersion;
+        to.digest = from.digest; to.previousDigest = from.previousDigest;
         to.pendingVersion = from.pendingVersion; to.pendingName = from.pendingName;
         to.pendingDescription = from.pendingDescription; to.pendingReason = from.pendingReason;
         to.pendingTime = from.pendingTime; to.nextVersion = from.nextVersion;
@@ -1333,7 +1376,7 @@ final class Store {
         for (Extension e : extensions) if (!e.id.equals(id)) remaining.add(e);
         HashSet<String> ownTools = new HashSet<>(existing.tools);
         Write w = new Write();
-        for (String field : new String[]{"name", "description", "current", "previous", "pending", "pending_name",
+        for (String field : new String[]{"name", "description", "current", "previous", "digest", "previous_digest", "pending", "pending_name",
                 "pending_desc", "pending_reason", "pending_time", "next_version", "rejected_name",
                 "rejected_reason", "rejected_note", "rejected_time", "tools"})
             w.remove(extensionKey(id, field));
@@ -1363,9 +1406,37 @@ final class Store {
             LinkedHashSet<String> next = new LinkedHashSet<>(Arrays.asList(bytes.get(profileExtensionsKey(profileId), "").split(",")));
             if (next.remove(id)) w.put(profileExtensionsKey(profileId), String.join(",", next));
         }
+        String testName = existing.name == null ? "" : existing.name;
+        removeExtensionTestIn(w, testName);
         w.commit(bytes);
         for (Runnable r : apply) r.run();
+        extensionTests.remove(testName);
         extensions.remove(existing);
+        return existing;
+    }
+
+    // Saves an approved extension record and its merged shared settings in one commit.
+    Extension saveApprovedExtension(Extension desired, String settingsName, Map<String,String> values,
+            boolean clearTest) throws Exception {
+        Extension existing = findExtension(desired.id);
+        if (existing == null) throw new IllegalArgumentException("Extension not found.");
+        LinkedHashMap<String,String> next = new LinkedHashMap<>();
+        if (values != null) for (Map.Entry<String,String> e : values.entrySet())
+            if (e.getKey() != null && e.getValue() != null) next.put(e.getKey(), e.getValue());
+        String encoded = next.isEmpty() ? "" : Extensions.encodeValues(next, secrets);
+        Write w = new Write();
+        putExtensionFields(w, desired);
+        if (settingsName != null && !settingsName.isEmpty()) {
+            if (encoded.isEmpty()) w.remove(extensionSettingsKey(settingsName));
+            else w.put(extensionSettingsKey(settingsName), encoded);
+            if (!extensionSettings.containsKey(settingsName) && !next.isEmpty())
+                w.put("extension_settings_names", joinNames(extensionSettings.keySet(), settingsName));
+        }
+        if (clearTest) removeExtensionTestIn(w, settingsName);
+        w.commit(bytes);
+        copyExtensionFields(desired, existing);
+        if (settingsName != null && !settingsName.isEmpty()) extensionSettings.put(settingsName, next);
+        if (clearTest) extensionTests.remove(settingsName);
         return existing;
     }
 
@@ -1436,7 +1507,7 @@ final class Store {
             if (id.isEmpty() || findProposal(id) != null) continue;
             String data = bytes.get(proposalKey(id, "data"), "");
             if (data.isEmpty()) continue;
-            try { proposals.add(Proposals.decode(id, data)); }
+            try { proposals.add(Proposals.decode(this, id, data)); }
             catch (RuntimeException ignored) {}
         }
     }

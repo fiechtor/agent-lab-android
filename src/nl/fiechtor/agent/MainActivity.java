@@ -455,6 +455,7 @@ public class MainActivity extends Activity {
     TextView heading(String s){TextView t=text(s.toUpperCase(Locale.ROOT),11,MUTED,true);t.setLetterSpacing(.08f);pad(t,2,10);return t;}
     void alert(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
     private void base(){
+        if(extensionsUi!=null)extensionsUi.onScreenReplaced();
         if(voice!=null)voice.clearViews();
         frame=new FrameLayout(this);frame.setBackgroundColor(BG);
         frame.setOnApplyWindowInsetsListener((v,insets)->{

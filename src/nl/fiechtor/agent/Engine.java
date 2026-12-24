@@ -138,7 +138,11 @@ final class Engine {
         // Copies left by sessions of an earlier app process. Done once, before this process makes any.
         if(!sweptSkillCopies){
             File[] profiles=new File(data,"files/profiles").listFiles();
-            if(profiles!=null)for(File profile:profiles)Quarantine.deleteTree(new File(profile,"skills"));
+            if(profiles!=null)for(File profile:profiles){
+                Quarantine.deleteTree(new File(profile,"skills"));
+                Quarantine.deleteTree(new File(profile,"extensions"));
+                Quarantine.deleteTree(new File(profile,"home/.pi/agent/extension-settings.json"));
+            }
             sweptSkillCopies=true;
         }
         dns();
@@ -320,20 +324,16 @@ final class Engine {
                             + " but the extension did not register " + (status.missing.size() == 1 ? "it" : "them") + ".";
                     } else {
                         passed = false;
-                        summary = "Failed to load: " + (status.error.isEmpty() ? "unknown error." : status.error);
+                        summary = "The extension failed to load.";
                     }
                 } else {
                     passed = false;
                     summary = answered ? "The test process ended without reporting a result."
                         : "The test process did not report a result in 20 seconds.";
-                    String extra;
-                    synchronized (stderr) { extra = stderr.toString().trim(); }
-                    if (!extra.isEmpty()) summary += " " + (extra.length() > 800 ? extra.substring(0, 800) : extra);
                 }
             } catch (Throwable e) {
                 passed = false;
-                summary = "The test process could not run: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                summary = "The test process could not run.";
             } finally {
                 if (test != null) removeTree(test);
             }
@@ -394,6 +394,7 @@ final class Engine {
                 File root=new File(new File(prefix.getParentFile(),"profiles"),safeId(cfg.profileId));
                 File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
+                new File(agent,"extension-settings.json").delete();
                 WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
                 File files=prefix.getParentFile();
                 ShellGuard.publish(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),Collections.singletonList(cfg.profileId));
@@ -445,7 +446,7 @@ final class Engine {
                 if(extensions!=null&&!extensions.copied.isEmpty()){
                     File extLoader=new File(agent,"extloader.js");
                     copy("extloader.js",extLoader);
-                    File settingsFile=new File(agent,"extension-settings.json");
+                    File settingsFile=extensions.settingsFile();
                     ArrayList<Extensions.SettingsSection> sections=new ArrayList<>();
                     for(ExtensionLibrary.Runtime ext:cfg.extensions)
                         sections.add(new Extensions.SettingsSection(ext.name,ext.settingsJson));

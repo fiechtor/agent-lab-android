@@ -443,6 +443,21 @@ final class Extensions {
         return out;
     }
 
+    // Stable content digest of every readable file in an extension tree, used to verify the
+    // approved copy before a session runs it.
+    static String treeDigest(File root) throws IOException {
+        if (root == null || !root.isDirectory() || Files.isSymbolicLink(root.toPath()))
+            throw new IOException("The approved extension folder is missing.");
+        StringBuilder b = new StringBuilder();
+        for (String path : Skills.listFiles(root)) {
+            File file = new File(root, path);
+            if (!Skills.isRegularFile(file)) throw new IOException("The approved extension contains an invalid file: " + path);
+            b.append(path.length()).append(':').append(path).append(':')
+                .append(Skills.sha256(file)).append('\n');
+        }
+        return sha256(b.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
     static ArrayList<Skills.Change> changedPaths(Map<String,String> before, Map<String,String> after) {
         LinkedHashMap<String,String> oldMap = before == null ? new LinkedHashMap<String,String>() : new LinkedHashMap<>(before);
         LinkedHashMap<String,String> newMap = after == null ? new LinkedHashMap<String,String>() : new LinkedHashMap<>(after);
@@ -541,6 +556,9 @@ final class Extensions {
         long total = 0;
         for (String path : files) {
             String shown = Proposals.visibleText(path);
+            if (path.equals("node_modules") || path.startsWith("node_modules/")
+                    || path.contains("/node_modules/"))
+                return "Extensions cannot include node_modules or third-party packages: " + shown;
             Skills.PreviewText preview = Skills.previewFile(new File(extensionRoot, path));
             if (preview.oversize)
                 return "Extension file is too large to review (over " + Skills.PREVIEW_LIMIT + " bytes): " + shown;
@@ -549,6 +567,30 @@ final class Extensions {
             total += preview.size;
             if (total > Skills.MAX_PENDING_BYTES)
                 return "The extension files are too large to review (over " + Skills.MAX_PENDING_BYTES + " bytes in total), at " + shown + ".";
+            if (path.equals("package.json") || path.endsWith("/package.json")) {
+                String problem = packageDependenciesProblem(new File(extensionRoot, path));
+                if (problem != null) return problem;
+            }
+        }
+        return null;
+    }
+
+    private static String packageDependenciesProblem(File file) {
+        Object parsed;
+        try {
+            parsed = Json.object(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return "package.json could not be read as a JSON object.";
+        }
+        if (!(parsed instanceof Map)) return "package.json must be a JSON object.";
+        Map<?,?> root = (Map<?,?>) parsed;
+        for (String key : new String[]{"dependencies", "devDependencies", "optionalDependencies",
+                "peerDependencies", "bundledDependencies", "bundleDependencies"}) {
+            Object value = root.get(key);
+            if (value instanceof Map && !((Map<?,?>) value).isEmpty())
+                return "Extensions cannot declare third-party packages in package.json (" + key + ").";
+            if (value instanceof List && !((List<?>) value).isEmpty())
+                return "Extensions cannot declare third-party packages in package.json (" + key + ").";
         }
         return null;
     }
@@ -560,6 +602,27 @@ final class Extensions {
             File newFile = newRoot == null ? null : new File(newRoot, change.path);
             out.add(new Skills.FilePreview(change.type, change.path,
                 Skills.previewFile(oldFile), Skills.previewFile(newFile)));
+        }
+        return out;
+    }
+
+    // All readable draft file previews, computed off the UI thread.
+    static LinkedHashMap<String,Skills.PreviewText> filePreviews(File root) {
+        LinkedHashMap<String,Skills.PreviewText> out = new LinkedHashMap<>();
+        for (String path : Skills.listFiles(root)) out.put(path, Skills.previewFile(new File(root, path)));
+        return out;
+    }
+
+    // Draft files to show on the test prompt: readable current contents for added and changed paths.
+    static List<Skills.FilePreview> draftPreviews(List<Skills.Change> changes,
+            Map<String,Skills.PreviewText> previews) {
+        ArrayList<Skills.FilePreview> out = new ArrayList<>();
+        if (changes == null) return out;
+        Skills.PreviewText absent = new Skills.PreviewText(false, false, false, false, 0, null);
+        for (Skills.Change change : changes) {
+            Skills.PreviewText now = "removed".equals(change.type) ? null
+                : (previews == null ? null : previews.get(change.path));
+            out.add(new Skills.FilePreview(change.type, change.path, absent, now == null ? absent : now));
         }
         return out;
     }

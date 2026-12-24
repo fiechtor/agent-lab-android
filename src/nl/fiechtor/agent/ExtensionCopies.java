@@ -22,6 +22,9 @@ final class ExtensionCopies {
 
     private ExtensionCopies(File dir) { this.dir = dir; }
 
+    // The decrypted settings live only in this per-session copy tree and are deleted with it.
+    File settingsFile() { return new File(dir, ".extension-settings.json"); }
+
     // Call off the UI thread. An extension that cannot be copied is left out with a notice.
     static ExtensionCopies make(List<ExtensionLibrary.Runtime> sources, File dir) {
         ExtensionCopies out = new ExtensionCopies(dir);
@@ -35,6 +38,9 @@ final class ExtensionCopies {
                 if (!Skills.isRegularFile(entry))
                     throw new IOException("index.js is missing.");
                 Extensions.Manifest manifest = Extensions.inspect(to);
+                if (source.digest == null || source.digest.isEmpty()
+                        || !source.digest.equals(Extensions.treeDigest(to)))
+                    throw new IOException("The copied files did not match the approved version.");
                 out.copied.add(new Copied(name, to, entry, manifest));
             } catch (IOException | RuntimeException e) {
                 out.notices.add("Extension " + McpServers.clean(name)
