@@ -1,5 +1,6 @@
 package nl.fiechtor.agent;
 
+import android.graphics.Typeface;
 import android.text.InputType;
 import android.view.View;
 import java.io.File;
@@ -61,20 +62,20 @@ final class ApprovalsUi {
         new Thread(() -> {
             String error = null;
             Skills.VersionInfo info = null;
-            List<Skills.Change> changes = null;
+            List<Skills.FilePreview> previews = null;
             try {
                 File versionDir = library.versionDir(skillId, shownVersion);
                 info = Skills.readVersionInfo(versionDir);
                 File pendingDir = Skills.skillDirOf(versionDir);
                 File before = currentVersion.isEmpty() ? null
                     : Skills.skillDirOf(library.versionDir(skillId, currentVersion));
-                changes = Skills.diff(before, pendingDir);
+                previews = Skills.reviewChanges(before, pendingDir);
             } catch (Exception ex) {
                 error = message(ex);
             }
             final String failure = error;
             final Skills.VersionInfo loadedInfo = info;
-            final List<Skills.Change> loadedChanges = changes;
+            final List<Skills.FilePreview> loadedPreviews = previews;
             SessionManager.INSTANCE.main.post(() -> {
                 if (app.isDestroyed() || app.frame != screen) return;
                 if (!stillPending(skillId, shownVersion)) {
@@ -87,7 +88,7 @@ final class ApprovalsUi {
                     app.showSettings();
                     return;
                 }
-                buildSkillApproval(form, skillId, shownVersion, loadedInfo, loadedChanges, library);
+                buildSkillApproval(form, skillId, shownVersion, loadedInfo, loadedPreviews, library);
             });
         }, "skill-review").start();
     }
@@ -98,35 +99,43 @@ final class ApprovalsUi {
     }
 
     private void buildSkillApproval(LinearLayout form, final String skillId, final String shownVersion,
-            Skills.VersionInfo info, List<Skills.Change> changes, final SkillLibrary library) {
+            Skills.VersionInfo info, List<Skills.FilePreview> previews, final SkillLibrary library) {
         Store.Skill live = app.store.findSkill(skillId);
         if (live == null || info == null) { app.showSettings(); return; }
         form.removeAllViews();
         form.addView(app.text("Approve skill", 22, app.WHITE, true));
         app.space(form, 6);
         form.addView(app.text("Skill", 11, app.MUTED, true));
-        form.addView(app.text(info.name, 19, app.WHITE, true));
+        form.addView(app.text(Proposals.visibleText(info.name), 19, app.WHITE, true));
         app.space(form, 4);
-        form.addView(app.text(McpServers.clean(info.description), 14, app.MUTED, false));
+        form.addView(app.text(Proposals.visibleText(info.description), 14, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading("Builder's reason"));
-        form.addView(app.text(McpServers.clean(live.pendingReason), 15, app.WHITE, false));
+        form.addView(app.text(Proposals.visibleText(live.pendingReason), 15, app.WHITE, false));
         app.space(form, 14);
         form.addView(app.heading("Tools added"));
         form.addView(app.text("None. A skill adds instructions and scripts, not tools.", 14, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading("Files"));
-        if (changes == null || changes.isEmpty()) {
+        if (previews == null || previews.isEmpty()) {
             form.addView(app.text("No file changes.", 14, app.MUTED, false));
             app.space(form, 8);
         } else {
-            for (Skills.Change change : changes) {
-                String verb = "added".equals(change.type) ? "Added" : "removed".equals(change.type) ? "Removed" : "Changed";
-                int color = "added".equals(change.type) ? app.GREEN : "removed".equals(change.type) ? app.RED : app.WHITE;
-                form.addView(app.text(verb + " · " + McpServers.clean(change.path), 13, color, false));
+            for (Skills.FilePreview preview : previews) {
+                String verb = "added".equals(preview.type) ? "Added" : "removed".equals(preview.type) ? "Removed" : "Changed";
+                int color = "added".equals(preview.type) ? app.GREEN : "removed".equals(preview.type) ? app.RED : app.WHITE;
+                form.addView(app.text(verb + " · " + Proposals.visibleText(preview.path), 13, color, true));
                 app.space(form, 4);
+                if ("removed".equals(preview.type)) {
+                    addFileSide(form, "Old", preview.oldText);
+                } else if ("added".equals(preview.type)) {
+                    addFileSide(form, "New", preview.newText);
+                } else {
+                    addFileSide(form, "Old", preview.oldText);
+                    addFileSide(form, "New", preview.newText);
+                }
+                app.space(form, 10);
             }
-            app.space(form, 8);
         }
         form.addView(app.heading("Last test run"));
         form.addView(app.text("Skills get no test run. Read the files above before approving.", 14, app.MUTED, false));
@@ -190,6 +199,94 @@ final class ApprovalsUi {
         form.addView(reject);
     }
 
+    private void addFileSide(LinearLayout form, String label, Skills.PreviewText side) {
+        if (side == null || !side.present) return;
+        form.addView(app.text(label, 11, app.MUTED, true));
+        app.space(form, 3);
+        if (!side.shown) {
+            TextView note = app.text(side.note(), 13, app.AMBER, false);
+            note.setLineSpacing(app.dp(1), 1f);
+            form.addView(note);
+            app.space(form, 8);
+            return;
+        }
+        String shown = Proposals.visibleText(side.text);
+        if (shown.isEmpty()) shown = "(empty file)";
+        TextView content = app.text(shown, 12, app.WHITE, false);
+        content.setTypeface(Typeface.MONOSPACE);
+        content.setTextIsSelectable(true);
+        content.setLineSpacing(app.dp(1), 1f);
+        content.setBackground(app.shape(app.BG, app.LINE, 8));
+        app.pad(content, 10, 8);
+        form.addView(content);
+        app.space(form, 8);
+    }
+
+    private void addDetail(LinearLayout card, String label, String value) {
+        card.addView(app.text(label, 11, app.MUTED, true));
+        app.space(card, 3);
+        TextView detail = app.text(value == null || value.isEmpty() ? "(empty)" : value, 12, app.WHITE, false);
+        detail.setTypeface(Typeface.MONOSPACE);
+        detail.setTextIsSelectable(true);
+        detail.setLineSpacing(app.dp(1), 1f);
+        detail.setBackground(app.shape(app.BG, app.LINE, 8));
+        app.pad(detail, 8, 6);
+        card.addView(detail);
+        app.space(card, 6);
+    }
+
+    private String providerText(Store store, String providerId) {
+        Store.Provider p = store == null ? null : store.findProvider(providerId);
+        return Proposals.visibleText(p == null ? String.valueOf(providerId) : p.preset + " (" + p.id + ")");
+    }
+
+    private String ruleArgsText(Proposals.Change c) {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> entry : c.args.entrySet()) {
+            if (b.length() > 0) b.append('\n');
+            b.append(entry.getKey()).append(" = ").append(Proposals.ruleValueText(entry.getValue()));
+        }
+        return b.toString();
+    }
+
+    private void addChangeDetails(LinearLayout card, Proposals.Change c) {
+        Store store = app.store;
+        if (Proposals.CREATE_PROFILE.equals(c.type)) {
+            addDetail(card, "Profile settings", providerText(store, c.provider) + " · model "
+                + Proposals.visibleText(c.model) + " · thinking " + Proposals.visibleText(c.thinking));
+            addDetail(card, "System prompt", Proposals.visibleText(c.systemPrompt));
+            addDetail(card, "Initial grants (ordinary defaults)", Proposals.defaultGrantsText());
+        } else if (Proposals.EDIT_PROFILE.equals(c.type)) {
+            Store.Profile current = store == null ? null : store.findProfile(c.profile);
+            if (current != null) {
+                if (c.has("name")) {
+                    addDetail(card, "Old name", Proposals.visibleText(current.name));
+                    addDetail(card, "New name", Proposals.visibleText(c.name));
+                }
+                if (c.has("systemPrompt")) {
+                    addDetail(card, "Old system prompt", Proposals.visibleText(current.systemPrompt));
+                    addDetail(card, "New system prompt", Proposals.visibleText(c.systemPrompt));
+                }
+                if (c.has("provider")) {
+                    addDetail(card, "Old provider", providerText(store, current.providerId));
+                    addDetail(card, "New provider", providerText(store, c.provider));
+                }
+                if (c.has("model")) {
+                    addDetail(card, "Old model", Proposals.visibleText(current.model));
+                    addDetail(card, "New model", Proposals.visibleText(c.model));
+                }
+                if (c.has("thinking")) {
+                    addDetail(card, "Old thinking", Proposals.visibleText(current.thinking));
+                    addDetail(card, "New thinking", Proposals.visibleText(c.thinking));
+                }
+            } else if (c.has("systemPrompt")) {
+                addDetail(card, "New system prompt", Proposals.visibleText(c.systemPrompt));
+            }
+        } else if (Proposals.ADD_RULE.equals(c.type) || Proposals.DELETE_RULE.equals(c.type)) {
+            addDetail(card, "Full rule arguments", ruleArgsText(c));
+        }
+    }
+
     // ---- proposal checklist screen ----
 
     void showProposal(final String id) {
@@ -207,7 +304,7 @@ final class ApprovalsUi {
             13, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading("Builder's reason"));
-        TextView reason = app.text(McpServers.clean(p.reason), 15, app.WHITE, false);
+        TextView reason = app.text(Proposals.visibleText(p.reason), 15, app.WHITE, false);
         reason.setLineSpacing(app.dp(2), 1f);
         form.addView(reason);
         app.space(form, 16);
@@ -274,6 +371,7 @@ final class ApprovalsUi {
                     riskText.setLineSpacing(app.dp(1), 1f);
                     card.addView(riskText);
                 }
+                addChangeDetails(card, c);
                 if (!c.dependsOn.isEmpty()) {
                     card.addView(app.text("Depends on: " + Proposals.dependencyLabel(proposal, i), 12, app.MUTED, false));
                 }

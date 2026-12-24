@@ -25,9 +25,11 @@ public class BuilderTest {
     static final class Bytes implements Store.Bytes {
         final LinkedHashMap<String,String> map = new LinkedHashMap<>();
         int commits = 0;
+        int failAtCommit = -1;
         public String get(String key, String def) { return map.containsKey(key) ? map.get(key) : def; }
         public void commit(Map<String,String> puts, Set<String> removals) {
             commits++;
+            if (commits == failAtCommit) throw new IllegalStateException("commit failed");
             for (String k : removals) map.remove(k);
             map.putAll(puts);
         }
@@ -71,6 +73,7 @@ public class BuilderTest {
         File tmp = Files.createTempDirectory("agentlab-builder-test").toFile();
         try {
             builderProfile();
+            upgradeExistingBuilderName(tmp);
             builderToolsAndWorkspace(tmp);
             proposalValidation(tmp);
             proposalDescriptionsAndDependencies(tmp);
@@ -139,6 +142,51 @@ public class BuilderTest {
         check(rejected, "another profile cannot take the Builder name");
         check(reloaded.activeProfile() != null && !Builder.isBuiltin(reloaded.activeProfile()),
             "Builder never takes over the default active profile");
+    }
+
+    static void upgradeExistingBuilderName(File tmp) throws Exception {
+        Bytes bytes = new Bytes();
+        bytes.map.put("schema", "3");
+        bytes.map.put("provider_ids", "p");
+        bytes.map.put("provider.p.preset", "Custom");
+        bytes.map.put("provider.p.base", "https://a/v1");
+        bytes.map.put("profile_ids", "f,g");
+        bytes.map.put("profile.f.name", "Builder");
+        bytes.map.put("profile.f.prompt", "Keep me");
+        bytes.map.put("profile.f.provider", "p");
+        bytes.map.put("profile.f.model", "m");
+        bytes.map.put("profile.g.name", "Other");
+        bytes.map.put("profile.g.provider", "p");
+        bytes.map.put("profile.g.model", "m2");
+        bytes.map.put("active_profile", "f");
+        Store store = load(bytes);
+        Store.Profile built = store.findProfile(Builder.ID);
+        check(built != null, "upgrade adds the built-in Builder");
+        Store.Profile existing = store.findProfile("f");
+        check(existing != null, "existing profile survives");
+        equal("Builder (2)", existing.name, "existing user profile named Builder is renamed to a free name");
+        equal("Keep me", existing.systemPrompt, "renamed existing profile keeps its prompt");
+        equal("m", existing.model, "renamed existing profile keeps its model");
+        equal("f", store.activeProfileId, "renamed existing profile stays active");
+        equal("p", built.providerId, "built-in Builder takes the provider");
+        equal(Builder.DEFAULT_PROMPT, built.systemPrompt, "built-in Builder keeps its own default prompt");
+        store.updateProfile("f", "Builder (2)", "Keep me", "p", "m3", "high");
+        Store again = load(bytes);
+        equal("Builder (2)", again.findProfile("f").name, "renamed profile can be saved");
+        equal("m3", again.findProfile("f").model, "saved change persists");
+        equal(Builder.NAME, again.findProfile(Builder.ID).name, "built-in Builder still holds its fixed name");
+        // Another existing collision gets the next free suffix.
+        Bytes second = new Bytes();
+        second.map.put("schema", "3");
+        second.map.put("provider_ids", "p");
+        second.map.put("profile_ids", "f1,f2");
+        for (String id : new String[]{"f1", "f2"}) {
+            second.map.put("profile." + id + ".name", id.equals("f1") ? "builder" : "Builder (2)");
+            second.map.put("profile." + id + ".provider", "p");
+            second.map.put("profile." + id + ".model", "m");
+        }
+        Store renamed = load(second);
+        equal("builder (3)", renamed.findProfile("f1").name, "lowercase builder collision skips taken (2) and gets (3)");
     }
 
     static void builderToolsAndWorkspace(File tmp) throws Exception {
@@ -259,6 +307,49 @@ public class BuilderTest {
         )), "empty edit refused");
 
         // Rules can target a tool on a new profile with the default Ask grant (write).
+        // MCP tools must belong to a server this profile picks, including picks made in the proposal.
+        store.setServerTools(server.id, Arrays.asList(new McpServers.Tool("forecast", "Forecast a place")));
+        store.setProfileServers(work.id, Arrays.asList(server.id));
+        Proposals.Proposal mcpGood = Proposals.create(store, "MCP grant", Arrays.<Object>asList(
+            change("set_grant", "profile", "Work", "tool", "mcp__ha__forecast", "level", "ask")));
+        equal(1, mcpGood.changes.size(), "grant on a picked server's tool is accepted");
+        Proposals.Proposal mcpNew = Proposals.create(store, "MCP new", Arrays.<Object>asList(
+            change("create_profile", "name", "MCP New", "provider", provider.id, "model", "m"),
+            change("pick_server", "profile", "MCP New", "server", "ha"),
+            change("set_grant", "profile", "MCP New", "tool", "mcp__ha__forecast", "level", "ask"),
+            change("add_rule", "profile", "MCP New", "tool", "mcp__ha__forecast",
+                "args", map("place", "home"))));
+        equal(4, mcpNew.changes.size(), "MCP grant and rule on a server picked in the same proposal are accepted");
+        refused(() -> Proposals.create(store, "Bad MCP", Arrays.<Object>asList(
+            change("set_grant", "profile", "Work", "tool", "mcp__nope__tool", "level", "ask")
+        )), "unknown MCP tool refused").contains("MCP server");
+        store.setGrant(work.id, "mcp__ha__forecast", "ask");
+        refused(() -> Proposals.create(store, "Bad unpick", Arrays.<Object>asList(
+            change("unpick_server", "profile", "Work", "server", "ha"),
+            change("add_rule", "profile", "Work", "tool", "mcp__ha__forecast", "args", map("place", "home"))
+        )), "rule after unpicking its server refused").contains("MCP server");
+        store.addProfile("Temp", "", provider.id, "m4", "medium");
+        refused(() -> Proposals.create(store, "Double rename", Arrays.<Object>asList(
+            change("edit_profile", "profile", "Work", "name", "Same Name"),
+            change("edit_profile", "profile", "Temp", "name", "Same Name")
+        )), "two renames to one name refused").contains("two profiles");
+        refused(() -> Proposals.create(store, "Conflict server", Arrays.<Object>asList(
+            change("pick_server", "profile", "Work", "server", "ha"),
+            change("unpick_server", "profile", "Work", "server", "ha")
+        )), "picking and unpicking a server refused");
+        refused(() -> Proposals.create(store, "Conflict skill", Arrays.<Object>asList(
+            change("pick_skill", "profile", "Work", "skill", "writer"),
+            change("unpick_skill", "profile", "Work", "skill", "writer")
+        )), "picking and unpicking a skill refused");
+
+        // Visible text keeps line breaks and shows hidden characters instead of dropping them.
+        equal("a\\u202eb\nc", Proposals.visibleText("a\u202eb\nc"), "hidden bidi char is shown as an escape");
+        equal("line1\nline2", Proposals.ruleValueText(Grants.canonical("line1\nline2")), "rule value text keeps line breaks");
+        check(Proposals.ruleValueText(Grants.canonical("a\u202eb")).contains("\\u202e"), "rule value shows hidden characters");
+        check(Proposals.defaultGrantsText().contains("read Allow"), "default grants text lists read Allow");
+        check(Proposals.defaultGrantsText().contains("write Ask"), "default grants text lists write Ask");
+        check(!Proposals.defaultGrantsText().contains("bash"), "default grants text does not list bash");
+
         Proposals.Proposal defaultRule = Proposals.create(store, "Default rule", Arrays.<Object>asList(
             change("create_profile", "name", "Fresh", "provider", "OpenRouter", "model", "m3"),
             change("add_rule", "profile", "Fresh", "tool", "write", "args", map("path", "a.txt"))
@@ -319,7 +410,7 @@ public class BuilderTest {
         check(withoutCreate.contains(3) && withoutCreate.contains(4), "existing profile changes remain");
 
         check(Proposals.describe(p.changes.get(0), store).contains("New"), "create description names profile");
-        check(Proposals.describe(p.changes.get(2), store).contains("Runs without asking"), "rule description says when it runs");
+        check(Proposals.describe(p.changes.get(2), store).contains("write rule"), "rule description names tool and rule");
         check(Proposals.describe(p.changes.get(4), store).contains("Temp"), "delete description names profile");
         check(Proposals.describe(p.changes.get(7), store).contains("writer"), "remove skill description names skill");
         check(Proposals.risk(p.changes.get(2), store) != null, "rule is marked risky");
@@ -499,6 +590,32 @@ public class BuilderTest {
         check(!store.checkName("Builder").isEmpty(), "checkName still works");
         refused(() -> Proposals.apply(store, library, quarantine, p, all, null),
             "reapplying a consumed proposal fails validation");
+
+        // A mid-apply commit failure carries the changes already made, including session restarts.
+        Bytes failing = new Bytes();
+        Store failStore = load(failing);
+        Store.Provider failProvider = failStore.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk");
+        Store.Profile failWork = failStore.addProfile("FailWork", "Old", failProvider.id, "m", "medium", Grants.defaultGrants());
+        Proposals.Proposal failProposal = Proposals.create(failStore, "Fail midway", Arrays.<Object>asList(
+            change("edit_profile", "profile", "FailWork", "systemPrompt", "Half applied"),
+            change("set_grant", "profile", "FailWork", "tool", "read", "level", "off"),
+            change("add_rule", "profile", "FailWork", "tool", "write", "args", map("path", "x.txt"))
+        ));
+        failing.failAtCommit = failing.commits + 3;
+        String failError = "";
+        Proposals.Result partial = null;
+        try {
+            Proposals.apply(failStore, library, quarantine, failProposal,
+                new LinkedHashSet<>(Arrays.asList(0, 1, 2)), null);
+        } catch (Proposals.ApplyError ex) {
+            failError = ex.getMessage();
+            partial = ex.partial;
+        }
+        check(failError.contains("commit failed"), "apply error carries the commit error");
+        check(partial != null, "apply error carries partial result");
+        check(partial.changedProfiles.contains(failWork.id), "partial result lists changed profile");
+        check(partial.restartProfiles.contains(failWork.id), "partial result lists restarts already applied");
+        equal("Half applied", failStore.findProfile(failWork.id).systemPrompt, "earlier change is applied before the failure");
     }
 
     static void pendingSkillPlans(File tmp) throws Exception {
@@ -544,6 +661,27 @@ public class BuilderTest {
         library.rejectPending(first.desired.id, "");
         equal(0, library.pending().size(), "rejected race pending leaves the list");
 
+        // A rejection note reaches the next submission of that skill and is then consumed.
+        File noteSrc = skill(tempDir(tmp, "note-src"), "note-skill", "note-skill", "Needs work", "Body");
+        SkillLibrary.Staged noteStage = library.stage(noteSrc, "note-skill");
+        SkillLibrary.PendingSave notePlan = library.planPending("", noteStage, "first try");
+        notePlan.place();
+        Store.Skill notePending = notePlan.commit();
+        notePlan.cleanUp();
+        library.rejectPending(notePending.id, "Please add examples");
+        File noteSrc2 = skill(tempDir(tmp, "note-src2"), "note-skill", "note-skill", "Fixed", "Body with examples");
+        SkillLibrary.Staged noteStage2 = library.stage(noteSrc2, "note-skill");
+        SkillLibrary.PendingSave notePlan2 = library.planPending("", noteStage2, "second try");
+        check(notePlan2.rejectionNotice.contains("Please add examples"), "next submission carries the rejection note: " + notePlan2.rejectionNotice);
+        check(notePlan2.rejectionNotice.contains("first try"), "next submission carries the rejected reason");
+        notePlan2.place();
+        Store.Skill notePending2 = notePlan2.commit();
+        notePlan2.cleanUp();
+        check(store.findSkill(notePending.id).rejectedTime == 0, "delivered rejection note is consumed");
+        equal(1, library.pending().size(), "resubmitted skill is pending");
+        library.rejectPending(notePending2.id, "");
+        equal(0, library.pending().size(), "resubmitted note skill cleaned up");
+
         // A pending update plans against the approved skill and keeps the old version until approval.
         File updateSource = skill(tempDir(tmp, "upd-src"), "plan-skill", "plan-skill", "Planned better", "Body 2");
         SkillLibrary.Staged updateStage = library.stage(updateSource, "plan-skill");
@@ -564,5 +702,17 @@ public class BuilderTest {
         equal("v2", updated.currentVersion, "approved update becomes current");
         equal("v1", updated.previousVersion, "old version kept for going back");
         equal("Planned better", updated.description, "approved update description");
+
+        // goBack while a pending update is placed is not overwritten by the stale plan.
+        File goBackSource = skill(tempDir(tmp, "gb-src"), "plan-skill", "plan-skill", "Planned v3", "Body 3");
+        SkillLibrary.Staged goBackStage = library.stage(goBackSource, "plan-skill");
+        SkillLibrary.PendingSave goBackSave = library.planPending("", goBackStage, "third");
+        goBackSave.place();
+        library.goBack(approved.id);
+        String stale = refused(goBackSave::commit, "stale update after goBack refused");
+        check(stale.contains("changed"), "goBack stale message: " + stale);
+        goBackSave.cleanUp();
+        equal("v1", store.findSkill(approved.id).currentVersion, "goBack version is not overwritten by stale pending");
+        equal("", store.findSkill(approved.id).pendingVersion, "stale plan leaves no pending version");
     }
 }

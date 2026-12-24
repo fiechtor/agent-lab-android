@@ -246,7 +246,9 @@ final class SkillLibrary {
         final Staged staged;
         final Store.Skill desired;
         final boolean add;
-        private final String name, version;
+        final String rejectionNotice;
+        private final String name, version, basedOnCurrent;
+        private final int basedOnNext;
         private boolean placed, committed;
 
         private PendingSave(Staged staged, Store.Skill existing, String reason) {
@@ -254,6 +256,9 @@ final class SkillLibrary {
             this.add = existing == null;
             this.desired = add ? new Store.Skill(UUID.randomUUID().toString()) : existing.copy();
             this.name = staged.info.name;
+            this.basedOnCurrent = existing == null ? "" : String.valueOf(existing.currentVersion);
+            this.basedOnNext = existing == null ? 1 : existing.nextVersion;
+            this.rejectionNotice = rejectionNotice(name);
             int number;
             try {
                 number = freeVersion(desired.id, desired.nextVersion);
@@ -285,11 +290,14 @@ final class SkillLibrary {
                 changed = approvedByName(name) != null || nameInUse(name, null);
             } else {
                 changed = live == null || !desired.id.equals(live.id) || live.pending()
-                    || !live.approved() || nameInUse(name, live.id);
+                    || !live.approved() || live.nextVersion != basedOnNext
+                    || !basedOnCurrent.equals(String.valueOf(live.currentVersion))
+                    || nameInUse(name, live.id);
             }
             if (changed)
                 throw new IllegalArgumentException("The skill list changed while " + name + " was submitted. Submit it again.");
             Store.Skill saved = store.saveSkill(desired, add);
+            store.clearRejections(name, desired.id);
             committed = true;
             return saved;
         }
@@ -302,6 +310,21 @@ final class SkillLibrary {
             }
             staged.discard();
         }
+    }
+
+    private String rejectionNotice(String name) {
+        Store.Skill rejected = null;
+        for (Store.Skill s : store.skills) {
+            if (s.rejectedTime <= 0 || !name.equals(s.rejectedName)) continue;
+            if (rejected == null || s.rejectedTime > rejected.rejectedTime) rejected = s;
+        }
+        if (rejected == null) return "";
+        StringBuilder b = new StringBuilder("The previous submission of ").append(name).append(" was rejected.");
+        if (rejected.rejectedReason != null && !rejected.rejectedReason.isEmpty())
+            b.append(" Its builder reason was: ").append(rejected.rejectedReason);
+        if (rejected.rejectionNote != null && !rejected.rejectionNote.isEmpty())
+            b.append(" Note from the owner: ").append(rejected.rejectionNote);
+        return b.toString();
     }
 
     // Plans a pending submission from a staged copy. Validation uses the current list; commit
