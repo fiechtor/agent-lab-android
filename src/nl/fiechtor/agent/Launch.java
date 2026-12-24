@@ -17,6 +17,7 @@ final class Launch {
     static final String EXTRA_TOKEN = "nl.fiechtor.agent.LAUNCH_TOKEN";
     static final String EXTRA_INTERNAL_WAKE = "nl.fiechtor.agent.INTERNAL_WAKE";
     static final String EXTRA_INTERNAL_SHORTCUT = "nl.fiechtor.agent.INTERNAL_SHORTCUT";
+    static final String EXTRA_MODE = "nl.fiechtor.agent.MODE";
     static final String PERMISSION_WAKE_ROUTER = "nl.fiechtor.agent.permission.WAKE_ROUTER";
     static final String PROVIDER_AUTHORITY = "nl.fiechtor.agent.profiles";
     static final String COLUMN_NAME = "name";
@@ -25,17 +26,22 @@ final class Launch {
 
     static final class Request {
         final Source source;
-        final String profileName, profileId, sessionPath, prompt;
+        final String profileName, profileId, sessionPath, prompt, mode;
 
         Request(Source source, String profileName, String prompt, String profileId, String sessionPath) {
+            this(source, profileName, prompt, profileId, sessionPath, null);
+        }
+
+        Request(Source source, String profileName, String prompt, String profileId, String sessionPath, String mode) {
             this.source = source == null ? Source.NONE : source;
             this.profileName = profileName;
             this.prompt = prompt;
             this.profileId = profileId;
             this.sessionPath = sessionPath;
+            this.mode = Voice.normalizeModeOrNull(mode);
         }
 
-        static Request none() { return new Request(Source.NONE, null, null, null, null); }
+        static Request none() { return new Request(Source.NONE, null, null, null, null, null); }
     }
 
     // FIFO of launches received while locked or behind a prompt waiting for its engine.
@@ -73,6 +79,10 @@ final class Launch {
     }
 
     static Request request(Source source, String rawName, String rawPrompt, String rawId, String rawPath) {
+        return request(source, rawName, rawPrompt, rawId, rawPath, null);
+    }
+
+    static Request request(Source source, String rawName, String rawPrompt, String rawId, String rawPath, String rawMode) {
         if (source == null || source == Source.NONE) return Request.none();
         String name = optionalText(rawName);
         String prompt = promptText(rawPrompt);
@@ -84,7 +94,11 @@ final class Launch {
         } else if (source != Source.NOTIFICATION) {
             path = null;
         }
-        return new Request(source, name, prompt, id, path);
+        return new Request(source, name, prompt, id, path, rawMode);
+    }
+
+    static String normalizeMode(String raw) {
+        return Voice.normalizeModeOrNull(raw);
     }
 
     private static String optionalText(String value) {

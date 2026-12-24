@@ -48,7 +48,7 @@ public class SessionReaderTest {
 
             StringBuilder s1 = new StringBuilder();
             s1.append("{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"timestamp\":\"2025-01-02T10:00:00.000Z\",\"cwd\":\"/x\"}\n");
-            s1.append(message("m1", null, "user", "\"Book the train for tomorrow\"")).append('\n');
+            s1.append(message("m1", null, "user", "\"[spoken] Book the train for tomorrow\"")).append('\n');
             s1.append(message("m2", "m1", "assistant",
                 "[{\"type\":\"thinking\",\"thinking\":\"SECRET THINKING\"},{\"type\":\"text\",\"text\":\"I will check the timetable.\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"timetable.txt\"}}]")).append('\n');
             // An abandoned branch, written before the active continuation: it must not be read.
@@ -89,7 +89,8 @@ public class SessionReaderTest {
             List<SessionReader.Entry> entries = SessionReader.transcript(dir.resolve("s1.jsonl").toFile());
             StringBuilder transcript = new StringBuilder();
             for (SessionReader.Entry e : entries) transcript.append(e.speaker).append(": ").append(e.text).append('\n');
-            contains(transcript.toString(), "You: Book the train for tomorrow", "owner message is shown");
+            contains(transcript.toString(), "You: Book the train for tomorrow", "owner message is shown without the spoken marker");
+            absent(transcript.toString(), "[spoken]", "spoken marker is stripped from saved history");
             contains(transcript.toString(), "Assistant: I will check the timetable.", "reply is shown");
             contains(transcript.toString(), "Tool call: read {\"path\":\"timetable.txt\"}", "tool call is one line with arguments");
             contains(transcript.toString(), "The next train is at nine.", "later reply is shown");
