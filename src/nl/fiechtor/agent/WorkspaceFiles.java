@@ -4,6 +4,8 @@ import java.io.*;
 import java.nio.file.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 // Pure-Java file movement between the phone and a profile's app-private workspace:
@@ -13,6 +15,7 @@ final class WorkspaceFiles {
     static final String INBOX = "inbox", OUTBOX = "outbox";
     private static final int MAX_NAME_CHARS = 120, MAX_NAME_BYTES = 240;
     private static final Object DIR_LOCK = new Object();
+    private static final String OUTBOX_STATE_PREFIX = "outbox-state-";
 
     private WorkspaceFiles() {}
 
@@ -37,6 +40,39 @@ final class WorkspaceFiles {
     static String profileFolderName(String profileName) {
         String oneSegment = profileName == null ? null : profileName.replace('/', '_').replace('\\', '_');
         return safeName(oneSegment, "profile");
+    }
+
+    // Picks the first free folder name: "Research", then "Research (2)", "Research (3)", ...
+    // Existing names are compared case-insensitively because shared storage may be.
+    static String uniqueProfileFolder(String profileName, Collection<String> taken) {
+        String base = profileFolderName(profileName);
+        HashSet<String> used = new HashSet<>();
+        if (taken != null) for (String t : taken) if (t != null && !t.isEmpty()) used.add(t.toLowerCase(Locale.ROOT));
+        if (!used.contains(base.toLowerCase(Locale.ROOT))) return base;
+        for (int i = 2; i < 100000; i++) {
+            String candidate = appendFolderSuffix(base, " (" + i + ")");
+            if (!used.contains(candidate.toLowerCase(Locale.ROOT))) return candidate;
+        }
+        return appendFolderSuffix(base, " (" + System.nanoTime() + ")");
+    }
+
+    private static String appendFolderSuffix(String base, String suffix) {
+        int charBudget = Math.max(1, MAX_NAME_CHARS - suffix.length());
+        int byteBudget = Math.max(1, MAX_NAME_BYTES - suffix.getBytes(StandardCharsets.UTF_8).length);
+        StringBuilder b = new StringBuilder();
+        int chars = 0, bytes = 0;
+        for (int i = 0; i < base.length();) {
+            int cp = base.codePointAt(i);
+            String piece = new String(Character.toChars(cp));
+            int pieceBytes = piece.getBytes(StandardCharsets.UTF_8).length;
+            if (chars + piece.length() > charBudget || bytes + pieceBytes > byteBudget) break;
+            b.append(piece);
+            chars += piece.length();
+            bytes += pieceBytes;
+            i += Character.charCount(cp);
+        }
+        if (b.length() == 0) b.append("profile");
+        return b.append(suffix).toString();
     }
 
     static String safeName(String raw, String fallback) {
@@ -241,27 +277,63 @@ final class WorkspaceFiles {
         return cur;
     }
 
-    private static boolean sameContents(File a, File b) throws IOException {
-        try (InputStream inA = new BufferedInputStream(new FileInputStream(a));
-             InputStream inB = new BufferedInputStream(new FileInputStream(b))) {
-            byte[] bufA = new byte[8192], bufB = new byte[8192];
-            while (true) {
-                int nA = readFully(inA, bufA), nB = readFully(inB, bufB);
-                if (nA != nB) return false;
-                if (nA <= 0) return true;
-                for (int i = 0; i < nA; i++) if (bufA[i] != bufB[i]) return false;
-            }
+    private static final class OutboxEntry {
+        final File src;
+        final String rel, key, hash;
+        OutboxEntry(File src, String rel, String key, String hash) {
+            this.src = src; this.rel = rel; this.key = key; this.hash = hash;
         }
     }
 
-    private static int readFully(InputStream in, byte[] buf) throws IOException {
-        int off = 0;
-        while (off < buf.length) {
-            int n = in.read(buf, off, buf.length - off);
-            if (n < 0) break;
-            off += n;
+    private static File outboxStateFile(File workspace) {
+        File abs = workspace.getAbsoluteFile();
+        File parent = abs.getParentFile();
+        if (parent == null) parent = abs;
+        return new File(parent, OUTBOX_STATE_PREFIX + safeId(abs.getName()) + ".txt");
+    }
+
+    private static LinkedHashMap<String,String> loadOutboxState(File stateFile) {
+        LinkedHashMap<String,String> state = new LinkedHashMap<>();
+        if (!stateFile.isFile()) return state;
+        try {
+            for (String line : Files.readAllLines(stateFile.toPath(), StandardCharsets.UTF_8)) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0 || tab + 1 >= line.length()) continue;
+                try {
+                    String key = new String(Base64.getUrlDecoder().decode(line.substring(0, tab)), StandardCharsets.UTF_8);
+                    String hash = line.substring(tab + 1);
+                    if (!key.isEmpty() && !hash.isEmpty()) state.put(key, hash);
+                } catch (IllegalArgumentException ignored) {}
+            }
+        } catch (IOException ignored) {}
+        return state;
+    }
+
+    private static void saveOutboxState(File stateFile, Map<String,String> state) throws IOException {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> e : state.entrySet()) {
+            b.append(Base64.getUrlEncoder().withoutPadding().encodeToString(e.getKey().getBytes(StandardCharsets.UTF_8)));
+            b.append('\t').append(e.getValue()).append('\n');
         }
-        return off;
+        AtomicFiles.write(stateFile, b.toString());
+    }
+
+    private static String contentHash(File file) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) md.update(buf, 0, n);
+            }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(md.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 is unavailable.", e);
+        }
+    }
+
+    private static String errorMessage(Exception e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
 
     static final class CopyResult {
@@ -272,46 +344,85 @@ final class WorkspaceFiles {
         }
     }
 
-    // Copies regular files from outbox/ beneath Documents/AgentLab/<profile>/, keeping folders.
-    // Symlinks are skipped. A bad file is reported and does not stop the rest.
-    static CopyResult copyOutboxResult(File workspace, File documentsBase, String profileName) throws IOException {
+    // Copies outbox files that changed since the last successful copy into
+    // Documents/AgentLab/<folder>/, keeping folders. A file unchanged in outbox/ is not
+    // copied again, so the owner's edits and deletions in Documents stay untouched until
+    // that outbox file changes. Symlinks are skipped. One bad file does not stop the rest.
+    static CopyResult copyOutboxResult(File workspace, File documentsBase, String folderName) throws IOException {
         List<File> files = outboxFiles(workspace);
-        if (files.isEmpty()) return new CopyResult(0, 0, null);
-        if (documentsBase == null) throw new IOException("Documents storage is unavailable.");
-        if (!documentsBase.isDirectory()) Files.createDirectories(documentsBase.toPath());
-        File target = ensureDir(documentsBase, "AgentLab", profileFolderName(profileName));
-        String targetRoot = target.getCanonicalPath();
+        File stateFile = outboxStateFile(workspace);
+        LinkedHashMap<String,String> state = loadOutboxState(stateFile);
+        if (files.isEmpty()) {
+            if (!state.isEmpty()) saveOutboxState(stateFile, new LinkedHashMap<>());
+            return new CopyResult(0, 0, null);
+        }
         Path outRoot = new File(workspace, OUTBOX).toPath();
-        int copied = 0, failed = 0;
+        LinkedHashMap<String,String> nextState = new LinkedHashMap<>();
+        ArrayList<OutboxEntry> changed = new ArrayList<>();
+        int failed = 0;
         String firstError = null;
         for (File src : files) {
             if (!Files.isRegularFile(src.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
+            Path relPath = outRoot.relativize(src.toPath());
+            if (relPath.isAbsolute() || relPath.getNameCount() == 0) continue;
+            StringBuilder rel = new StringBuilder();
+            for (int i = 0; i < relPath.getNameCount(); i++) {
+                if (i > 0) rel.append('/');
+                rel.append(relPath.getName(i).toString());
+            }
+            String key = rel.toString();
+            String previous = state.get(key);
+            String hash;
             try {
-                Path rel = outRoot.relativize(src.toPath());
-                if (rel.isAbsolute() || rel.getNameCount() == 0) continue;
-                String[] parts = new String[rel.getNameCount()];
-                for (int i = 0; i < parts.length; i++) parts[i] = rel.getName(i).toString();
-                File parent = target;
-                for (int i = 0; i < parts.length - 1; i++) parent = ensureDir(parent, parts[i]);
-                File dest = new File(parent, parts[parts.length - 1]);
-                if (Files.isSymbolicLink(dest.toPath()))
-                    throw new IOException("Refusing a symlinked file in the profile documents folder.");
-                if (Files.exists(dest.toPath(), LinkOption.NOFOLLOW_LINKS)
-                    && !Files.isRegularFile(dest.toPath(), LinkOption.NOFOLLOW_LINKS))
-                    throw new IOException("An outbox path conflicts with a folder in the profile documents folder.");
-                String canon = dest.getCanonicalPath();
-                if (!inside(targetRoot, canon)) throw new IOException("An outbox path tries to leave the profile documents folder.");
-                boolean changed = !dest.isFile() || dest.length() != src.length() || dest.lastModified() != src.lastModified();
-                if (!changed && sameContents(src, dest)) continue;
-                long mtime = src.lastModified();
-                try (InputStream in = new FileInputStream(src)) { AtomicFiles.copy(in, dest); }
-                if (mtime > 0) dest.setLastModified(mtime);
-                copied++;
+                hash = contentHash(src);
             } catch (IOException | RuntimeException e) {
                 failed++;
-                if (firstError == null) firstError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (firstError == null) firstError = errorMessage(e);
+                if (previous != null) nextState.put(key, previous);
+                continue;
+            }
+            if (hash.equals(previous)) {
+                nextState.put(key, hash);
+            } else {
+                changed.add(new OutboxEntry(src, key, key, hash));
             }
         }
+        int copied = 0;
+        if (!changed.isEmpty()) {
+            if (documentsBase == null) throw new IOException("Documents storage is unavailable.");
+            if (!documentsBase.isDirectory()) Files.createDirectories(documentsBase.toPath());
+            File target = ensureDir(documentsBase, "AgentLab", profileFolderName(folderName));
+            String targetRoot = target.getCanonicalPath();
+            for (OutboxEntry entry : changed) {
+                Path relPath = outRoot.relativize(entry.src.toPath());
+                try {
+                    String[] parts = new String[relPath.getNameCount()];
+                    for (int i = 0; i < parts.length; i++) parts[i] = relPath.getName(i).toString();
+                    File parent = target;
+                    for (int i = 0; i < parts.length - 1; i++) parent = ensureDir(parent, parts[i]);
+                    File dest = new File(parent, parts[parts.length - 1]);
+                    if (Files.isSymbolicLink(dest.toPath()))
+                        throw new IOException("Refusing a symlinked file in the profile documents folder.");
+                    if (Files.exists(dest.toPath(), LinkOption.NOFOLLOW_LINKS)
+                        && !Files.isRegularFile(dest.toPath(), LinkOption.NOFOLLOW_LINKS))
+                        throw new IOException("An outbox path conflicts with a folder in the profile documents folder.");
+                    String canon = dest.getCanonicalPath();
+                    if (!inside(targetRoot, canon)) throw new IOException("An outbox path tries to leave the profile documents folder.");
+                    long mtime = entry.src.lastModified();
+                    try (InputStream in = new FileInputStream(entry.src)) { AtomicFiles.copy(in, dest); }
+                    if (mtime > 0) dest.setLastModified(mtime);
+                    copied++;
+                    nextState.put(entry.key, entry.hash);
+                } catch (IOException | RuntimeException e) {
+                    failed++;
+                    if (firstError == null) firstError = errorMessage(e);
+                    String previous = state.get(entry.key);
+                    if (previous != null) nextState.put(entry.key, previous);
+                }
+            }
+        }
+        if (!state.equals(nextState) || (!nextState.isEmpty() && !stateFile.isFile()))
+            saveOutboxState(stateFile, nextState);
         return new CopyResult(copied, failed, firstError);
     }
 

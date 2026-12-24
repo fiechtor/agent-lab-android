@@ -47,8 +47,18 @@ public class WorkspaceFilesTest {
         equal("profile", WorkspaceFiles.profileFolderName(""), "empty profile name falls back");
         equal("profile", WorkspaceFiles.profileFolderName(".."), "dot-dot profile name falls back");
         equal("a_b", WorkspaceFiles.profileFolderName("a/b"), "profile folder stays one path segment");
+        equal("Research", WorkspaceFiles.uniqueProfileFolder("Research", Collections.<String>emptyList()), "free profile folder name is kept");
+        equal("Research (2)", WorkspaceFiles.uniqueProfileFolder("Research", Arrays.asList("Research")), "taken folder gets suffix starting at 2");
+        equal("Research (3)", WorkspaceFiles.uniqueProfileFolder("Research", Arrays.asList("Research", "Research (2)")), "taken suffix moves to next number");
+        equal("research (2)", WorkspaceFiles.uniqueProfileFolder("research", Arrays.asList("RESEARCH")), "folder name comparison ignores case");
+        equal("A_B (2)", WorkspaceFiles.uniqueProfileFolder("A/B", Arrays.asList("A_B")), "sanitized collision gets suffix");
         StringBuilder cjk = new StringBuilder();
         for (int i = 0; i < 100; i++) cjk.append('\u4e2d');
+        String unicodeBase = WorkspaceFiles.uniqueProfileFolder(cjk.toString(), Collections.<String>emptyList());
+        String unicodeSuffix = WorkspaceFiles.uniqueProfileFolder(cjk.toString(), Arrays.asList(unicodeBase));
+        check(unicodeSuffix.endsWith(" (2)"), "long unicode folder keeps its suffix");
+        check(unicodeSuffix.getBytes(StandardCharsets.UTF_8).length <= 240, "long unicode folder with suffix fits the byte limit");
+        check(unicodeSuffix.length() <= 120, "long unicode folder with suffix fits the character limit");
         String longName = WorkspaceFiles.safeName(cjk + ".txt", "file");
         check(longName.endsWith(".txt"), "long unicode name keeps its extension");
         check(longName.getBytes(StandardCharsets.UTF_8).length <= 255, "long unicode name fits the filesystem byte limit");
@@ -280,11 +290,65 @@ public class WorkspaceFilesTest {
         } finally { deleteTree(root); }
     }
 
+    static void outboxLeavesOwnerEditsAndDeletionsAlone() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-workspacefiles-owner-");
+        try {
+            Path workspace = root.resolve("profile").resolve("workspace");
+            Path outbox = workspace.resolve("outbox");
+            Path docs = root.resolve("Documents");
+            write(outbox.resolve("keep.txt"), "first");
+            write(outbox.resolve("gone.txt"), "delete-me");
+            equal(2, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "initial outbox copy");
+            File target = docs.resolve("AgentLab/Research").toFile();
+            Path keep = new File(target, "keep.txt").toPath();
+            Path gone = new File(target, "gone.txt").toPath();
+            equal("first", new String(Files.readAllBytes(keep), StandardCharsets.UTF_8), "initial keep content");
+            equal("delete-me", new String(Files.readAllBytes(gone), StandardCharsets.UTF_8), "initial gone content");
+
+            write(keep, "owner edit");
+            Files.delete(gone);
+            equal(0, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "unchanged outbox does not copy again");
+            equal("owner edit", new String(Files.readAllBytes(keep), StandardCharsets.UTF_8),
+                "owner edit in Documents is left alone while outbox is unchanged");
+            check(!Files.exists(gone), "owner deletion in Documents is left alone while outbox is unchanged");
+
+            deleteTree(target.toPath());
+            equal(0, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "unchanged outbox leaves deleted Documents folder absent");
+            check(!Files.exists(target.toPath()), "deleted profile folder is not recreated until outbox changes");
+
+            write(outbox.resolve("keep.txt"), "second");
+            equal(1, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "changed outbox file is copied again");
+            equal("second", new String(Files.readAllBytes(keep), StandardCharsets.UTF_8),
+                "changed outbox file replaces the copy");
+            check(!Files.exists(gone), "other unchanged outbox file stays deleted in Documents");
+
+            write(outbox.resolve("gone.txt"), "changed");
+            equal(1, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "other outbox file copies after it changes");
+            equal("changed", new String(Files.readAllBytes(gone), StandardCharsets.UTF_8),
+                "changed outbox file recreates its Documents copy");
+
+            Files.delete(outbox.resolve("gone.txt"));
+            equal(0, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "deleting an outbox file does not touch Documents");
+            write(outbox.resolve("gone.txt"), "changed");
+            equal(1, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Research"),
+                "recreated outbox file is copied again");
+            equal("changed", new String(Files.readAllBytes(gone), StandardCharsets.UTF_8),
+                "recreated outbox file content copied");
+        } finally { deleteTree(root); }
+    }
+
     public static void main(String[] args) throws Exception {
         namesAndFolders();
         inboxCopiesAndEscapes();
         concurrentInboxNames();
         outboxCopiesAndEscapes();
+        outboxLeavesOwnerEditsAndDeletionsAlone();
         outboxRefusesSymlinkedTargets();
         conflictingWorkspaceFilesMoveAside();
         System.out.println("PASS: " + checks + " checks");

@@ -46,12 +46,17 @@ final class Store {
     }
     static final class Profile {
         final String id;
-        String name, systemPrompt, providerId, model, thinking;
+        String name, systemPrompt, providerId, model, thinking, documentsFolder;
         final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
         final ArrayList<Rule> rules = new ArrayList<>();
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
+            this(id, name, systemPrompt, providerId, model, thinking, "");
+        }
+        Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+                String documentsFolder) {
             this.id = id; this.name = name; this.systemPrompt = systemPrompt; this.providerId = providerId;
             this.model = model; this.thinking = thinking;
+            this.documentsFolder = documentsFolder == null ? "" : documentsFolder;
         }
     }
     static final class Legacy {
@@ -77,6 +82,9 @@ final class Store {
     final Secrets secrets;
     final ArrayList<Provider> providers = new ArrayList<>();
     final ArrayList<Profile> profiles = new ArrayList<>();
+    // Persistent profileId -> Documents/AgentLab folder. Entries stay after deletion so a
+    // deleted profile's folder is not reused and restore gives the profile its own folder back.
+    final LinkedHashMap<String,String> profileFolders = new LinkedHashMap<>();
     String activeProfileId = "";
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
 
@@ -94,15 +102,18 @@ final class Store {
             if ("2".equals(schema)) {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
+                store.assignMissingFolders(w);
                 w.commit(bytes);
                 store.retryLegacyKey(legacy);
             } else if (legacy != null && legacy.configured) store.migrate(legacy);
             else {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
+                store.assignMissingFolders(w);
                 w.commit(bytes);
             }
         } else {
+            store.ensureProfileFolders();
             store.retryLegacyKey(legacy);
         }
         store.persistKeyErrors();
@@ -181,6 +192,29 @@ final class Store {
         }
         return rules;
     }
+    private static String encodeProfileFolders(Map<String,String> folders) {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> e : folders.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty() || e.getValue() == null || e.getValue().isEmpty()) continue;
+            if (b.length() > 0) b.append(',');
+            b.append(b64(e.getKey())).append(':').append(b64(e.getValue()));
+        }
+        return b.toString();
+    }
+    private static void decodeProfileFolders(String s, Map<String,String> out) {
+        out.clear();
+        if (s == null || s.isEmpty()) return;
+        for (String part : s.split(",")) {
+            int i = part.indexOf(':');
+            if (i <= 0 || i + 1 >= part.length()) continue;
+            try {
+                String id = unb64(part.substring(0, i));
+                String folder = unb64(part.substring(i + 1));
+                if (!id.isEmpty() && !folder.isEmpty()) out.put(id, folder);
+            } catch (IllegalArgumentException ignored) {}
+        }
+    }
+
     private static String normalizeGrantLevel(String level) {
         if (level == null || level.isEmpty() || "off".equals(level)) return null;
         if (GRANT_ASK.equals(level) || GRANT_ALLOW.equals(level)) return level;
@@ -209,13 +243,15 @@ final class Store {
             }
             providers.add(p);
         }
+        decodeProfileFolders(bytes.get("profile_folders", ""), profileFolders);
         String fids = bytes.get("profile_ids", "");
         if (!fids.isEmpty()) for (String id : fids.split(",")) {
             if (id.isEmpty()) continue;
             String prompt = bytes.get("profile." + id + ".prompt", DEFAULT_PROMPT);
             Profile profile = new Profile(id, bytes.get("profile." + id + ".name", "Profile"), prompt,
                 bytes.get("profile." + id + ".provider", ""), bytes.get("profile." + id + ".model", ""),
-                normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING)));
+                normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING)),
+                profileFolders.get(id));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
             profiles.add(profile);
@@ -226,6 +262,24 @@ final class Store {
             int value = Integer.parseInt(timeout);
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
+    }
+
+    private boolean assignMissingFolders(Write w) {
+        boolean changed = false;
+        for (Profile p : profiles) {
+            if (p.documentsFolder == null || p.documentsFolder.isEmpty()) {
+                String folder = WorkspaceFiles.uniqueProfileFolder(p.name, profileFolders.values());
+                profileFolders.put(p.id, folder);
+                p.documentsFolder = folder;
+                changed = true;
+            }
+        }
+        if (changed) w.put("profile_folders", encodeProfileFolders(profileFolders));
+        return changed;
+    }
+    private void ensureProfileFolders() {
+        Write w = new Write();
+        if (assignMissingFolders(w)) w.commit(bytes);
     }
 
     private void migrate(Legacy legacy) {
@@ -250,6 +304,11 @@ final class Store {
             profile.name = DEFAULT_PROFILE_NAME; profile.systemPrompt = DEFAULT_PROMPT;
             profile.providerId = provider.id; profile.model = model; profile.thinking = DEFAULT_THINKING;
         }
+        if (profile.documentsFolder == null || profile.documentsFolder.isEmpty()) {
+            String folder = WorkspaceFiles.uniqueProfileFolder(profile.name, profileFolders.values());
+            profileFolders.put(profile.id, folder);
+            profile.documentsFolder = folder;
+        }
         Write w = new Write();
         try {
             putProvider(w, provider);
@@ -259,6 +318,7 @@ final class Store {
             try { putProvider(w, provider); } catch (Exception ignored) {}
         }
         putProfile(w, profile);
+        w.put("profile_folders", encodeProfileFolders(profileFolders));
         putLists(w);
         w.put("active_profile", profile.id);
         w.put("schema", SCHEMA);
@@ -392,8 +452,11 @@ final class Store {
         String n = checkName(name);
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
-        Profile profile = new Profile(UUID.randomUUID().toString(), n,
-            systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
+        String id = UUID.randomUUID().toString();
+        String folder = WorkspaceFiles.uniqueProfileFolder(n, profileFolders.values());
+        Profile profile = new Profile(id, n,
+            systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking), folder);
+        profileFolders.put(id, folder);
         if (initialGrants != null) {
             for (Map.Entry<String,String> e : initialGrants.entrySet()) {
                 if (e.getKey() == null || e.getKey().isEmpty()) continue;
@@ -403,6 +466,7 @@ final class Store {
         }
         Write w = new Write();
         putProfile(w, profile);
+        w.put("profile_folders", encodeProfileFolders(profileFolders));
         if (!profile.grants.isEmpty()) putGrants(w, profile);
         w.put("profile_ids", joinProfileIds(profiles).isEmpty() ? profile.id : joinProfileIds(profiles) + "," + profile.id);
         boolean first = activeProfileId.isEmpty();
@@ -557,10 +621,17 @@ final class Store {
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
-        Profile profile = new Profile(id, checkName(name), systemPrompt == null ? "" : systemPrompt.trim(),
-            providerId, checkModel(model), normalizeThinking(thinking));
+        String n = checkName(name);
+        String folder = profileFolders.get(id);
+        if (folder == null || folder.isEmpty()) {
+            folder = WorkspaceFiles.uniqueProfileFolder(n, profileFolders.values());
+            profileFolders.put(id, folder);
+        }
+        Profile profile = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(),
+            providerId, checkModel(model), normalizeThinking(thinking), folder);
         Write w = new Write();
         putProfile(w, profile);
+        w.put("profile_folders", encodeProfileFolders(profileFolders));
         ArrayList<Profile> all = new ArrayList<>(profiles);
         all.add(profile);
         w.put("profile_ids", joinProfileIds(all));
