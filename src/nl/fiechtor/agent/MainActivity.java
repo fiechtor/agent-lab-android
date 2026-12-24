@@ -23,23 +23,24 @@ import java.text.DateFormat;
 import java.util.*;
 
 public class MainActivity extends Activity {
-    private final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
+    final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
     static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH";
-    private FrameLayout frame;
+    FrameLayout frame;
+    private final McpUi mcpUi=new McpUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
     private EditText composer;
     private SharedPreferences prefs, records;
-    private Store store;
+    Store store;
     private SessionManager sessions;
     private SessionRuntime runtime;
     private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
     private String currentSessionPath="";
     private boolean newSessionSelected=false;
-    private boolean deleting=false;
+    boolean deleting=false;
     private int retentionDays;
     private boolean settings,authTesting;
     private int selectedMessage=-1;
@@ -118,25 +119,25 @@ public class MainActivity extends Activity {
         }
         showChat();
     }
-    private int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
-    private GradientDrawable shape(int color,int border,int radius){
+    int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
+    GradientDrawable shape(int color,int border,int radius){
         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));if(border!=0)d.setStroke(dp(1),border); return d;
     }
-    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
-    private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
-    private TextView text(String value,int size,int color,boolean bold){
+    LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    TextView text(String value,int size,int color,boolean bold){
         TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;
     }
-    private void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
-    private void space(LinearLayout l,int n){View v=new View(this);l.addView(v,new LinearLayout.LayoutParams(1,dp(n)));}
-    private void expand(LinearLayout r,View v){r.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
-    private TextView button(String s,boolean primary,Runnable action){
+    void pad(View v,int x,int y){v.setPadding(dp(x),dp(y),dp(x),dp(y));}
+    void space(LinearLayout l,int n){View v=new View(this);l.addView(v,new LinearLayout.LayoutParams(1,dp(n)));}
+    void expand(LinearLayout r,View v){r.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
+    TextView button(String s,boolean primary,Runnable action){
         TextView t=text(s,14,primary?INK:WHITE,true);t.setBackground(shape(primary?GREEN:PANEL,primary?0:LINE,10));pad(t,14,12);t.setGravity(Gravity.CENTER);t.setClickable(true);t.setOnClickListener(v->action.run());return t;
     }
-    private void marginLeft(LinearLayout row,View v,int x){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(x);row.addView(v,p);}
-    private LinearLayout card(){LinearLayout c=column();pad(c,15,13);c.setBackground(shape(PANEL,LINE,12));c.setClickable(true);return c;}
-    private TextView heading(String s){TextView t=text(s.toUpperCase(Locale.ROOT),11,MUTED,true);t.setLetterSpacing(.08f);pad(t,2,10);return t;}
-    private void alert(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
+    void marginLeft(LinearLayout row,View v,int x){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);p.leftMargin=dp(x);row.addView(v,p);}
+    LinearLayout card(){LinearLayout c=column();pad(c,15,13);c.setBackground(shape(PANEL,LINE,12));c.setClickable(true);return c;}
+    TextView heading(String s){TextView t=text(s.toUpperCase(Locale.ROOT),11,MUTED,true);t.setLetterSpacing(.08f);pad(t,2,10);return t;}
+    void alert(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
     private void base(){
         frame=new FrameLayout(this);frame.setBackgroundColor(BG);
         frame.setOnApplyWindowInsetsListener((v,insets)->{
@@ -157,6 +158,12 @@ public class MainActivity extends Activity {
         shownAsk=null;
         confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
+    }
+    LinearLayout page(String title,Runnable done){
+        settings=true;base();sessions.setLooking(null);
+        LinearLayout bar=row();pad(bar,20,16);expand(bar,text(title,22,WHITE,true));bar.addView(button("Done",false,done));root.addView(bar);
+        ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+        return form;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
@@ -220,7 +227,7 @@ public class MainActivity extends Activity {
         boolean good=runtime!=null&&(runtime.ready||runtime.running||runtime.queued)&&!activeKeyUnavailable();
         status.setTextColor(bad?RED:(good?GREEN:MUTED));
     }
-    private void applyProfileChange(String profileId,boolean restartRunning,Runnable after){
+    void applyProfileChange(String profileId,boolean restartRunning,Runnable after){
         deleting=true;resetConfirmUiState();
         sessions.applyProfileChange(profileId,restartRunning,()->{
             deleting=false;
@@ -355,20 +362,20 @@ public class MainActivity extends Activity {
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
     }
-    private EditText field(LinearLayout form,String label,String hint,String value,boolean secret){
+    EditText field(LinearLayout form,String label,String hint,String value,boolean secret){
         form.addView(text(label,14,WHITE,true));space(form,7);
         EditText e=new EditText(this);e.setSingleLine(true);e.setTextSize(15);e.setTextColor(WHITE);e.setHintTextColor(MUTED);e.setHint(hint);e.setText(value);
         e.setInputType(InputType.TYPE_CLASS_TEXT|(secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_VARIATION_URI));e.setBackground(shape(PANEL,LINE,10));pad(e,13,12);form.addView(e);space(form,14);return e;
     }
-    private EditText area(LinearLayout form,String label,String hint,String value){
+    EditText area(LinearLayout form,String label,String hint,String value){
         form.addView(text(label,14,WHITE,true));space(form,7);
         EditText e=new EditText(this);e.setTextSize(15);e.setTextColor(WHITE);e.setHintTextColor(MUTED);e.setHint(hint);e.setText(value);
         e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         e.setMinLines(4);e.setMaxLines(10);e.setBackground(shape(PANEL,LINE,10));pad(e,13,12);form.addView(e);space(form,14);return e;
     }
-    private void hideKeyboard(EditText e){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(e.getWindowToken(),0);}
+    void hideKeyboard(EditText e){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(e.getWindowToken(),0);}
 
-    private void showSettings(){
+    void showSettings(){
         settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Settings",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -410,6 +417,8 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
+        space(form,24);
+        mcpUi.settingsSection(form);
         space(form,24);
         quarantineSection(form);
         space(form,24);form.addView(text("Confirmations",19,WHITE,true));space(form,10);
@@ -594,6 +603,9 @@ public class MainActivity extends Activity {
         form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
         LinearLayout grantsBox=column();form.addView(grantsBox);space(form,18);
         renderGrantCards(grantsBox,grantsDraft,existing,openAreas);
+        final LinkedHashSet<String> serverDraft=new LinkedHashSet<>();
+        for(McpServers.Server server:store.serversFor(existing))serverDraft.add(server.id);
+        mcpUi.profileSection(form,grantsDraft,serverDraft,existing);
         form.addView(button("Save profile",true,()->{
             try{
                 String nm=Store.checkName(name.getText().toString());
@@ -604,11 +616,14 @@ public class MainActivity extends Activity {
                 String th=Store.normalizeThinking(thinking[0]);
                 Store.Profile saved;
                 boolean removedGrant=false;
-                if(existing==null)saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
-                else{
+                if(existing==null){
+                    saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
+                    store.setProfileServers(saved.id,serverDraft);
+                }else{
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
                     for(String oldKey:existing.grants.keySet())if(!grantsDraft.containsKey(oldKey))removedGrant=true;
                     store.updateProfile(existing.id,nm,pr,pid,md,th);
+                    store.setProfileServers(existing.id,serverDraft);
                     if(grantsChanged){
                         LinkedHashMap<String,String> changes=new LinkedHashMap<>(grantsDraft);
                         for(String oldKey:existing.grants.keySet())if(!changes.containsKey(oldKey))changes.put(oldKey,"off");
@@ -624,7 +639,7 @@ public class MainActivity extends Activity {
             }catch(Exception ex){alert("Profile error",ex.getMessage());}
         }));
     }
-    private void confirm(String title,String message,Runnable action){
+    void confirm(String title,String message,Runnable action){
         new AlertDialog.Builder(this).setTitle(title).setMessage(message).setNegativeButton("Cancel",null)
             .setPositiveButton("Delete",(dialog,which)->action.run()).show();
     }
@@ -955,7 +970,8 @@ public class MainActivity extends Activity {
         if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
     }
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
-        sheet.addView(text("Allow "+g.tool+"?",20,WHITE,true));space(sheet,4);
+        String action=mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool);
+        sheet.addView(text("Allow "+action+"?",20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
         if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
         else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
@@ -1102,7 +1118,7 @@ public class MainActivity extends Activity {
             todoBox.addView(r);
         }
     }
-    private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
         if(store==null)return;
