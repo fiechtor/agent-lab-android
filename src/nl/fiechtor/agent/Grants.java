@@ -10,34 +10,50 @@ final class Grants {
     static final String ASK_TAG = "agentlab-ask:v1";
     static final String SESSIONS_TAG = "agentlab-sessions:v1";
     static final String ALLOW = "allow", ASK = "ask", BLOCK = "block";
+    static final String BASH = "bash";
 
     static final class Tool {
         final String name, area, description;
-        final boolean write;
+        final boolean write, grantedByDefault;
         private final String defaultGrant;
         Tool(String name, String area, String description, boolean write) {
-            this(name, area, description, write, write ? Store.GRANT_ASK : Store.GRANT_ALLOW);
+            this(name, area, description, write, write ? Store.GRANT_ASK : Store.GRANT_ALLOW, true);
         }
         // Some tools default to Allow even though they change something, as the spec says.
         Tool(String name, String area, String description, boolean write, String defaultGrant) {
+            this(name, area, description, write, defaultGrant, true);
+        }
+        // A new high-trust tool is off until granted, while its chosen default level stays Ask.
+        Tool(String name, String area, String description, boolean write, String defaultGrant, boolean grantedByDefault) {
             this.name = name; this.area = area; this.description = description; this.write = write;
-            this.defaultGrant = defaultGrant;
+            this.defaultGrant = defaultGrant; this.grantedByDefault = grantedByDefault;
         }
         String defaultLevel() { return defaultGrant; }
     }
 
-    static final Tool[] CATALOG = {
+    // The engine's own tools; CATALOG adds the phone tools to them.
+    private static final Tool[] ENGINE = {
         new Tool("read", "Workspace files", "Read a file in the workspace", false),
         new Tool("grep", "Workspace files", "Search files in the workspace", false),
         new Tool("find", "Workspace files", "Find files by name in the workspace", false),
         new Tool("ls", "Workspace files", "List workspace folders", false),
         new Tool("write", "Workspace files", "Create or overwrite a file", true),
         new Tool("edit", "Workspace files", "Change a file in place", true),
+        new Tool(BASH, "Shell", "Run shell commands on the phone; fully trusted", true, Store.GRANT_ASK, false),
         new Tool("ask", "Asking", "Ask you a question and wait for the answer", false),
         new Tool("todo", "Todo list", "Keep the session's task list", true, Store.GRANT_ALLOW),
         new Tool("search_sessions", "Sessions", "Search this profile's other sessions", false),
         new Tool("read_session", "Sessions", "Read one of this profile's sessions, a part at a time", false)
     };
+
+    static final Tool[] CATALOG = catalog();
+
+    private static Tool[] catalog() {
+        ArrayList<Tool> out = new ArrayList<>(Arrays.asList(ENGINE));
+        for (PhoneTools.Tool t : PhoneTools.CATALOG)
+            out.add(new Tool(t.name, t.area, t.description, t.write, t.write ? Store.GRANT_ASK : Store.GRANT_ALLOW, false));
+        return out.toArray(new Tool[0]);
+    }
 
     static Tool tool(String name) {
         if (name == null) return null;
@@ -59,7 +75,8 @@ final class Grants {
 
     static LinkedHashMap<String,String> defaultGrants() {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
-        for (Tool t : CATALOG) out.put(t.name, t.defaultLevel());
+        // Phone tools and bash have grantedByDefault=false: the owner switches those on.
+        for (Tool t : CATALOG) if (t.grantedByDefault) out.put(t.name, t.defaultLevel());
         return out;
     }
 
@@ -90,6 +107,32 @@ final class Grants {
         StringBuilder b = new StringBuilder();
         writeCanonical(b, value);
         return b.toString();
+    }
+
+    // The value the phone tool will see, chosen so its String.valueOf matches the sheet.
+    static Object normalizedArg(Object value) {
+        if (value == null) return null;
+        if (value instanceof CharSequence || value instanceof Character) return value.toString();
+        if (value instanceof Boolean) return value;
+        if (value instanceof Number) {
+            Number n = (Number) value;
+            if (n instanceof BigDecimal) {
+                BigDecimal d = ((BigDecimal) n).stripTrailingZeros();
+                if (d.scale() <= 0) {
+                    try { return d.toBigIntegerExact(); } catch (ArithmeticException ignored) {}
+                }
+                return n.toString().equals(canonical(value)) ? n : canonical(value);
+            }
+            if (n instanceof Double || n instanceof Float) {
+                double d = n.doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) return canonical(value);
+                if (d == Math.rint(d) && Math.abs(d) < 1e15) return (long) d;
+                return n.toString().equals(canonical(value)) ? n : canonical(value);
+            }
+            return n;
+        }
+        // Objects and arrays reach droid-mcp through String.valueOf; pass the same text shown.
+        return canonical(value);
     }
 
     private static void writeCanonical(StringBuilder b, Object value) {
@@ -165,7 +208,8 @@ final class Grants {
         b.append('"');
     }
 
-    static String display(String canonical) {
+    // The exact string a quoted canonical argument stands for; paths use this.
+    static String decode(String canonical) {
         if (canonical == null) return "";
         if (canonical.length() >= 2 && canonical.charAt(0) == '"' && canonical.charAt(canonical.length() - 1) == '"') {
             StringBuilder b = new StringBuilder();
@@ -196,6 +240,35 @@ final class Grants {
         return canonical;
     }
 
+    // What the confirmation sheet shows: decoded, with control and bidi characters removed.
+    static String display(String canonical) {
+        String text = decode(canonical);
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (unsafeDisplayChar(c)) continue;
+            b.append(c);
+        }
+        return b.toString();
+    }
+
+    private static boolean unsafeDisplayChar(char c) {
+        if (Character.isISOControl(c)) return true;
+        if (c == '\u061C' || c == '\u200E' || c == '\u200F') return true;
+        if (c >= '\u202A' && c <= '\u202E') return true;
+        if (c >= '\u2066' && c <= '\u2069') return true;
+        return c == '\u2028' || c == '\u2029';
+    }
+
+    static final int SHEET_MAX_CHARS = 4000;
+    static String clipForSheet(String shown) {
+        if (shown == null) return "";
+        if (shown.length() <= SHEET_MAX_CHARS) return shown;
+        int end = SHEET_MAX_CHARS;
+        if (end > 0 && Character.isHighSurrogate(shown.charAt(end - 1))) end--;
+        return shown.substring(0, end) + "\n[cut off after " + end + " characters; " + shown.length() + " in all]";
+    }
+
     static boolean ruleMatches(Store.Rule rule, String tool, Map<String,String> args) {
         if (rule == null || tool == null || args == null || !tool.equals(rule.tool)) return false;
         for (Map.Entry<String,String> e : rule.args.entrySet()) {
@@ -204,6 +277,18 @@ final class Grants {
             if (value == null ? e.getValue() != null : !value.equals(e.getValue())) return false;
         }
         return !rule.args.isEmpty();
+    }
+
+    // Parses the gate's optional guard claim. Absent means unguarded; a malformed claim is an
+    // error so the caller refuses the call instead of silently auto-allowing it.
+    static String[] guardFields(boolean claimed, Object guard) {
+        if (!claimed) return null;
+        if (!(guard instanceof Map)) throw new IllegalArgumentException("Malformed guard.");
+        Map<?,?> map = (Map<?,?>) guard;
+        Object ruleId = map.get("ruleId"), reason = map.get("reason");
+        if (!(ruleId instanceof String) || !(reason instanceof String))
+            throw new IllegalArgumentException("Malformed guard.");
+        return new String[]{(String) ruleId, (String) reason};
     }
 
     static final class Decision {

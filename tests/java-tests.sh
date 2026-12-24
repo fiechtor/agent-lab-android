@@ -2,14 +2,21 @@
 # Compile and run the pure-Java app tests (no Android SDK, no device).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Every library the APK ships has a notice.
+while read -r _ url; do
+  name=${url##*/}; name=${name%.[aj]ar}
+  grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
+done < deps.lock
 mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \
   src/nl/fiechtor/agent/Store.java \
+  src/nl/fiechtor/agent/Launch.java \
   src/nl/fiechtor/agent/EngineFiles.java \
   src/nl/fiechtor/agent/Quarantine.java \
   src/nl/fiechtor/agent/SessionIndex.java \
   src/nl/fiechtor/agent/Grants.java \
+  src/nl/fiechtor/agent/ShellGuard.java \
   src/nl/fiechtor/agent/Workspace.java \
   src/nl/fiechtor/agent/WorkspaceFiles.java \
   src/nl/fiechtor/agent/Confirmations.java \
@@ -24,18 +31,23 @@ javac -d build/java-test-classes \
   src/nl/fiechtor/agent/SessionReader.java \
   src/nl/fiechtor/agent/McpServers.java \
   src/nl/fiechtor/agent/McpClient.java \
+  src/nl/fiechtor/agent/PhoneTools.java \
+  src/nl/fiechtor/agent/AccessWait.java \
   src/nl/fiechtor/agent/Skills.java \
   src/nl/fiechtor/agent/SkillLibrary.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \
   tests/java/nl/fiechtor/agent/GateTest.java \
+  tests/java/nl/fiechtor/agent/ShellGuardTest.java \
   tests/java/nl/fiechtor/agent/WorkspaceFilesTest.java \
   tests/java/nl/fiechtor/agent/SessionsTest.java \
   tests/java/nl/fiechtor/agent/AskTest.java \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
   tests/java/nl/fiechtor/agent/McpTest.java \
+  tests/java/nl/fiechtor/agent/PhoneToolsTest.java \
+  tests/java/nl/fiechtor/agent/LaunchTest.java \
   tests/java/nl/fiechtor/agent/SkillsTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest SkillsTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest LaunchTest SkillsTest; do
   java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
 done

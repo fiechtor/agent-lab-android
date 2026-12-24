@@ -47,6 +47,7 @@ public class StoreTest {
         upgradeFromToday();
         freshInstall();
         providerAndProfileCrud();
+        launchByName();
         validation();
         engineFiles();
         failedDecryptPersistsAcrossReload();
@@ -108,6 +109,17 @@ public class StoreTest {
         equal("3", bytes.get("schema", ""), "schema is recorded");
     }
 
+    static void launchByName() throws Exception {
+        MapBytes bytes = new MapBytes();
+        Store store = Store.load(bytes, new FakeSecrets(), null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk");
+        Store.Profile a = store.addProfile("Work", "", provider.id, "m", "medium");
+        Store.Profile b = store.addProfile("Other", "", provider.id, "m2", "low");
+        equal(a.id, store.findProfileByName("Work").id, "find by name returns id");
+        equal(null, store.findProfileByName("Nope"), "unknown name returns null");
+        equal(null, store.findProfileByName("  "), "blank returns null");
+        equal(b.id, store.findProfileByName("Other").id, "second profile by name");
+    }
     static void providerAndProfileCrud() throws Exception {
         MapBytes bytes = new MapBytes();
         FakeSecrets secrets = new FakeSecrets();
@@ -467,8 +479,11 @@ public class StoreTest {
         equal(before + 1, bytes.commits, "new profile and default grants are one commit");
         equal("allow", store.grantFor(profile, "read"), "reading defaults to Allow");
         equal("ask", store.grantFor(profile, "write"), "changing defaults to Ask");
-        equal(Grants.CATALOG.length, profile.grants.size(), "all catalog tools have a default grant");
-        equal(Grants.CATALOG.length, Grants.grantedTools(profile).size(), "granted tools list covers catalog");
+        int defaultCount = (int) Arrays.stream(Grants.CATALOG).filter(t -> t.grantedByDefault).count();
+        equal(defaultCount, profile.grants.size(), "default grants cover the granted-by-default tools");
+        equal(defaultCount, Grants.grantedTools(profile).size(), "granted tools list covers default grants");
+        check(!profile.grants.containsKey("bash"), "shell is off on a new profile until granted");
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) check(!profile.grants.containsKey(t.name), "a new profile has no phone tool: " + t.name);
 
         before = bytes.commits;
         store.setGrant(profile.id, "read", "ask");
@@ -610,7 +625,9 @@ public class StoreTest {
         equal("ask", Grants.tool("write").defaultLevel(), "changing tool defaults Ask");
         check(Grants.tool("lab_receipt") == null, "removed tool is not in catalog");
         Map<String,String> defaults = Grants.defaultGrants();
-        equal(Grants.CATALOG.length, defaults.size(), "default grants cover current catalog");
+        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> t.grantedByDefault).count(), defaults.size(), "default grants cover the granted-by-default tools");
+        check(!defaults.containsKey("bash"), "shell starts off until granted");
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) check(!defaults.containsKey(t.name), "no phone tool starts granted: " + t.name);
 
         Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
         Map<String,String> args = new LinkedHashMap<>();
@@ -637,7 +654,14 @@ public class StoreTest {
         equal("{\"a\":1,\"b\":[true,\"x\"]}", Grants.canonical(new LinkedHashMap<String,Object>() {{
             put("b", Arrays.asList(true, "x")); put("a", 1);
         }}), "canonical JSON sorts keys and preserves types");
-        equal("line1\nline2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string");
+        equal("line1line2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string and strips controls");
+        equal("line1\nline2", Grants.decode(Grants.canonical("line1\nline2")), "decode keeps exact path characters");
+        equal("abc", Grants.display(Grants.canonical("a\u200Eb\u202Ec\u0007")), "display strips bidi and control characters");
+        equal("abc", Grants.clipForSheet("abc"), "short sheet values are whole");
+        char[] big = new char[Grants.SHEET_MAX_CHARS + 100];
+        Arrays.fill(big, 'x');
+        String clipped = Grants.clipForSheet(new String(big));
+        check(clipped.contains("cut off") && clipped.length() < big.length, "long sheet values are cut with a note");
         equal("Runs without asking when path is “a.txt”", Grants.ruleSentence(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("a.txt")))), "rule sentence");
         equal("Every write call with path set to “a.txt” will run without asking; unticked arguments can be anything.", Grants.alwaysSentence("write", Collections.singleton("path"), Collections.singletonMap("path", Grants.canonical("a.txt"))), "always sentence");
     }

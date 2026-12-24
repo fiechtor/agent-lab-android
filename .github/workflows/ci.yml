@@ -20,13 +20,16 @@ jobs:
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      # The pinned upstream downloads. build.sh and prepare_engine.py verify them, cached or not.
+      # The pinned upstream downloads and the dexed libraries. build.sh and prepare_engine.py verify
+      # the downloads, cached or not.
       - uses: actions/cache@v6
         with:
           path: |
             build/upstream.apk
             build/pi-bolt-linux-arm64-*.tar.gz
-          key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py') }}
+            build/deps
+            build/deps-out
+          key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py', 'deps.lock') }}
       - run: tools/docker-build.sh
         env:
           AGENTLAB_IMAGE_READY: 1

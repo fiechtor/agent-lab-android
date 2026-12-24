@@ -8,17 +8,36 @@ final class Confirmations {
     static final String TIMEOUT_REASON = "The owner did not answer, so the call was refused.";
     static final String DENY_REASON = "The owner denied this call.";
 
+    // How long a newly shown sheet ignores taps.
+    static final long TAP_GUARD_MS = 600;
+    static boolean takesTaps(long shownMs, long nowMs) { return nowMs - shownMs >= TAP_GUARD_MS; }
+
     interface Clock { long nowMs(); }
     interface Responder { void answer(Request request, boolean allow, String reason); }
 
     static final class Request {
-        final String id, tool;
+        final String id, tool, guardRuleId, guardReason;
         final LinkedHashMap<String,String> canonicalArgs, displayArgs;
+        // Set for a phone tool the app is about to run, null for the gate's question about a call.
+        final Map<String,Object> phoneArgs;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
-            this.id = id; this.tool = tool;
+            this(id, tool, canonicalArgs, displayArgs, null, null, null);
+        }
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs, Map<String,Object> phoneArgs) {
+            this(id, tool, canonicalArgs, displayArgs, phoneArgs, null, null);
+        }
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs,
+                String guardRuleId, String guardReason) {
+            this(id, tool, canonicalArgs, displayArgs, null, guardRuleId, guardReason);
+        }
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs,
+                Map<String,Object> phoneArgs, String guardRuleId, String guardReason) {
+            this.id = id; this.tool = tool; this.phoneArgs = phoneArgs;
             this.canonicalArgs = canonicalArgs == null ? new LinkedHashMap<String,String>() : canonicalArgs;
             this.displayArgs = displayArgs == null ? new LinkedHashMap<String,String>() : displayArgs;
+            this.guardRuleId = guardRuleId; this.guardReason = guardReason;
         }
+        boolean guarded() { return guardRuleId != null; }
     }
 
     private final Clock clock;
@@ -51,11 +70,19 @@ final class Confirmations {
         while (!queue.isEmpty()) {
             Request request = queue.poll();
             if (profile == null) { responder.answer(request, false, "No agent profile is active."); continue; }
-            String pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
+            // Phone tools are checked by the bridge when they run; the gate must not approve them.
+            if (request.phoneArgs == null && PhoneTools.isPhone(request.tool)) {
+                responder.answer(request, false, "Only Agent Lab's phone bridge may call the " + request.tool + " tool.");
+                continue;
+            }
+            String pathError;
+            if (request.phoneArgs == null) pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
+            else pathError = PhoneTools.tool(request.tool) == null ? "Unknown phone tool." : PhoneTools.problem(request.canonicalArgs);
             if (pathError != null) { responder.answer(request, false, pathError); continue; }
             Grants.Decision decision = Grants.check(profile, request.tool, request.canonicalArgs, sessionAllowed);
-            if (Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
             if (Grants.BLOCK.equals(decision.action)) { responder.answer(request, false, decision.reason); continue; }
+            // A guard hit always reaches the owner, even under Allow, a matching rule or For this session.
+            if (!request.guarded() && Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
             pending = request;
             deadlineMs = clock.nowMs() + timeoutSeconds * 1000L;
             return;
@@ -100,6 +127,16 @@ final class Confirmations {
         pending = null;
         responder.answer(request, false, reason == null || reason.isEmpty() ? DENY_REASON : reason);
         drain();
+    }
+
+    // Refuses everything that waits, for a reply the owner stopped. Queued calls must not be
+    // auto-allowed by drain() while the owner is stopping.
+    void denyAll(String reason) {
+        String why = reason == null || reason.isEmpty() ? DENY_REASON : reason;
+        Request request = pending;
+        pending = null;
+        if (request != null) responder.answer(request, false, why);
+        while (!queue.isEmpty()) responder.answer(queue.poll(), false, why);
     }
 
     void clear() {
