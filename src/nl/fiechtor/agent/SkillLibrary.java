@@ -297,8 +297,9 @@ final class SkillLibrary {
             if (changed)
                 throw new IllegalArgumentException("The skill list changed while " + name + " was submitted. Submit it again.");
             Store.Skill saved = store.saveSkill(desired, add);
-            store.clearRejections(name, desired.id);
             committed = true;
+            try { store.clearRejections(name, desired.id); }
+            catch (RuntimeException ignored) { /* the submission is saved; the note can be delivered again */ }
             return saved;
         }
 
@@ -332,6 +333,8 @@ final class SkillLibrary {
     PendingSave planPending(String skillId, Staged staged, String reason) {
         if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
         String name = staged.info.name;
+        String readable = Skills.submissionProblem(new File(staged.dir, staged.info.dirName));
+        if (readable != null) throw new IllegalArgumentException(readable);
         Store.Skill existing = null;
         if (skillId != null && !skillId.isEmpty()) {
             existing = store.findSkill(skillId);

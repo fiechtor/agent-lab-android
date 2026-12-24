@@ -499,6 +499,30 @@ final class Skills {
         return new PreviewText(true, true, false, false, bytes.length, text);
     }
 
+    static final int MAX_PENDING_FILES = 100;
+    static final long MAX_PENDING_BYTES = 512 * 1024;
+
+    // Builder submissions must be readable in full on the review screen: plain UTF-8 text,
+    // each file at most PREVIEW_LIMIT, and bounded in number and total size.
+    static String submissionProblem(File skillRoot) {
+        List<String> files = listFiles(skillRoot);
+        if (files.size() > MAX_PENDING_FILES)
+            return "A skill can have at most " + MAX_PENDING_FILES + " files to review; this one has " + files.size() + ".";
+        long total = 0;
+        for (String path : files) {
+            String shown = Proposals.visibleText(path);
+            PreviewText preview = previewFile(new File(skillRoot, path));
+            if (preview.oversize)
+                return "Skill file is too large to review (over " + PREVIEW_LIMIT + " bytes): " + shown;
+            if (preview.binary)
+                return "Skill file is binary or not readable UTF-8 text, so it cannot be reviewed: " + shown;
+            total += preview.size;
+            if (total > MAX_PENDING_BYTES)
+                return "The skill files are too large to review (over " + MAX_PENDING_BYTES + " bytes in total), at " + shown + ".";
+        }
+        return null;
+    }
+
     static List<FilePreview> reviewChanges(File oldRoot, File newRoot) {
         ArrayList<FilePreview> out = new ArrayList<>();
         for (Change change : diff(oldRoot, newRoot)) {
