@@ -4,6 +4,7 @@
 
 - An extension adds tools and nothing else; the app refuses one that visibly does more (not a security boundary). No third-party packages. It may not use the `phone_` prefix (#8).
 - A skill is written instructions, with any scripts they need. The owner can add skills by hand, but not extensions.
+- The owner adds a skill by hand from Settings by picking a folder or zip containing a `SKILL.md` (#52).
 - Approved code runs inside the engine process, so it is as trusted as the shell.
 - One shared list; profiles pick from it and are granted extension tools one by one, Ask by default.
 

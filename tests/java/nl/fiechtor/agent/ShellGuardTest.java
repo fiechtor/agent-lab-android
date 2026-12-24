@@ -39,6 +39,7 @@ public class ShellGuardTest {
             has(paths, dataRoot + "/databases", "app databases protected");
             has(paths, filesRoot + "/guard", "guard policy protected");
             has(paths, filesRoot + "/quarantine", "quarantine protected");
+            has(paths, filesRoot + "/skills", "skill store protected");
             has(paths, filesRoot + "/profiles/me/sessions", "current profile sessions protected");
             has(paths, filesRoot + "/profiles/me/home/.pi/agent", "current profile engine files protected");
             has(paths, filesRoot + "/profiles/work", "another profile protected");
