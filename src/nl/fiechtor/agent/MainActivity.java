@@ -34,7 +34,7 @@ import java.util.*;
 public class MainActivity extends Activity {
     final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
-    static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH";
+    static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH",EXTRA_PROFILE_NAME="nl.fiechtor.agent.PROFILE_NAME";
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private LinearLayout root,chatList,bannerRow;
@@ -129,8 +129,11 @@ public class MainActivity extends Activity {
         sessions.attachObserver(sessionObserver);
         Intent launch=getIntent();
         String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
+        String launchName=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_NAME);
+        if(launchProfile==null&&launchName!=null){Store.Profile byName=store.findProfileByName(launchName);if(byName!=null)launchProfile=byName.id;else state="Profile not found: "+launchName;}
         String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
         if(launchProfile!=null&&store.findProfile(launchProfile)!=null){try{store.setActiveProfile(launchProfile);}catch(Exception ignored){}}
+        else if(launchName!=null&&store.findProfileByName(launchName)==null){/* unknown: show profile list */}
         Store.Profile launchActive=store.activeProfile();
         currentSessionPath=launchSession!=null&&sessions.isSessionPath(launchActive==null?"":launchActive.id,launchSession)?launchSession:"";
         newSessionSelected=false;
@@ -142,7 +145,22 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
         }
         showChat();
+        try{updateShortcuts();}catch(Exception ignored){}
         if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
+    }
+    void updateShortcuts(){
+        if(android.os.Build.VERSION.SDK_INT<25)return;
+        android.content.pm.ShortcutManager sm=getSystemService(android.content.pm.ShortcutManager.class);
+        if(sm==null)return;
+        java.util.List<android.content.pm.ShortcutInfo> list=new java.util.ArrayList<>();
+        for(Store.Profile p:store.profiles){
+            Intent i=new Intent(this,MainActivity.class);i.setAction(Intent.ACTION_VIEW);i.putExtra(EXTRA_PROFILE_NAME,p.name);
+            android.content.pm.ShortcutInfo info=new android.content.pm.ShortcutInfo.Builder(this,"profile:"+p.id)
+                .setShortLabel(p.name).setLongLabel(p.name)
+                .setIntent(i).build();
+            list.add(info);
+        }
+        sm.setDynamicShortcuts(list);
     }
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     GradientDrawable shape(int color,int border,int radius){
@@ -1338,6 +1356,8 @@ public class MainActivity extends Activity {
         setIntent(intent);
         if(intent==null)return;
         String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
+        String profileName=intent.getStringExtra(EXTRA_PROFILE_NAME);
+        if(profileId==null&&profileName!=null){Store.Profile byName=store.findProfileByName(profileName);if(byName!=null)profileId=byName.id;else{alert("Profile not found",profileName);return;}}
         String path=intent.getStringExtra(EXTRA_SESSION_PATH);
         // The ongoing notification only brings the app forward; keep the open session and draft.
         if(profileId==null&&path==null)return;
