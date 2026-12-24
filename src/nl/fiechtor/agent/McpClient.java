@@ -23,7 +23,7 @@ final class McpClient {
     private McpClient(String url, Map<String,String> headers, int timeoutMs) throws IOException {
         this.url = new URL(McpServers.checkUrl(url));
         this.headers = new LinkedHashMap<>(headers);
-        for (Map.Entry<String,String> h : this.headers.entrySet()) McpServers.checkHeader(h.getKey(), h.getValue());
+        McpServers.checkHeaders(this.headers);
         this.cleartext = McpServers.isCleartext(url);
         this.timeoutMs = timeoutMs;
         this.deadline = System.currentTimeMillis() + 3L * timeoutMs;

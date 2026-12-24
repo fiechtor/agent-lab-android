@@ -269,7 +269,9 @@ final class SessionRuntime {
             JSONObject result = e.optJSONObject("result");
             String value = content(result);
             if (value.isEmpty()) value = String.valueOf(e.opt("result"));
-            appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", redact(value));
+            String shown = redact(value);
+            if (e.optString("toolName", "").startsWith(McpServers.PREFIX)) shown = McpServers.cleanResult(shown);
+            appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", shown);
             status = running ? SessionNotices.STATUS_WORKING : "Engine ready";
             if ("todo".equals(e.optString("toolName")) && result != null) {
                 JSONObject details = result.optJSONObject("details");
