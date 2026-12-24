@@ -467,8 +467,11 @@ public class StoreTest {
         equal(before + 1, bytes.commits, "new profile and default grants are one commit");
         equal("allow", store.grantFor(profile, "read"), "reading defaults to Allow");
         equal("ask", store.grantFor(profile, "write"), "changing defaults to Ask");
-        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), profile.grants.size(), "every engine tool has a default grant");
-        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), Grants.grantedTools(profile).size(), "granted tools list covers the engine tools");
+        int defaultCount = (int) Arrays.stream(Grants.CATALOG).filter(t -> t.grantedByDefault).count();
+        equal(defaultCount, profile.grants.size(), "default grants cover the granted-by-default tools");
+        equal(defaultCount, Grants.grantedTools(profile).size(), "granted tools list covers default grants");
+        check(!profile.grants.containsKey("bash"), "shell is off on a new profile until granted");
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) check(!profile.grants.containsKey(t.name), "a new profile has no phone tool: " + t.name);
 
         before = bytes.commits;
         store.setGrant(profile.id, "read", "ask");
@@ -610,7 +613,9 @@ public class StoreTest {
         equal("ask", Grants.tool("write").defaultLevel(), "changing tool defaults Ask");
         check(Grants.tool("lab_receipt") == null, "removed tool is not in catalog");
         Map<String,String> defaults = Grants.defaultGrants();
-        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> !PhoneTools.isPhone(t.name)).count(), defaults.size(), "default grants cover the engine tools");
+        equal((int) Arrays.stream(Grants.CATALOG).filter(t -> t.grantedByDefault).count(), defaults.size(), "default grants cover the granted-by-default tools");
+        check(!defaults.containsKey("bash"), "shell starts off until granted");
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) check(!defaults.containsKey(t.name), "no phone tool starts granted: " + t.name);
 
         Store.Profile profile = new Store.Profile("p", "P", "", "prov", "m", "medium");
         Map<String,String> args = new LinkedHashMap<>();

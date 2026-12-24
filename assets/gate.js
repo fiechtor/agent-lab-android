@@ -1,8 +1,28 @@
 // Agent Lab gate extension. Asks the app before every tool call and blocks without a clear yes.
+// Also replaces bash so its environment lacks AGENT_LAB_KEY and the MCP tokens, and calls cc-safety-net's
+// checkCommand so a guarded command always reaches the app as a tap-only confirmation.
+import { createBashTool } from "@earendil-works/pi-coding-agent";
+import { checkCommand } from "./ccsn/api.js";
+
 const GATE = "agentlab-gate:v1";
 const READY = "agentlab-gate:ready";
 const PHONE_PREFIX = "phone_";
 const PHONE_EXT = process.env.AGENT_LAB_PHONE_EXT || "";
+
+function guardHit(event, ctx) {
+  if (event.toolName !== "bash") return null;
+  const command = event.input && typeof event.input.command === "string" ? event.input.command : "";
+  try {
+    const result = checkCommand({ command, cwd: ctx.cwd || process.cwd() });
+    if (!result || result.kind !== "deny") return null;
+    return {
+      ruleId: typeof result.ruleId === "string" ? result.ruleId : "",
+      reason: typeof result.reason === "string" ? result.reason : "",
+    };
+  } catch (e) {
+    return { ruleId: "guard.error", reason: "The command guard could not check this command." };
+  }
+}
 
 export default function (pi) {
   function ownedByPhoneBridge(name) {
@@ -10,6 +30,16 @@ export default function (pi) {
     const tool = pi.getAllTools().find((candidate) => candidate.name === name);
     return !!tool && !!tool.sourceInfo && tool.sourceInfo.path === PHONE_EXT;
   }
+
+  pi.registerTool(createBashTool(process.cwd(), {
+    spawnHook: ({ command, cwd, env }) => {
+      const next = { ...env };
+      delete next.AGENT_LAB_KEY;
+      // MCP server tokens (McpServers.setup) are the engine's alone as well.
+      for (const name of Object.keys(next)) if (name.startsWith("AGENTLAB_MCP_")) delete next[name];
+      return { command, cwd, env: next };
+    },
+  }));
 
   pi.on("tool_call", async (event, ctx) => {
     if (typeof event.toolName === "string" && event.toolName.startsWith(PHONE_PREFIX)) {
@@ -21,8 +51,10 @@ export default function (pi) {
     }
     let answer;
     try {
-      const payload = JSON.stringify({ tool: event.toolName, args: event.input ?? {} });
-      answer = await ctx.ui.input(GATE, payload);
+      const guard = guardHit(event, ctx);
+      const payload = { tool: event.toolName, args: event.input ?? {} };
+      if (guard) payload.guard = guard;
+      answer = await ctx.ui.input(GATE, JSON.stringify(payload));
     } catch (e) {
       return { block: true, reason: "The gate could not reach the app, so the call was refused." };
     }

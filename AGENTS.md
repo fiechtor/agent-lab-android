@@ -10,6 +10,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `MainActivity.java`: chat and settings UI, provider list and form, profile list and editor with grant cards, confirmation sheet, RPC event handling.
   - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2.
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
+  - `ShellGuard.java`: pure-Java cc-safety-net policy with the shell guard's protected paths.
   - `Workspace.java`: pure-Java file-tool path confinement to the profile workspace.
   - `WorkspaceFiles.java`: pure-Java inbox copies and outbox copies to the profile's export folder under `Documents/AgentLab/`, unique persistent profile folder naming, change tracking that leaves owner edits/deletions alone until the outbox file changes, name sanitizing and symlink refusal.
   - `Outbox.java`: Android All files access check and off-UI-thread outbox copy wrapper.
@@ -36,7 +37,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `SecretStore.java`: Keystore encryption of provider keys.
-- `assets/gate.js`: the Pi extension that checks every tool call with the app and signals readiness. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
+- `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without `AGENT_LAB_KEY`. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
 - `deps.lock`: the libraries (droid-mcp and what it needs) as `sha256 url` lines, written by `tools/resolve-deps.py`. `build.sh` dexes them once into `build/deps-out`.
@@ -88,7 +89,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 - A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock` and list each new library in `licenses/LIBRARIES.md`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
 - `tests/test_rpc.py` also has its own copy of the `phone-tools.json` shape that `DroidTools.definitions` writes. `Engine.start` sets `AGENT_LAB_PHONE_EXT` for the gate's check that only `phone.js` may register `phone_` tools; update the test if that check changes.
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
-- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, `ask.js`, `sessions.js` and the `todo/` tree.
+- A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, the `ccsn/` tree, `ask.js`, `sessions.js` and the `todo/` tree.
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
 - `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.
 
