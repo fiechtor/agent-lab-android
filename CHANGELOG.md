@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.6.0](https://github.com/fiechtor/agent-lab-android/compare/v0.5.0...v0.6.0) (2026-12-24)
+
+
+### Features
+
+* add alarm, location, phone control and web phone tools ([#46](https://github.com/fiechtor/agent-lab-android/issues/46)) ([1d4029f](https://github.com/fiechtor/agent-lab-android/commit/1d4029febe8417b31f1497b4536dcfb7bf4600e0))
+* add alarm, location, phone control and web phone tools ([#46](https://github.com/fiechtor/agent-lab-android/issues/46)) ([ee5b147](https://github.com/fiechtor/agent-lab-android/commit/ee5b14735d5cc97386757f6abdeda9f053baa162))
+* add bash grant and cc-safety-net shell guard ([b4c7e85](https://github.com/fiechtor/agent-lab-android/commit/b4c7e85a729eaa64a7cd025b8c12a4915bdebf62))
+* add bash grant and cc-safety-net shell guard ([#47](https://github.com/fiechtor/agent-lab-android/issues/47)) ([ba746cd](https://github.com/fiechtor/agent-lab-android/commit/ba746cd1f6abff461857c9b79d759a100af27cc9))
+* add skills and their approval store ([#52](https://github.com/fiechtor/agent-lab-android/issues/52)) ([e50258b](https://github.com/fiechtor/agent-lab-android/commit/e50258b9273cf4a977b89f68f0fe41bd322e31c1))
+* complete profile launch, Wake Router and shortcuts ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([59316ee](https://github.com/fiechtor/agent-lab-android/commit/59316ee4476682c08a622402a405e73a8b831ed9))
+* launch a profile by name and shortcuts ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([0b76c9b](https://github.com/fiechtor/agent-lab-android/commit/0b76c9b19d7bc1ac30452ea2f9d80f676d9b6dec))
+* launch profiles by name, Wake Router and shortcuts ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([8e23071](https://github.com/fiechtor/agent-lab-android/commit/8e23071ee43c8fcbd508c6a847cb7e53f4e5ea13))
+* phone tool bridge and Your files ([#44](https://github.com/fiechtor/agent-lab-android/issues/44)) ([c41e45f](https://github.com/fiechtor/agent-lab-android/commit/c41e45fafdb30ca646d9ec1ec8048cbe2c724332))
+* phone tool bridge and Your files tools ([261f315](https://github.com/fiechtor/agent-lab-android/commit/261f315a91dadf3174e5c55a3cbd8de48fbdf580))
+* ship licence notices for the bundled libraries ([#44](https://github.com/fiechtor/agent-lab-android/issues/44)) ([e8570b9](https://github.com/fiechtor/agent-lab-android/commit/e8570b9129806cebc972095bcdc1846e914a8398))
+* skills and their approval ([#52](https://github.com/fiechtor/agent-lab-android/issues/52)) ([6578a60](https://github.com/fiechtor/agent-lab-android/commit/6578a60ff57a12293d463e03eb4e31634346f6da))
+
+
+### Bug Fixes
+
+* close phone tool bridge review findings ([#44](https://github.com/fiechtor/agent-lab-android/issues/44)) ([b30b71f](https://github.com/fiechtor/agent-lab-android/commit/b30b71f9efeea3dad221cfc3340bc2f1081a89d7))
+* default web phone tools to Ask and show the address or query ([#46](https://github.com/fiechtor/agent-lab-android/issues/46)) ([3b0fe76](https://github.com/fiechtor/agent-lab-android/commit/3b0fe76c7790ae97450506d0bf27370e727f6ee6))
+* give profile shortcuts the app icon ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([43f67cd](https://github.com/fiechtor/agent-lab-android/commit/43f67cdb70a9cb982b0acce27fa530154610c8ac))
+* harden shell guard payload and protected paths ([#47](https://github.com/fiechtor/agent-lab-android/issues/47)) ([bdbd27d](https://github.com/fiechtor/agent-lab-android/commit/bdbd27d9f138e52b2c9fa616f9fd5d307a057065))
+* keep Deny in place, guard later profiles and hide MCP tokens from bash ([#47](https://github.com/fiechtor/agent-lab-android/issues/47)) ([9dc220e](https://github.com/fiechtor/agent-lab-android/commit/9dc220e247b6a7191f6968b5bf7c6eba696caf41))
+* keep tool descriptions clear of the grant chips ([#44](https://github.com/fiechtor/agent-lab-android/issues/44)) ([fe91bf2](https://github.com/fiechtor/agent-lab-android/commit/fe91bf27ace5321f21a20d0b1920372694820745))
+* keep Wake Router prompts with their history and the app in Recents ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([7a166d0](https://github.com/fiechtor/agent-lab-android/commit/7a166d0e3020509387dce34d8f7397281f0d751a))
+* let probe.sh build a ref without a library list ([#44](https://github.com/fiechtor/agent-lab-android/issues/44)) ([54dc718](https://github.com/fiechtor/agent-lab-android/commit/54dc718e907327e0457d45df6e26383334cbe530))
+* let sessions read their picked skills and close skill review findings ([#52](https://github.com/fiechtor/agent-lab-android/issues/52)) ([22647d0](https://github.com/fiechtor/agent-lab-android/commit/22647d05acb24fa75456f36254c823c70b24912e))
+* prevent launch replay and queue launches while locked ([#49](https://github.com/fiechtor/agent-lab-android/issues/49)) ([8e1bae5](https://github.com/fiechtor/agent-lab-android/commit/8e1bae5a2b341221f56e3502cf4f944394f9c422))
+
 ## [0.5.0](https://github.com/fiechtor/agent-lab-android/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
