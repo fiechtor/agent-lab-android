@@ -114,6 +114,20 @@ Larger ones start around 2 GB (d3.1-nano, strands-decider, d3, d1 2B to 3B) and 
 - A fixed phrase matcher in the app (or Home Assistant's own [conversation API](https://developers.home-assistant.io/docs/intent_conversation_api/)) handles "turn on the kitchen light" with no model at all. Any routing model should be judged against it.
 - The LLM with the engine, but with thinking off and a small fast model, shortens the current path without a second model.
 
+## Second research pass
+
+A separate pass (DeepSeek V4.1 Flash, 2026-12-24) reached the same counts and added the points below. Only the OpenRouter count, the Jev versions and the Ollama count were checked again afterwards.
+
+**Speed, where the two passes differ.** The second pass reports median latency from OpenRouter's model pages (a 30-minute window): Jev 1.14 65 ms, Jev 1.16 about 116 ms, Liquid d1.2 86 ms, Liquid d1.3 156 ms, Gemini Decision 2 168 ms, Clef 2 124 ms. These are well below the independent measurements under "Published latency", which mostly cover Jev 1.13. The public endpoints API returned no latency figure, so neither set is settled. Measure it.
+
+**On a phone.** No controlled Android benchmark was found. The one figure is a community report of about 0.5 s per decision for `d1-2B` Q4_K_M on a Pixel 8a ([discussion](https://huggingface.co/LiquidAI/d1-2B-GGUF/discussions/1)).
+
+**More on-device candidates.** `d1-omni-600M` as GGUF is 407 MB (Q8_0) plus a 263 MB projector for image and audio ([files](https://huggingface.co/api/models/LiquidAI/d1-omni-600M-GGUF/tree/main)). [Julia-1](https://huggingface.co/SupersonicLabs/Julia-1) (144M, 168 MB, Apache-2.0) takes at most 20 options per call. Qualcomm [GenieX](https://geniex.aihub.qualcomm.com/en/run/cli/reference) lists some decision models for Snapdragon.
+
+**Option limits differ by runtime** and matter once there are many entities: Jev and Gemini Decision take up to 255 per `choice`, Ollama 26 ([guide](https://docs.ollama.com/capabilities/decision)).
+
+**Also worth timing:** `google/gemini-decision-2` and `cloudflare/clef-2`, and Jev's [smart home demo](https://docs.typesafe.ai/demos/smart-home), which asks category, domain, device and action in one request.
+
 ## Takeaways for routing
 
 - Hosted decision models can do intent and target in one request. Published latency for Jev is a few hundred milliseconds; whether that beats the app's current LLM turn is unmeasured (#71).
