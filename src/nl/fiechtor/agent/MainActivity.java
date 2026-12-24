@@ -368,7 +368,8 @@ public class MainActivity extends Activity {
                 launch.putExtra(Launch.EXTRA_TOKEN,token);
                 launch.putExtra(Launch.EXTRA_INTERNAL_SHORTCUT,true);
                 android.content.pm.ShortcutInfo info=new android.content.pm.ShortcutInfo.Builder(app,Launch.shortcutId(entry[0]))
-                    .setShortLabel(entry[1]).setLongLabel(entry[1]).setIntent(launch).build();
+                    .setShortLabel(entry[1]).setLongLabel(entry[1]).setIntent(launch)
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(app,app.getApplicationInfo().icon)).build();
                 list.add(info);
             }
             sm.setDynamicShortcuts(list);
