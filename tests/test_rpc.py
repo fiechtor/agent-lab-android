@@ -227,4 +227,110 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(e.get("type")=="tool_execution_end" and e.get("toolName")=="search_sessions" and "CANNED SESSION TEXT" in json.dumps(e) for e in seen),seen
         print("PASS: todo extension loads and returns details.tasks, ask and session tools bridge to the client and their answers reach the model.")
     finally: proc.terminate();proc.wait(timeout=10)
+    # MCP: flags and mcp.json mirror Engine.start and McpServers.setup. One server is up, one is down.
+    mcp_seen=[]
+    class Mcp(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*a): pass
+        def reply(self,code,data=None):
+            body=b"" if data is None else json.dumps(data).encode()
+            self.send_response(code);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        def do_GET(self): self.reply(405)
+        def do_DELETE(self): self.reply(200)
+        def do_POST(self):
+            message=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            method=message.get("method")
+            mcp_seen.append((method,self.headers.get("Authorization"),message.get("params")))
+            if "id" not in message: return self.reply(202)
+            if method=="initialize":
+                result={"protocolVersion":message["params"]["protocolVersion"],"capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}
+            elif method=="tools/list":
+                schema={"type":"object","properties":{"word":{"type":"string"}}}
+                result={"tools":[{"name":n,"description":n,"inputSchema":schema} for n in ("echo","secret")]}
+            elif method=="tools/call":
+                result={"content":[{"type":"text","text":"ECHO "+message["params"]["arguments"]["word"]}]}
+            else: return self.reply(200,{"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"no such method"}})
+            self.reply(200,{"jsonrpc":"2.0","id":message["id"],"result":result})
+    mcp_server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Mcp)
+    threading.Thread(target=mcp_server.serve_forever,daemon=True).start()
+    closed=http.server.ThreadingHTTPServer(("127.0.0.1",0),Mcp)
+    closed_port=closed.server_port
+    closed.server_close()
+    def entry(port,tool):
+        return {"url":f"http://127.0.0.1:{port}/mcp","headers":{"Authorization":"${AGENTLAB_MCP_TEST}"},"exposure":"hidden","toolExposure":{tool:"direct"}}
+    (path/"mcp.json").write_text(json.dumps({"autoEnableCodemode":False,"mcpServers":{
+        "home-assistant":entry(mcp_server.server_port,"echo"),"gone":entry(closed_port,"lost")}}))
+    # A project file in the workspace must not add servers.
+    (path/".pi").mkdir(exist_ok=True)
+    (path/".pi/mcp.json").write_text(json.dumps({"mcpServers":{"planted":entry(mcp_server.server_port,"secret")}}))
+    script["tools"]=["mcp__home_assistant__echo"]
+    script["calls"]=[("mcp__home_assistant__echo",{"word":"kiwi"})]
+    script["text"]="Server said: "
+    cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+         "--no-extensions","--tools","mcp__home_assistant__echo,mcp__gone__lost","-e","builtin:mcp","--no-approve",
+         "--no-skills","--no-prompt-templates","--no-context-files","-e",str(root/"assets/gate.js"),"--system-prompt","Use the tools."]
+    proc=subprocess.Popen(cmd,cwd=tmp,env=dict(env,AGENTLAB_MCP_TEST="Bearer mcp-token"),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    def collect_mcp():
+        for l in proc.stdout:
+            try: events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        events.put(None)
+    threading.Thread(target=collect_mcp,daemon=True).start()
+    def send_mcp(x):
+        proc.stdin.write(json.dumps(x)+"\n");proc.stdin.flush()
+    seen=[];gates=[];allow={"value":True}
+    def warned(): return [e for e in seen if e.get("method")=="notify" and str(e.get("message","")).startswith("MCP servers need attention:")]
+    def until_mcp(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
+            seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("title")=="agentlab-gate:v1":
+                gates.append(json.loads(e["placeholder"]))
+                decision={"allow":True} if allow["value"] else {"allow":False,"reason":"Denied by smoke test"}
+                send_mcp({"type":"extension_ui_response","id":e["id"],"value":json.dumps(decision)})
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_mcp({"id":"boot","type":"get_state"})
+        until_mcp(lambda e:e.get("id")=="boot")
+        send_mcp({"id":"p","type":"prompt","message":"Echo kiwi."})
+        until_mcp(lambda e:e.get("type")=="agent_settled")
+        if not warned(): until_mcp(lambda e:bool(warned()))
+        warning=warned()[0]["message"]
+        assert "gone: failed" in warning and "home-assistant" not in warning and "planted" not in warning,warning
+        assert gates==[{"tool":"mcp__home_assistant__echo","args":{"word":"kiwi"}}],gates
+        assert any(e.get("type")=="tool_execution_end" and "ECHO kiwi" in json.dumps(e) for e in seen),seen
+        assert all(auth=="Bearer mcp-token" for _,auth,_ in mcp_seen),mcp_seen
+        allow["value"]=False;script["calls"]=[("mcp__home_assistant__echo",{"word":"plum"})];del seen[:]
+        send_mcp({"id":"p2","type":"prompt","message":"Echo plum."})
+        until_mcp(lambda e:e.get("type")=="agent_settled")
+        assert [m for m,_,p in mcp_seen if m=="tools/call"]==["tools/call"],mcp_seen
+        assert any("Denied by smoke test" in json.dumps(e) for e in seen),seen
+        print("PASS: MCP with -e builtin:mcp declares only the granted tool, sends the header from the environment, passes the gate, names the server that is down and ignores a project mcp.json.")
+    finally: proc.terminate();proc.wait(timeout=10);mcp_server.shutdown()
+
+    # The app allows only the Authorization header because the engine follows redirects and drops
+    # just that one when the redirect leaves the origin. An engine bump must not change this.
+    carried=[]
+    class Target(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*a): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            carried.append(self.headers.get("Authorization"))
+            self.send_response(404);self.send_header("Content-Length","0");self.end_headers()
+        do_GET=lambda self:(self.send_response(405),self.send_header("Content-Length","0"),self.end_headers())
+    target=http.server.ThreadingHTTPServer(("127.0.0.1",0),Target)
+    class Redirect(Target):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(307);self.send_header("Location",f"http://127.0.0.1:{target.server_port}/mcp");self.send_header("Content-Length","0");self.end_headers()
+    redirect=http.server.ThreadingHTTPServer(("127.0.0.1",0),Redirect)
+    for s in (target,redirect): threading.Thread(target=s.serve_forever,daemon=True).start()
+    (path/"mcp.json").write_text(json.dumps({"mcpServers":{"moved":{"url":f"http://127.0.0.1:{redirect.server_port}/mcp","headers":{"Authorization":"${AGENTLAB_MCP_TEST}"}}}}))
+    subprocess.run([str(executable),"mcp","list"],cwd=tmp,env=dict(env,AGENTLAB_MCP_TEST="Bearer mcp-token"),capture_output=True,timeout=60)
+    assert carried and set(carried)=={None},carried
+    target.shutdown();redirect.shutdown()
+    print("PASS: the engine drops Authorization on a redirect to another origin.")
 server.shutdown()

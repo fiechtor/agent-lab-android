@@ -24,6 +24,7 @@ final class Engine {
         final List<String> tools;
         final String sessionDir, resumeSession;
         final boolean continueLast;
+        McpServers.Setup mcp=new McpServers.Setup();
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -275,7 +276,11 @@ final class Engine {
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider","lab","--model",cfg.model,
                     "--no-extensions"));
-                cmd.addAll(EngineFiles.toolArgs(cfg.tools, false));
+                if(cfg.mcp.json!=null)put(new File(agent,"mcp.json"),cfg.mcp.json);
+                cmd.addAll(EngineFiles.toolArgs(cfg.tools, cfg.mcp.json!=null));
+                // --no-extensions turns the built-in MCP client off too. Not trusting the workspace keeps a
+                // .pi/mcp.json that an agent wrote there from being read.
+                if(cfg.mcp.json!=null){cmd.add("-e");cmd.add("builtin:mcp");cmd.add("--no-approve");}
                 cmd.add("--no-skills");cmd.add("--no-prompt-templates");cmd.add("--no-context-files");
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
@@ -286,6 +291,7 @@ final class Engine {
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
+                pb.environment().putAll(cfg.mcp.env);
                 listener.status("Starting Pi-Bolt…");
                 Process p=pb.start();
                 synchronized(this){if(closed){p.destroy();return;}process=p;writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));}
