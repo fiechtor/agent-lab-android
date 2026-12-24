@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""An OpenAI-compatible HTTPS provider for bench checks, scripted by the message you type in the app.
+
+  call <tool> <json arguments>   answer with that tool call (one per line for several)
+  slow <seconds>                 wait before answering
+  find <string>                  say whether the request (system prompt, history) contains <string>
+  anything else                  a fixed greeting
+A tool result is echoed back as text.
+
+The throwaway CA and server certificate live in $AGENTLAB_CACHE/probe/tls (default ~/.cache/agentlab);
+tools/probe.sh adds that CA to the probe app's trust bundle. `--certs` only creates them.
+"""
+import argparse, http.server, json, os, pathlib, re, ssl, subprocess, sys, tempfile, time
+
+KEY = "dummy-secret"
+CACHE = pathlib.Path(os.environ.get("AGENTLAB_CACHE") or pathlib.Path.home() / ".cache/agentlab")
+TLS = CACHE / "probe/tls"
+
+def certs():
+    if (TLS / "server.pem").exists():
+        return
+    TLS.mkdir(parents=True, exist_ok=True)
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=TLS, check=True, capture_output=True)
+    (TLS / "ca.cnf").write_text("[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=v3\n[dn]\nCN=AgentLab probe CA\n"
+                                "[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n")
+    (TLS / "server.ext").write_text("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+                                    "extendedKeyUsage=serverAuth\nsubjectAltName=IP:10.0.2.2,IP:127.0.0.1\n"
+                                    "authorityKeyIdentifier=keyid\n")
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-config", "ca.cnf", "-keyout", "ca.key", "-out", "ca.pem")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=10.0.2.2", "-keyout", "server.key", "-out", "server.csr")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "3650",
+            "-extfile", "server.ext", "-out", "server.pem")
+
+def text_of(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    return "\n".join(x.get("text", "") for x in content or [] if isinstance(x, dict) and x.get("type") == "text")
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        messages = body.get("messages") or [{}]
+        last = messages[-1]
+        text = text_of(last)
+        tools = [x["function"]["name"] for x in body.get("tools", [])]
+        auth = self.headers.get("Authorization")
+        # Never print the header: a mistyped setup could send a real key here.
+        print("REQUEST %s role=%s auth=%s tools=%s text=%r" % (
+            self.path, last.get("role"), "none" if not auth else "ok" if auth == "Bearer " + KEY else "wrong",
+            ",".join(tools), text[:300]), flush=True)
+
+        calls, reply = [], "Hello from the dummy provider."
+        if last.get("role") == "tool":
+            reply = "The tool said: " + text[:600]
+        else:
+            for name, arguments in re.findall(r"^\s*call\s+(\S+)\s+(\{.*\})\s*$", text, re.M):
+                try:
+                    calls.append((name, json.loads(arguments)))
+                except ValueError as e:
+                    reply = "Bad JSON for %s: %s" % (name, e)
+            slow = re.search(r"\bslow\s+(\d+)", text)
+            if slow:
+                time.sleep(int(slow.group(1)))
+            needle = re.search(r"\bfind\s+(\S+)", text)
+            if needle:
+                elsewhere = json.dumps(body.get("messages", [])[:-1])
+                reply = "%s %s" % (needle.group(1), "seen" if needle.group(1) in elsewhere else "missing")
+            missing = [n for n, _ in calls if n not in tools]
+            if missing:
+                calls, reply = [], "Not offered: %s. Offered: %s" % (", ".join(missing), ", ".join(tools))
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def chunk(delta, finish=None):
+            data = {"id": "chatcmpl-dummy", "object": "chat.completion.chunk", "created": int(time.time()),
+                    "model": body.get("model"), "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+
+        chunk({"role": "assistant"})
+        if calls:
+            chunk({"tool_calls": [{"index": i, "id": "call_%d_%d" % (len(messages), i), "type": "function",
+                                   "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(calls)]})
+            chunk({}, "tool_calls")
+        else:
+            chunk({"content": reply})
+            chunk({}, "stop")
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--certs", action="store_true", help="create the certificates and exit")
+    args = parser.parse_args()
+    certs()
+    if args.certs:
+        return
+    # Loopback only: the emulator reaches it as 10.0.2.2.
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(TLS / "server.pem", TLS / "server.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    print("base URL https://10.0.2.2:%d/v1  key %s  any model ID" % (args.port, KEY), flush=True)
+    server.serve_forever()
+
+if __name__ == "__main__":
+    main()
