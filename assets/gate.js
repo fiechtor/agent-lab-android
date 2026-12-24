@@ -1,5 +1,5 @@
 // Agent Lab gate extension. Asks the app before every tool call and blocks without a clear yes.
-// Also replaces bash so its environment lacks AGENT_LAB_KEY, and calls cc-safety-net's
+// Also replaces bash so its environment lacks AGENT_LAB_KEY and the MCP tokens, and calls cc-safety-net's
 // checkCommand so a guarded command always reaches the app as a tap-only confirmation.
 import { createBashTool } from "@earendil-works/pi-coding-agent";
 import { checkCommand } from "./ccsn/api.js";
@@ -27,6 +27,8 @@ export default function (pi) {
     spawnHook: ({ command, cwd, env }) => {
       const next = { ...env };
       delete next.AGENT_LAB_KEY;
+      // MCP server tokens (McpServers.setup) are the engine's alone as well.
+      for (const name of Object.keys(next)) if (name.startsWith("AGENTLAB_MCP_")) delete next[name];
       return { command, cwd, env: next };
     },
   }));

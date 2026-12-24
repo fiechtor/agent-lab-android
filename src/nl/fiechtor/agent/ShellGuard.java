@@ -22,7 +22,23 @@ final class ShellGuard {
         return new File(policyDir(filesDir, profileId), "policy.json");
     }
 
-    static List<String> denyPaths(File appDataDir, File filesDir, String packageName, String profileId) throws IOException {
+    // Every profile id seen in this process. It only grows, so a late writer with an older list
+    // can never take a profile back out of another policy.
+    private static final Set<String> KNOWN = new TreeSet<>();
+
+    // Writes the policy of every profile that has one, or is named here, so that running engines
+    // also protect profiles added or restored after they started. cc-safety-net reads it per call.
+    static synchronized void publish(File appDataDir, File filesDir, String packageName, Collection<String> profileIds) throws IOException {
+        for (String id : profileIds) KNOWN.add(WorkspaceFiles.safeId(id));
+        TreeSet<String> targets = new TreeSet<>();
+        for (String id : profileIds) targets.add(WorkspaceFiles.safeId(id));
+        String[] written = guardRoot(filesDir).list();
+        if (written != null) Collections.addAll(targets, written);
+        for (String id : targets)
+            AtomicFiles.write(policyFile(filesDir, id), policyJson(appDataDir, filesDir, packageName, id));
+    }
+
+    static synchronized List<String> denyPaths(File appDataDir, File filesDir, String packageName, String profileId) throws IOException {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         String dataRoot = appDataDir.getCanonicalPath();
         ArrayList<String> roots = new ArrayList<>();
@@ -42,11 +58,10 @@ final class ShellGuard {
         // Another profile's whole directory (workspace, sessions and engine files) is protected.
         File profiles = new File(filesDir, "profiles");
         String[] names = profiles.list();
-        if (names != null) {
-            TreeSet<String> other = new TreeSet<>();
-            for (String name : names) if (!name.equals(current) && new File(profiles, name).isDirectory()) other.add(name);
-            for (String name : other) rel.add("files/profiles/" + name);
-        }
+        TreeSet<String> other = new TreeSet<>(KNOWN);
+        if (names != null) for (String name : names) if (new File(profiles, name).isDirectory()) other.add(name);
+        other.remove(current);
+        for (String name : other) rel.add("files/profiles/" + name);
         for (String root : roots) {
             for (String path : rel) out.add(new File(root, path).getPath().replace('\\', '/'));
         }
@@ -58,11 +73,7 @@ final class ShellGuard {
             out.add(new File(filesRoot, "quarantine").getPath().replace('\\', '/'));
             out.add(new File(filesRoot, "profiles/" + current + "/sessions").getPath().replace('\\', '/'));
             out.add(new File(filesRoot, "profiles/" + current + "/home/.pi/agent").getPath().replace('\\', '/'));
-            if (names != null) {
-                TreeSet<String> other = new TreeSet<>();
-                for (String name : names) if (!name.equals(current) && new File(profiles, name).isDirectory()) other.add(name);
-                for (String name : other) out.add(new File(filesRoot, "profiles/" + name).getPath().replace('\\', '/'));
-            }
+            for (String name : other) out.add(new File(filesRoot, "profiles/" + name).getPath().replace('\\', '/'));
         }
         for (String shared : new String[]{"/sdcard", "/storage", "/storage/emulated", "/storage/self",
                 "/mnt/sdcard", "/mnt/media_rw", "/mnt/runtime", "/mnt/user", "/data/media"})

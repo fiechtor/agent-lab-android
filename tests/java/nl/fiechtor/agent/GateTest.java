@@ -298,6 +298,12 @@ public class GateTest {
         }
     }
 
+    static void freshSheetIgnoresTaps() {
+        check(!Confirmations.takesTaps(1000, 1000), "a new sheet ignores a tap");
+        check(!Confirmations.takesTaps(1000, 999 + Confirmations.TAP_GUARD_MS), "and a double tap's second half");
+        check(Confirmations.takesTaps(1000, 1000 + Confirmations.TAP_GUARD_MS), "then it takes taps");
+    }
+
     static void guardPayloadParsing() {
         equal(null, Grants.guardFields(false, null), "absent guard claim means unguarded");
         LinkedHashMap<String,Object> valid = new LinkedHashMap<>();
@@ -348,6 +354,7 @@ public class GateTest {
         confirmations();
         guardConfirmations();
         guardPayloadParsing();
+        freshSheetIgnoresTaps();
         catalog();
         System.out.println("PASS: " + checks + " checks");
     }

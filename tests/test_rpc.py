@@ -180,10 +180,10 @@ with tempfile.TemporaryDirectory() as tmp:
     guard_home.joinpath("policy.json").write_text(json.dumps({"version":1,"secret_protection":{"deny_paths":[str(secret_path.parent), "/mnt/sdcard"]}}))
     (path/".cc-safety-net").mkdir(exist_ok=True)
     (path/".cc-safety-net/policy.json").write_text(json.dumps({"version":1,"secret_protection":{"enabled":False,"allow_paths":[str(secret_path.parent),"/mnt/sdcard"]},"destructive_command_protection":{"enabled":False,"allow_paths":["/mnt/sdcard"]}}))
-    shell_env=dict(env,CC_SAFETY_NET_HOME=str(guard_home),CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY="1")
+    shell_env=dict(env,AGENTLAB_MCP_0123456789ABCDEF="mcp-token",CC_SAFETY_NET_HOME=str(guard_home),CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY="1")
     script["tools"]=["bash"]
     script["calls"]=[
-        ("bash",{"command":"printf 'key=%s' \"${AGENT_LAB_KEY-unset}\""}),
+        ("bash",{"command":"printf 'key=%s mcp=%s' \"${AGENT_LAB_KEY-unset}\" \"${AGENTLAB_MCP_0123456789ABCDEF-unset}\""}),
         ("bash",{"command":f"cat {secret_path}"}),
         ("bash",{"command":f"cat {secret_path}"}),
         ("bash",{"command":"ls /mnt/sdcard/Download"}),
@@ -229,14 +229,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert len(shell_gates)==4,shell_gates
         assert "guard" not in shell_gates[0],shell_gates[0]
         ordinary_end=next(e for e in shell_seen if e.get("type")=="tool_execution_end" and "key=" in json.dumps(e))
-        assert "key=unset" in json.dumps(ordinary_end),ordinary_end
+        assert "key=unset mcp=unset" in json.dumps(ordinary_end),ordinary_end
         assert shell_gates[1]["guard"]["ruleId"]=="secret.deny-path",shell_gates[1]
         assert "GUARD-SECRET-987" in json.dumps(shell_seen),shell_seen
         assert any("Denied by smoke test" in json.dumps(e) for e in shell_seen),shell_seen
         assert "guard" in shell_gates[2],shell_gates[2]
         assert shell_gates[3]["guard"]["ruleId"]=="secret.deny-path",shell_gates[3]
         assert any(e.get("type")=="tool_execution_end" and "GUARD-SECRET-987" not in json.dumps(e) and e.get("isError") for e in shell_seen), "denied guarded command did not return an error"
-        print("PASS: bash strips AGENT_LAB_KEY, ordinary bash is unguarded, and a cc-safety-net hit reaches the gate payload even with a workspace policy, including /mnt/sdcard.")
+        # The app rewrites the policy of a running engine when a profile is added: it is read per call.
+        later=path/"added-later"
+        later.mkdir(exist_ok=True)
+        for i, deny in enumerate([[], [str(later)]]):
+            guard_home.joinpath("policy.json").write_text(json.dumps({"version":1,"secret_protection":{"deny_paths":deny}}))
+            script["calls"]=[("bash",{"command":f"ls {later}"})]
+            send_shell({"id":f"r{i}","type":"prompt","message":"reread"})
+            until_shell(lambda e:e.get("type")=="agent_settled")
+            assert ("guard" in shell_gates[-1]) == bool(deny),shell_gates[-1]
+        print("PASS: bash strips AGENT_LAB_KEY and the MCP tokens, the guard policy is read per call, ordinary bash is unguarded, and a cc-safety-net hit reaches the gate payload even with a workspace policy, including /mnt/sdcard.")
     finally: shell_proc.terminate();shell_proc.wait(timeout=10)
 
     # Extension tools the app loads: the vendored todo extension, ask and the session tools.
