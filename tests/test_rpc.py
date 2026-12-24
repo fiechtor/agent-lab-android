@@ -170,6 +170,45 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "pineapple" in blob,blob
     print("PASS: engine saves a session file and --continue resumes it with its messages.")
 
+    # Skills: explicit --skill paths still load when --no-skills is passed, mirroring Engine.start.
+    skill_dir=path/"skills"/"marker-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir/"SKILL.md").write_text("---\nname: marker-skill\ndescription: SKILL-MARKER-731 for the smoke test\n---\n\nBody.\n")
+    calls.clear()
+    script["tools"]=["read"]
+    script["calls"]=[("read",{"path":"note.txt"})]
+    skill_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+         "--no-extensions","--tools","read","--no-mcp","--no-skills","--skill",str(skill_dir),
+         "--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Skill check."]
+    skill_proc=subprocess.Popen(skill_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    skill_events=queue.Queue()
+    def collect_skill():
+        for l in skill_proc.stdout:
+            try: skill_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        skill_events.put(None)
+    threading.Thread(target=collect_skill,daemon=True).start()
+    def send_skill(x):
+        skill_proc.stdin.write(json.dumps(x)+"\n");skill_proc.stdin.flush()
+    try:
+        send_skill({"id":"boot","type":"get_state"})
+        skill_stop=time.monotonic()+45
+        while True:
+            e=skill_events.get(timeout=max(.01,skill_stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+skill_proc.stderr.read())
+            if e.get("id")=="boot": break
+        send_skill({"id":"p","type":"prompt","message":"Check the skills."})
+        while True:
+            e=skill_events.get(timeout=60)
+            if e is None: raise RuntimeError("Engine stopped: "+skill_proc.stderr.read())
+            if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-gate:v1":
+                send_skill({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"allow":True})})
+            if e.get("type")=="agent_settled": break
+        blob=json.dumps(calls)
+        assert "marker-skill" in blob and "SKILL-MARKER-731" in blob, blob
+        print("PASS: explicit --skill loads a skill with --no-skills and advertises it to the model.")
+    finally: skill_proc.terminate();skill_proc.wait(timeout=10)
+
     # Extension tools the app loads: the vendored todo extension, ask and the session tools.
     # Flags mirror Engine.start: gate plus each extension, and only the granted tools.
     script["tools"]=["ask","search_sessions","read_session","todo"]
