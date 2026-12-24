@@ -300,11 +300,15 @@ final class SessionManager {
 
     // Returns true when the prompt had to wait for a running session to finish.
     boolean submitPrompt(SessionRuntime runtime, String text) {
+        return submitPrompt(runtime, text, false);
+    }
+
+    boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken) {
         if (runtime == null || runtime.closed) return false;
         if (runtime.running || runtime.queued) return false;
         RunQueue.Result result = queue.request(runtime.id);
-        if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true);
-        else runtime.queuePrompt(text);
+        if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true, spoken);
+        else runtime.queuePrompt(text, spoken);
         return result == RunQueue.Result.QUEUED;
     }
 
@@ -329,6 +333,7 @@ final class SessionManager {
         queue.cancelWaiting(runtime.id);
         runtime.queued = false;
         runtime.queuedPrompt = null;
+        runtime.queuedSpoken = false;
         runtime.status = "Engine ready";
         notifyRuntime(runtime);
     }
@@ -418,7 +423,8 @@ final class SessionManager {
                 continue;
             }
             String prompt = next.queuedPrompt;
-            next.startPrompt(prompt, false);
+            boolean spoken = next.queuedSpoken;
+            next.startPrompt(prompt, false, spoken);
             break;
         }
     }
