@@ -16,6 +16,8 @@ e0a6329a371262fe4c450372b70fdaf33b769ef6917094723787cfce896b1dd3 https://dl.goog
 57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4 https://dl.google.com/dl/android/maven2/androidx/versionedparcelable/versionedparcelable/1.1.1/versionedparcelable-1.1.1.aar
 22bdd69c5e69ec53401f866a91420d6e3a0213ffe0360124c378f61e70f51ac9 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-alarms/0.20.0/droid-mcp-alarms-0.20.0.aar
 f82aaf50819e7b176cb23652a61017112353d981e07886b8707bc1c58eef33c0 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-apps/0.20.0/droid-mcp-apps-0.20.0.aar
+26535e29dd328af9fc7a0ae7707a68b5ebf1c22f065f9a5b4455922b1f3c04b2 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-calendar/0.20.0/droid-mcp-calendar-0.20.0.aar
+cba1d08f310c12ce8ae4e0e6a1a5ea4fd5f1cb343d1d94d2a4c075a7ad1a0622 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-contacts/0.20.0/droid-mcp-contacts-0.20.0.aar
 9fb525bdbda7ccbea0eab65f501b70a7fef8f45f4846d12bd040b8be54d7d852 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-core/0.20.0/droid-mcp-core-0.20.0.aar
 e8d705121f7c7b7827f398ead15fcc5425bea9af8d74e88c26b88ad5759abf70 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-dnd/0.20.0/droid-mcp-dnd-0.20.0.aar
 9eb9fde533f471c2e5d56755d147b988348754203f6f3cd798230d222f4e7ba1 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-files/0.20.0/droid-mcp-files-0.20.0.aar
@@ -23,8 +25,10 @@ e8d705121f7c7b7827f398ead15fcc5425bea9af8d74e88c26b88ad5759abf70 https://jitpack
 82f259878044572c093196af21082517853e7e30fde180e415ff42178ebeec86 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-intent/0.20.0/droid-mcp-intent-0.20.0.aar
 a6c398061e46d9dd2f4428551767ba3e870bf1cd145f9bf2917aa549c92ce041 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-location/0.20.0/droid-mcp-location-0.20.0.aar
 75e8f37879d91559f708a27771272088b7c04bf8ba6564e92ca567bbed6a6fd2 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-notification-listener/0.20.0/droid-mcp-notification-listener-0.20.0.aar
+7006e411d97ea4c4646665c8a2d45259dd09b93c63544169ea5fd5df23dab5ac https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-notifications-reply/0.20.0/droid-mcp-notifications-reply-0.20.0.aar
 9afee3d57bc2e6f1cbc0ed5df7f1c8a114457128661273e35ce563d7c511bbf8 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-playback/0.20.0/droid-mcp-playback-0.20.0.aar
 f7a00e8169dbae941ee23e857ff5dbecc3360b4c4a487c1e9a513576d5f779b4 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-settings/0.20.0/droid-mcp-settings-0.20.0.aar
+298e161e261bc38a9e4866fa3d4804d36f49c930d6ac06cf9d07e21564e6d3be https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-sms/0.20.0/droid-mcp-sms-0.20.0.aar
 a5c9346326ce64a5ba7466880030d312af5db1791925878d508e2a35c3128d67 https://jitpack.io/com/github/stixez/droid-mcp/droid-mcp-web/0.20.0/droid-mcp-web-0.20.0.aar
 e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069 https://repo1.maven.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar
 86706f20171c58167b4acca46a66a4039d6b7927543b5ed944b7311c3cb52de0 https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.1/okhttp-4.12.1.jar

@@ -1457,7 +1457,7 @@ public class MainActivity extends Activity {
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
         if(g.guarded()){buildGuardSheet(sheet,g);return;}
         PhoneTools.Tool phone=PhoneTools.tool(g.tool);
-        String title=phone!=null?PhoneTools.question(g.tool,g.phoneArgs!=null?g.phoneArgs:g.displayArgs)
+        String title=phone!=null?PhoneTools.question(g.tool,g.phoneArgs!=null?g.phoneArgs:g.displayArgs,g.phoneTarget)
             :"Allow "+mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool)+"?";
         sheet.addView(text(title,20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);

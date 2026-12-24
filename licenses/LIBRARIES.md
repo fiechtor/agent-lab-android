@@ -5,11 +5,13 @@ The APK ships these libraries unmodified, compiled to Android's dex format. The 
 text follows this list.
 
 - droid-mcp 0.20.0, `core`, `files`, `alarms`, `location`, `apps`, `intent`, `playback`,
-  `notification-listener`, `settings`, `dnd`, `flashlight` and `web` (https://github.com/stixez/droid-mcp):
+  `notification-listener`, `notifications-reply`, `calendar`, `contacts`, `sms`, `settings`, `dnd`,
+  `flashlight` and `web` (https://github.com/stixez/droid-mcp):
   droid-mcp-core-0.20.0, droid-mcp-files-0.20.0, droid-mcp-alarms-0.20.0, droid-mcp-location-0.20.0,
   droid-mcp-apps-0.20.0, droid-mcp-intent-0.20.0, droid-mcp-playback-0.20.0,
-  droid-mcp-notification-listener-0.20.0, droid-mcp-settings-0.20.0, droid-mcp-dnd-0.20.0,
-  droid-mcp-flashlight-0.20.0, droid-mcp-web-0.20.0
+  droid-mcp-notification-listener-0.20.0, droid-mcp-notifications-reply-0.20.0,
+  droid-mcp-calendar-0.20.0, droid-mcp-contacts-0.20.0, droid-mcp-sms-0.20.0,
+  droid-mcp-settings-0.20.0, droid-mcp-dnd-0.20.0, droid-mcp-flashlight-0.20.0, droid-mcp-web-0.20.0
 - AndroidX (https://developer.android.com/jetpack/androidx), Copyright The Android Open Source Project:
   annotation-experimental-1.4.1, annotation-jvm-1.8.1, collection-jvm-1.4.2, concurrent-futures-1.1.0,
   core-1.18.0, core-common-2.2.0, core-ktx-1.18.0, core-runtime-2.2.0, core-viewtree-1.0.0, interpolator-1.0.0,
