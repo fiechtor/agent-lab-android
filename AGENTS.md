@@ -34,10 +34,17 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `assets/gate.js`: the Pi extension that checks every tool call with the app and signals readiness. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
 - `build.sh`: the whole build. There is no Gradle.
-- `tools/`: `docker-build.sh`, `new-worktree.sh` and `engine-sources.sh` (the engine source a release attaches). `docker/` holds the build image.
+- `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
 - `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, confirmations, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
+
+## Where things are
+
+- Device checks: the `emulator-bench` skill (`.claude/skills/emulator-bench/SKILL.md`, symlinked from `.pi/skills/`) and its tools in `tools/`. Read it before touching `adb` or the emulator.
+- Android SDK on the owner's Mac: `/opt/homebrew/share/android-commandlinetools` has `adb` and the emulator, but no `android.jar` or build-tools. Build with `tools/docker-build.sh`.
+- Source and docs of the Pi version the app bundles (1.10.0): `~/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent`.
+- Java tests: `tests/java/nl/fiechtor/agent/`.
 
 ## Build
 
@@ -51,15 +58,15 @@ The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keyto
 ## Test
 
 ```sh
-python3 tests/test_rpc.py "$(which pi)"
+tools/smoke.sh          # tests/test_rpc.py against the pinned Pi-Bolt, downloaded once
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop `pi` binary (CI uses Pi-Bolt 1.6.0, the bundled version), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
-The phone is reachable over `adb` and already runs Agent Lab.
+Check changes on the emulator (the `emulator-bench` skill). The phone is for the owner, or for a task that says so: it is reachable over `adb`, already runs Agent Lab, and `adb` commands for it name it with `-s`.
 
 ```sh
 adb install -r build/AgentLab.apk   # upgrade, keeps app data
@@ -115,7 +122,7 @@ gh workflow run release.yml
 
 Each release carries the signed APK, a source zip, `SHA256SUMS` and the engine's GPL/LGPL source: the upstream Android engine source archive (glibc, bash), Pi-Bolt at the bundled tag and its WebKit commit (`tools/engine-sources.sh`). Those three archives must accompany any APK that is shared.
 
-The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build.sh`, `tools/new-worktree.sh`, `tools/engine-sources.sh`, `ci.yml` and the docs together.
+The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build.sh`, `tools/new-worktree.sh`, `tools/engine-sources.sh`, `tools/probe.sh`, `tools/smoke.sh`, `ci.yml` and the docs together.
 
 ## Code conventions
 
