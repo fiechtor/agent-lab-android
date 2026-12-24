@@ -330,11 +330,16 @@ final class SessionRuntime {
                 LinkedHashMap<String,String> canonical = Grants.canonicalArgs(rawArgs);
                 LinkedHashMap<String,String> display = new LinkedHashMap<>();
                 for (Map.Entry<String,String> entry : canonical.entrySet()) display.put(entry.getKey(), Grants.display(entry.getValue()));
+                boolean guardClaimed = payload.has("guard");
+                Object guardValue = guardClaimed ? plain(payload.opt("guard")) : null;
+                String[] guardFields = Grants.guardFields(guardClaimed, guardValue);
+                String guardRuleId = guardFields == null ? null : guardFields[0];
+                String guardReason = guardFields == null ? null : guardFields[1];
                 Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
                 String workspace = engine != null ? engine.workspaceFor(profileId) : null;
                 String home = engine != null ? engine.homeFor(profileId) : null;
                 int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
-                confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display), profile, workspace, home, timeout);
+                confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display, guardRuleId, guardReason), profile, workspace, home, timeout);
                 manager.confirmationChanged(this);
                 return;
             } catch (Exception ex) {
