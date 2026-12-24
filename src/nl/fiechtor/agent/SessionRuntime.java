@@ -27,6 +27,7 @@ final class SessionRuntime {
     String status = "";
     int streamingIndex = -1;
     boolean ready, starting, gateReady, bootOk, closed;
+    boolean historyLoaded;
     boolean queued, running, stopping;
     long startMs;
     private int runNumber;
@@ -67,6 +68,7 @@ final class SessionRuntime {
         ready = false;
         bootOk = false;
         gateReady = false;
+        historyLoaded = false;
         status = "Starting engine…";
         final Engine started = new Engine(manager.app, new Engine.Listener() {
             public void status(final String s) {
@@ -235,6 +237,8 @@ final class SessionRuntime {
             if ("history".equals(id)) {
                 JSONObject data = e.optJSONObject("data");
                 if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("messages"));
+                historyLoaded = true;
+                manager.notifyRuntime(this);
                 return;
             }
             if ("boot".equals(id)) {
