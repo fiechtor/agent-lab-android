@@ -508,7 +508,12 @@ final class ExtensionsUi {
             }
         }
         form.addView(app.heading("Last test run"));
-        String testDigest = Extensions.settingsDigest(Extensions.settingsJson(manifest, storedSettings));
+        Store.Extension liveState = app.store.findExtension(extensionId);
+        LinkedHashMap<String,String> approvalValues = new LinkedHashMap<>();
+        if (liveState != null && liveState.approved()) approvalValues.putAll(storedSettings);
+        boolean testedFilesMatch = storedTest != null && hashes != null && hashes.equals(storedTest.files);
+        if (testedFilesMatch) approvalValues.putAll(storedTest.values);
+        String testDigest = Extensions.settingsDigest(Extensions.settingsJson(manifest, approvalValues));
         if (storedTest == null) {
             form.addView(app.text("Not tested yet. The Builder should run test_extension before submitting.", 14, app.MUTED, false));
             app.space(form, 8);
@@ -532,7 +537,7 @@ final class ExtensionsUi {
             form.addView(app.text("These values are shared by every profile and stored encrypted when secret. Required settings are marked *; without them the extension's tools are unavailable.",
                 13, app.MUTED, false));
             app.space(form, 10);
-            LinkedHashMap<String,String> formValues = Extensions.formValues(manifest, storedSettings);
+            LinkedHashMap<String,String> formValues = Extensions.formValues(manifest, approvalValues);
             collector = buildSettingsForm(form, manifest, formValues, oldKeys);
         } else collector = null;
         app.space(form, 8);
@@ -551,11 +556,9 @@ final class ExtensionsUi {
             }
             busy[0] = true;
             try {
-                if (collector != null) {
-                    Map<String,String> raw = collector.collect();
-                    library.saveSettings(manifest.name, manifest, raw);
-                }
-                Store.Extension saved = library.approvePending(extensionId, shownVersion);
+                Map<String,String> raw = collector == null
+                    ? Collections.<String,String>emptyMap() : collector.collect();
+                Store.Extension saved = library.approvePending(extensionId, shownVersion, raw);
                 app.sessions.syncApprovals();
                 app.hideKeyboardIfAny();
                 app.toast("Approved " + saved.name + ". Pick it in a profile to use it.");
@@ -605,16 +608,16 @@ final class ExtensionsUi {
     static final class TestRequest {
         final String name, description;
         final Extensions.Manifest manifest;
-        final List<Skills.Change> changes;
+        final List<Skills.FilePreview> previews;
         final boolean firstTest, settingsChanged;
         final LinkedHashMap<String,String> formValues;
         final long lastTime;
         final boolean lastPassed;
         final String lastSummary;
-        TestRequest(String name, String description, Extensions.Manifest manifest, List<Skills.Change> changes,
+        TestRequest(String name, String description, Extensions.Manifest manifest, List<Skills.FilePreview> previews,
                 boolean firstTest, boolean settingsChanged, LinkedHashMap<String,String> formValues,
                 long lastTime, boolean lastPassed, String lastSummary) {
-            this.name = name; this.description = description; this.manifest = manifest; this.changes = changes;
+            this.name = name; this.description = description; this.manifest = manifest; this.previews = previews;
             this.firstTest = firstTest; this.settingsChanged = settingsChanged; this.formValues = formValues;
             this.lastTime = lastTime; this.lastPassed = lastPassed; this.lastSummary = lastSummary;
         }
@@ -627,13 +630,18 @@ final class ExtensionsUi {
         void run(Map<String,String> values, TestResultSink sink);
     }
 
-    // A pending test prompt cannot be answered after the activity is gone; cancel its Builder call.
-    void destroy() {
+    // A pending test prompt cannot be answered after the screen is replaced; cancel its Builder call.
+    void onScreenReplaced() {
         if (activeTestPrompt != null && !activeTestRunning) {
             TestPrompt pending = activeTestPrompt;
             activeTestPrompt = null;
             pending.cancel();
         }
+    }
+
+    // A pending test prompt cannot be answered after the activity is gone; cancel its Builder call.
+    void destroy() {
+        onScreenReplaced();
     }
 
     // Back cancels a pending test prompt (but never a running test).
@@ -648,16 +656,17 @@ final class ExtensionsUi {
 
     void promptTest(final TestRequest request, final TestPrompt prompt) {
         if (app.deleting) { prompt.cancel(); return; }
-        activeTestPrompt = prompt;
-        activeTestRunning = false;
         final boolean[] running = {false};
         final View[] screen = {null};
         final LinearLayout form = app.page("Test extension", "Cancel", () -> {
             if (running[0]) { app.toast("The test is still running"); return; }
             activeTestPrompt = null;
+            activeTestRunning = false;
             prompt.cancel();
             app.showChat();
         });
+        activeTestPrompt = prompt;
+        activeTestRunning = false;
         screen[0] = app.frame;
         form.addView(app.text("Test extension", 22, app.WHITE, true));
         app.space(form, 4);
@@ -669,17 +678,19 @@ final class ExtensionsUi {
         form.addView(app.text(Proposals.visibleText(request.description), 14, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading(request.firstTest ? "Files in this draft" : "Changes since the last test"));
-        if (request.changes == null || request.changes.isEmpty()) {
+        if (request.previews == null || request.previews.isEmpty()) {
             form.addView(app.text(request.firstTest ? "No files." : "No file changes since the last test.",
                 14, app.MUTED, false));
         } else {
-            for (Skills.Change change : request.changes) {
-                String verb = "added".equals(change.type) ? "Added"
-                    : "removed".equals(change.type) ? "Removed" : "Changed";
-                int color = "added".equals(change.type) ? app.GREEN
-                    : "removed".equals(change.type) ? app.RED : app.WHITE;
-                form.addView(app.text(verb + " · " + Proposals.visibleText(change.path), 13, color, true));
+            for (Skills.FilePreview preview : request.previews) {
+                String verb = "added".equals(preview.type) ? "Added"
+                    : "removed".equals(preview.type) ? "Removed" : "Changed";
+                int color = "added".equals(preview.type) ? app.GREEN
+                    : "removed".equals(preview.type) ? app.RED : app.WHITE;
+                form.addView(app.text(verb + " · " + Proposals.visibleText(preview.path), 13, color, true));
                 app.space(form, 4);
+                if (!"removed".equals(preview.type)) addFileSide(form, "New", preview.newText);
+                app.space(form, 8);
             }
         }
         if (request.settingsChanged) {

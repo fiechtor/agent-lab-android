@@ -79,12 +79,12 @@ final class Proposals {
         proposal.time = System.currentTimeMillis();
         proposal.reason = Builder.reason(reason);
         proposal.changes.addAll(parseChanges(store, rawChanges));
-        computeDependencies(proposal.changes);
+        computeDependencies(store, proposal.changes);
         validate(store, proposal);
         return proposal;
     }
 
-    static Proposal decode(String id, String encoded) {
+    static Proposal decode(Store store, String id, String encoded) {
         Map<String,Object> root = Json.object(encoded);
         if (root == null) throw new IllegalArgumentException("Invalid proposal record.");
         Proposal p = new Proposal();
@@ -98,7 +98,7 @@ final class Proposals {
             if (!(item instanceof Map)) throw new IllegalArgumentException("Invalid proposal change.");
             p.changes.add(decodeChange((Map<?,?>) item));
         }
-        computeDependencies(p.changes);
+        computeDependencies(store, p.changes);
         return p;
     }
 
@@ -409,7 +409,7 @@ final class Proposals {
         throw new IllegalArgumentException("There is no approved extension called " + value + ".");
     }
 
-    private static void computeDependencies(ArrayList<Change> changes) {
+    private static void computeDependencies(Store store, ArrayList<Change> changes) {
         for (Change c : changes) c.dependsOn.clear();
         HashMap<String,Integer> createByProfile = new HashMap<>();
         for (int i = 0; i < changes.size(); i++)
@@ -430,6 +430,17 @@ final class Proposals {
                 Change g = changes.get(j);
                 if (!SET_GRANT.equals(g.type)) continue;
                 if (Objects.equals(c.profile, g.profile) && Objects.equals(c.tool, g.tool)) c.dependsOn.add(j);
+            }
+        }
+        for (int i = 0; i < changes.size(); i++) {
+            Change c = changes.get(i);
+            if (!SET_GRANT.equals(c.type) && !ADD_RULE.equals(c.type)) continue;
+            if (c.tool == null) continue;
+            for (int j = 0; j < changes.size(); j++) {
+                Change pick = changes.get(j);
+                if (!PICK_EXTENSION.equals(pick.type) || !Objects.equals(c.profile, pick.profile)) continue;
+                Store.Extension ext = store.findExtension(pick.extension);
+                if (ext != null && ext.approved() && ext.tools.contains(c.tool)) c.dependsOn.add(j);
             }
         }
     }

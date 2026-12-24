@@ -79,6 +79,7 @@ public class ExtensionsTest {
             manifestValidation(tmp);
             settingsAndStore(tmp);
             libraryLifecycle(tmp);
+            settingsIsolationAndIntegrity(tmp);
             builderToolsAndProposals(tmp);
             statusAndEncoding();
         } finally {
@@ -343,6 +344,23 @@ public class ExtensionsTest {
         Store.ExtensionTest test = reloaded.extensionTest("weather");
         check(test != null && test.passed && test.time == 1234 && test.files.equals(hashes), "test record survives reload");
 
+        File draftPkg = extension(tempDir(tmp, "pkg-src"), "pkg", "pkg", "pkg_tool");
+        write(new File(draftPkg, "package.json"), "{\"dependencies\":{\"left-pad\":\"1.0.0\"}}");
+        check(Extensions.submissionProblem(draftPkg).contains("package.json"), "package.json dependencies refused");
+        write(new File(draftPkg, "package.json"), "{\"dependencies\":{}}");
+        check(Extensions.submissionProblem(draftPkg) == null, "package.json without dependencies accepted");
+        write(new File(draftPkg, "node_modules/foo/index.js"), "module.exports = 1;");
+        check(Extensions.submissionProblem(draftPkg).contains("node_modules"), "node_modules refused");
+
+        LinkedHashMap<String,Skills.PreviewText> previewMap = Extensions.filePreviews(library.approvedDir(restored.id));
+        List<Skills.FilePreview> draftPreviews = Extensions.draftPreviews(
+            Extensions.changedPaths(Collections.<String,String>emptyMap(), hashes), previewMap);
+        boolean showedContent = false;
+        for (Skills.FilePreview preview : draftPreviews)
+            if ("index.js".equals(preview.path) && preview.newText != null && preview.newText.shown
+                && preview.newText.text.contains("export default")) showedContent = true;
+        check(showedContent, "draft test previews include readable file contents");
+
         // Per-session copies and entries JSON.
         store.setProfileExtensions(profile.id, Collections.singletonList(restored.id));
         store.setGrants(profile.id, Collections.singletonMap("weather_forecast", Store.GRANT_ASK));
@@ -354,6 +372,122 @@ public class ExtensionsTest {
         check(entries.contains("index.js"), "entries JSON points to copied entry");
         copies.delete();
         check(!copies.dir.exists(), "copies deleted");
+    }
+
+    static void settingsIsolationAndIntegrity(File tmp) throws Exception {
+        Bytes bytes = new Bytes();
+        Secrets secrets = new Secrets();
+        Store store = load(bytes, secrets);
+        Store.Provider provider = store.addProvider("Custom", "https://api.example.com/v1", "k");
+        Store.Profile profile = store.addProfile("Work", "", provider.id, "m", "medium", Grants.defaultGrants());
+        ExtensionLibrary library = new ExtensionLibrary(store, tempDir(tmp, "iso-store"));
+        File v1 = extension(tempDir(tmp, "iso-v1"), "weather", "weather", "weather_forecast");
+        write(new File(v1, "manifest.json"), manifest("weather", "Does weather", tool("weather_forecast", "Run weather_forecast"),
+            "{\"key\":\"api_key\",\"label\":\"API key\",\"type\":\"secret\",\"required\":true}"));
+        write(new File(v1, "index.js"), "export default function (pi) {}\n");
+        ExtensionLibrary.Staged staged = library.stage(v1);
+        ExtensionLibrary.PendingSave save = library.planPending("", staged, "First");
+        save.place();
+        Store.Extension pending = save.commit();
+        save.cleanUp();
+        LinkedHashMap<String,String> firstValues = new LinkedHashMap<>();
+        firstValues.put("api_key", "live-key");
+        Store.Extension approved = library.approvePending(pending.id, pending.pendingVersion, firstValues);
+        String v1Digest = approved.digest;
+        equal("live-key", store.extensionSettings("weather").get("api_key"), "approval saves submitted settings");
+        check(v1Digest != null && !v1Digest.isEmpty(), "approval records content digest");
+        store.setProfileExtensions(profile.id, Collections.singletonList(approved.id));
+        store.setGrants(profile.id, Collections.singletonMap("weather_forecast", Store.GRANT_ASK));
+        equal(1, library.selection(profile).extensions.size(), "approved tree verifies for selection");
+
+        LinkedHashMap<String,String> hashes = Extensions.fileHashes(library.approvedDir(approved.id));
+        LinkedHashMap<String,String> testValues = new LinkedHashMap<>();
+        testValues.put("api_key", "draft-secret");
+        store.saveExtensionTest("weather", hashes, "digest", true, "Loaded.", testValues, 5000);
+        check(!bytes.map.toString().contains("draft-secret"), "draft test values are encrypted");
+        equal("live-key", store.extensionSettings("weather").get("api_key"), "test values do not change live settings");
+        Store reloaded = load(bytes, secrets);
+        equal(testValues, reloaded.extensionTest("weather").values, "draft test values survive reload");
+        equal(v1Digest, reloaded.findExtension(approved.id).digest, "approved digest survives reload");
+        Extensions.Manifest m1 = Extensions.inspect(library.approvedDir(approved.id));
+        equal("", Extensions.formValues(m1, Collections.<String,String>emptyMap()).get("api_key"),
+            "draft form defaults never prefill stored secrets");
+
+        File approvedIndex = new File(library.approvedDir(approved.id), "index.js");
+        String originalIndex = new String(Files.readAllBytes(approvedIndex.toPath()), StandardCharsets.UTF_8);
+        write(approvedIndex, "export default function (pi) { /* tampered */ }\n");
+        ExtensionLibrary.Selection tampered = library.selection(profile);
+        equal(0, tampered.extensions.size(), "changed approved files are refused");
+        check(!tampered.notices.isEmpty() && tampered.notices.get(0).contains("failed to load"), "tamper gives load notice");
+        write(approvedIndex, originalIndex);
+        equal(1, library.selection(profile).extensions.size(), "restored approved files verify again");
+        ExtensionLibrary.Selection beforeCopy = library.selection(profile);
+        write(approvedIndex, "export default function (pi) { /* raced */ }\n");
+        ExtensionCopies tamperedCopies = ExtensionCopies.make(beforeCopy.extensions, tempDir(tmp, "iso-tampered-copies"));
+        equal(0, tamperedCopies.copied.size(), "copying changed approved files is refused");
+        check(!tamperedCopies.notices.isEmpty(), "changed copy gives load notice");
+        write(approvedIndex, originalIndex);
+
+        // Update drops api_key and adds token; approval keeps the old key for go back.
+        File v2 = extension(tempDir(tmp, "iso-v2"), "weather", "weather", "weather_forecast");
+        write(new File(v2, "manifest.json"), manifest("weather", "Does weather v2",
+            tool("weather_forecast", "Run weather_forecast"),
+            "{\"key\":\"token\",\"label\":\"Token\",\"type\":\"secret\",\"required\":true}"));
+        write(new File(v2, "index.js"), "export default function (pi) { /* v2 */ }\n");
+        ExtensionLibrary.Staged staged2 = library.stage(v2);
+        ExtensionLibrary.PendingSave save2 = library.planPending(approved.id, staged2, "Second");
+        save2.place();
+        Store.Extension pending2 = save2.commit();
+        save2.cleanUp();
+        LinkedHashMap<String,String> secondValues = new LinkedHashMap<>();
+        secondValues.put("token", "tok");
+        Store.Extension updated = library.approvePending(approved.id, pending2.pendingVersion, secondValues);
+        String v2Digest = updated.digest;
+        equal("live-key", store.extensionSettings("weather").get("api_key"), "update keeps dropped key for previous version");
+        equal("tok", store.extensionSettings("weather").get("token"), "update saves newly added setting");
+        check(v2Digest != null && !v2Digest.equals(v1Digest), "update records new digest");
+        equal(v1Digest, updated.previousDigest, "update keeps previous digest");
+        check(store.extensionTest("weather") == null, "approval clears stored draft test values");
+        Store.Extension back = library.goBack(approved.id);
+        equal(v1Digest, back.digest, "go back restores previous digest");
+        equal(v2Digest, back.previousDigest, "go back keeps newer digest for returning");
+        equal(1, library.selection(profile).extensions.size(), "rolled-back tree verifies");
+        equal("live-key", store.extensionSettings("weather").get("api_key"), "rolled-back version keeps its setting");
+
+        store.saveExtensionTest("weather", hashes, "digest", true, "Loaded.", testValues, 6000);
+        Quarantine quarantine = new Quarantine(new File(tmp, "iso-quarantine"));
+        library.remove(approved.id, quarantine);
+        check(store.extensionTest("weather") == null, "removal clears stored draft test values");
+
+        // A new extension reusing a removed name starts with no old secrets.
+        File fresh = extension(tempDir(tmp, "iso-fresh"), "weather", "weather", "weather_forecast");
+        write(new File(fresh, "manifest.json"), manifest("weather", "Fresh weather",
+            tool("weather_forecast", "Run weather_forecast"),
+            "{\"key\":\"fresh\",\"label\":\"Fresh\",\"type\":\"secret\",\"required\":true}"));
+        write(new File(fresh, "index.js"), "export default function (pi) { /* fresh */ }\n");
+        ExtensionLibrary.Staged staged3 = library.stage(fresh);
+        ExtensionLibrary.PendingSave save3 = library.planPending("", staged3, "Fresh");
+        save3.place();
+        Store.Extension pending3 = save3.commit();
+        save3.cleanUp();
+        LinkedHashMap<String,String> freshValues = new LinkedHashMap<>();
+        freshValues.put("fresh", "new-secret");
+        library.approvePending(pending3.id, pending3.pendingVersion, freshValues);
+        LinkedHashMap<String,String> freshLive = store.extensionSettings("weather");
+        equal("new-secret", freshLive.get("fresh"), "new extension saves its own setting");
+        check(!freshLive.containsKey("api_key") && !freshLive.containsKey("token"),
+            "new extension does not inherit removed same-name secrets");
+
+        File rejected = extension(tempDir(tmp, "iso-rejected"), "bad", "bad", "bad_tool");
+        ExtensionLibrary.Staged stagedBad = library.stage(rejected);
+        ExtensionLibrary.PendingSave saveBad = library.planPending("", stagedBad, "Bad");
+        saveBad.place();
+        Store.Extension pendingBad = saveBad.commit();
+        saveBad.cleanUp();
+        store.saveExtensionTest("bad", Collections.<String,String>emptyMap(), "digest", true, "ok",
+            Collections.singletonMap("x", "secret"), 7000);
+        library.rejectPending(pendingBad.id, "Not wanted");
+        check(store.extensionTest("bad") == null, "rejection clears stored draft test values");
     }
 
     static void builderToolsAndProposals(File tmp) throws Exception {
@@ -390,6 +524,12 @@ public class ExtensionsTest {
             change("add_rule", "profile", "Work", "tool", "weather_forecast", "args", map("place", "home"))
         ));
         equal(3, good.changes.size(), "extension proposal accepted");
+        check(good.changes.get(1).dependsOn.contains(0), "extension grant depends on its pick");
+        check(good.changes.get(2).dependsOn.contains(0) && good.changes.get(2).dependsOn.contains(1),
+            "extension rule depends on its pick and grant");
+        check(Proposals.effectiveSelection(good,
+            new LinkedHashSet<>(Arrays.asList(1, 2))).isEmpty(),
+            "unpicked extension drops dependent grants and rules");
         refused(() -> Proposals.create(store, "No pick", Arrays.<Object>asList(
             change("set_grant", "profile", "Work", "tool", "weather_forecast", "level", "ask")
         )), "extension grant without pick refused").contains("extension");

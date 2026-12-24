@@ -288,6 +288,19 @@ final class ExtensionLibrary {
     }
 
     Store.Extension approvePending(String extensionId, String versionId) throws IOException {
+        Store.Extension live;
+        try { live = approvePending(extensionId, versionId, null); }
+        catch (IOException e) { throw e; }
+        catch (RuntimeException e) { throw e; }
+        catch (Exception e) { throw new IOException(e.getMessage(), e); }
+        store.clearExtensionTest(live.name);
+        return live;
+    }
+
+    // rawValues null keeps the live shared settings unchanged; otherwise the submitted values
+    // are merged over the live set after validation and saved atomically with the approval.
+    Store.Extension approvePending(String extensionId, String versionId, Map<String,String> rawValues)
+            throws Exception {
         Store.Extension s = requireExtension(extensionId);
         if (!s.pending()) throw new IllegalArgumentException("There is no pending version to approve.");
         if (!s.pendingVersion.equals(versionId))
@@ -298,11 +311,21 @@ final class ExtensionLibrary {
             throw new IllegalArgumentException("There is already an extension called " + manifest.name + ".");
         String clash = toolConflict(manifest, s.id);
         if (clash != null) throw new IllegalArgumentException(clash);
+        LinkedHashMap<String,String> merged = null;
+        if (rawValues != null) {
+            LinkedHashMap<String,String> normalized = Extensions.normalizeValues(manifest, rawValues);
+            merged = new LinkedHashMap<>();
+            if (s.approved()) merged.putAll(store.extensionSettings(manifest.name));
+            for (Extensions.Setting setting : manifest.settings) merged.remove(setting.key);
+            merged.putAll(normalized);
+        }
         Store.Extension desired = s.copy();
         LinkedHashSet<String> oldTools = new LinkedHashSet<>(s.tools);
         String oldPrevious = s.previousVersion;
         desired.previousVersion = s.currentVersion;
+        desired.previousDigest = s.approved() ? s.digest : "";
         desired.currentVersion = s.pendingVersion;
+        desired.digest = Extensions.treeDigest(pendingDir);
         desired.name = manifest.name;
         desired.description = manifest.description;
         desired.tools.clear();
@@ -312,7 +335,9 @@ final class ExtensionLibrary {
         desired.pendingDescription = "";
         desired.pendingReason = "";
         desired.pendingTime = 0;
-        Store.Extension live = store.saveExtension(desired, false);
+        Store.Extension live = merged == null
+            ? store.saveExtension(desired, false)
+            : store.saveApprovedExtension(desired, manifest.name, merged, true);
         HashSet<String> removed = new HashSet<>(oldTools);
         removed.removeAll(desired.tools);
         store.pruneExtensionTools(removed);
@@ -336,6 +361,7 @@ final class ExtensionLibrary {
         desired.rejectedTime = System.currentTimeMillis();
         Store.Extension live = store.saveExtension(desired, false);
         deleteVersion(s.id, s.pendingVersion);
+        store.clearExtensionTest(manifest.name);
         return live;
     }
 
@@ -351,8 +377,11 @@ final class ExtensionLibrary {
         Store.Extension desired = s.copy();
         LinkedHashSet<String> oldTools = new LinkedHashSet<>(s.tools);
         String oldCurrent = desired.currentVersion;
+        String oldDigest = desired.digest;
         desired.currentVersion = desired.previousVersion;
+        desired.digest = desired.previousDigest;
         desired.previousVersion = oldCurrent;
+        desired.previousDigest = oldDigest;
         desired.name = manifest.name;
         desired.description = manifest.description;
         desired.tools.clear();
@@ -373,6 +402,13 @@ final class ExtensionLibrary {
     Extensions.Manifest approvedManifest(Store.Extension e) throws IOException {
         if (e == null || !e.approved()) throw new IOException("Extension not approved.");
         return Extensions.inspect(versionDir(e.id, e.currentVersion));
+    }
+
+    private static void verifyApproved(Store.Extension e, File dir) throws IOException {
+        if (e.digest == null || e.digest.isEmpty())
+            throw new IOException("Its approved files have no recorded integrity hash.");
+        if (!e.digest.equals(Extensions.treeDigest(dir)))
+            throw new IOException("Its approved files changed on disk.");
     }
 
     Extensions.Manifest pendingManifest(Store.Extension e) throws IOException {
@@ -406,15 +442,15 @@ final class ExtensionLibrary {
     // ---- selection for a session ----
 
     static final class Runtime {
-        final String id, name;
+        final String id, name, digest;
         final File sourceDir;
         final Extensions.Manifest manifest;
         final String settingsJson;
         final ArrayList<String> tools;
-        Runtime(String id, String name, File sourceDir, Extensions.Manifest manifest,
+        Runtime(String id, String name, String digest, File sourceDir, Extensions.Manifest manifest,
                 String settingsJson, List<String> tools) {
-            this.id = id; this.name = name; this.sourceDir = sourceDir; this.manifest = manifest;
-            this.settingsJson = settingsJson; this.tools = new ArrayList<>(tools);
+            this.id = id; this.name = name; this.digest = digest; this.sourceDir = sourceDir;
+            this.manifest = manifest; this.settingsJson = settingsJson; this.tools = new ArrayList<>(tools);
         }
     }
 
@@ -433,6 +469,7 @@ final class ExtensionLibrary {
             String label = e.name == null || e.name.isEmpty() ? e.id : e.name;
             try {
                 File dir = versionDir(e.id, e.currentVersion);
+                verifyApproved(e, dir);
                 Extensions.Manifest manifest = Extensions.inspect(dir);
                 if (!manifest.name.equals(e.name))
                     throw new IOException("Its manifest no longer matches the approved version.");
@@ -456,7 +493,7 @@ final class ExtensionLibrary {
                     continue;
                 }
                 String settingsJson = Extensions.settingsJson(manifest, stored);
-                out.extensions.add(new Runtime(e.id, manifest.name, dir, manifest, settingsJson, granted));
+                out.extensions.add(new Runtime(e.id, manifest.name, e.digest, dir, manifest, settingsJson, granted));
                 out.toolNames.addAll(granted);
             } catch (Exception ex) {
                 String reason = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
@@ -476,6 +513,8 @@ final class ExtensionLibrary {
         m.put("description", e.description == null ? "" : e.description);
         m.put("currentVersion", e.currentVersion == null ? "" : e.currentVersion);
         m.put("previousVersion", e.previousVersion == null ? "" : e.previousVersion);
+        m.put("digest", e.digest == null ? "" : e.digest);
+        m.put("previousDigest", e.previousDigest == null ? "" : e.previousDigest);
         m.put("pendingVersion", e.pendingVersion == null ? "" : e.pendingVersion);
         m.put("pendingName", e.pendingName == null ? "" : e.pendingName);
         m.put("pendingDescription", e.pendingDescription == null ? "" : e.pendingDescription);
@@ -498,6 +537,8 @@ final class ExtensionLibrary {
         e.description = item.extra("description");
         e.currentVersion = item.extra("currentVersion");
         e.previousVersion = item.extra("previousVersion");
+        e.digest = item.extra("digest");
+        e.previousDigest = item.extra("previousDigest");
         e.pendingVersion = item.extra("pendingVersion");
         e.pendingName = item.extra("pendingName");
         e.pendingDescription = item.extra("pendingDescription");

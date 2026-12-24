@@ -604,7 +604,19 @@ final class SessionRuntime {
                     }
                     manager.main.post(() -> planBuilderExtension(extensionId, staged, request.reason));
                 } else {
-                    manager.main.post(() -> promptBuilderExtensionTest(extensionId, staged));
+                    final LinkedHashMap<String,String> hashes;
+                    final LinkedHashMap<String,Skills.PreviewText> previews;
+                    try {
+                        extensions.checkSubmission(staged);
+                        hashes = Extensions.fileHashes(staged.dir);
+                        previews = Extensions.filePreviews(staged.dir);
+                    } catch (Exception ex) {
+                        new Thread(staged::discard, "builder-ext-discard").start();
+                        final String failure = builderMessage(ex);
+                        manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                        return;
+                    }
+                    manager.main.post(() -> promptBuilderExtensionTest(extensionId, staged, hashes, previews));
                 }
                 return;
             }
@@ -702,7 +714,9 @@ final class SessionRuntime {
         respondBuilder(extensionId, BuilderTools.ok(message));
     }
 
-    private void promptBuilderExtensionTest(final String builderCallId, final ExtensionLibrary.Staged staged) {
+    private void promptBuilderExtensionTest(final String builderCallId, final ExtensionLibrary.Staged staged,
+            final LinkedHashMap<String,String> hashes,
+            final LinkedHashMap<String,Skills.PreviewText> filePreviews) {
         if (closed || manager.store == null) {
             new Thread(staged::discard, "builder-ext-discard").start();
             return;
@@ -716,17 +730,18 @@ final class SessionRuntime {
             return;
         }
         final Extensions.Manifest manifest = staged.manifest;
-        final LinkedHashMap<String,String> hashes = Extensions.fileHashes(staged.dir);
         final Store.ExtensionTest previous = manager.store.extensionTest(manifest.name);
-        final LinkedHashMap<String,String> stored = manager.store.extensionSettings(manifest.name);
         final List<Skills.Change> changes = Extensions.changedPaths(
             previous == null ? Collections.<String,String>emptyMap() : previous.files, hashes);
-        final String settingsJson = Extensions.settingsJson(manifest, stored);
-        final String digest = Extensions.settingsDigest(settingsJson);
+        final List<Skills.FilePreview> previewChanges = Extensions.draftPreviews(changes, filePreviews);
+        final String digest = Extensions.settingsDigest(
+            Extensions.settingsJson(manifest, Collections.<String,String>emptyMap()));
         final boolean settingsChanged = previous != null && !digest.equals(previous.settingsDigest);
-        final LinkedHashMap<String,String> form = Extensions.formValues(manifest, stored);
+        // Draft test forms start from manifest defaults only; live or earlier owner-typed values
+        // are never prefilled into unapproved code.
+        final LinkedHashMap<String,String> form = Extensions.formValues(manifest, Collections.<String,String>emptyMap());
         final ExtensionsUi.TestRequest request = new ExtensionsUi.TestRequest(
-            manifest.name, manifest.description, manifest, changes, previous == null, settingsChanged,
+            manifest.name, manifest.description, manifest, previewChanges, previous == null, settingsChanged,
             form, previous == null ? 0 : previous.time, previous != null && previous.passed,
             previous == null ? "" : previous.summary);
         activity.extensionsUi.promptTest(request, new ExtensionsUi.TestPrompt() {
@@ -744,7 +759,6 @@ final class SessionRuntime {
                 final LinkedHashMap<String,String> normalized;
                 try {
                     normalized = Extensions.normalizeValues(manifest, rawValues);
-                    manager.store.setExtensionSettings(manifest.name, normalized);
                 } catch (Exception ex) {
                     new Thread(staged::discard, "builder-ext-discard").start();
                     String message = builderMessage(ex);
@@ -757,8 +771,8 @@ final class SessionRuntime {
                     manager.main.post(() -> {
                         if (manager.store != null) try {
                             manager.store.saveExtensionTest(manifest.name, hashes, testDigest, passed, summary,
-                                System.currentTimeMillis());
-                        } catch (RuntimeException ignored) {}
+                                normalized, System.currentTimeMillis());
+                        } catch (Exception ignored) {}
                         new Thread(staged::discard, "builder-ext-discard").start();
                         sink.done(passed, summary);
                         if (closed) return;

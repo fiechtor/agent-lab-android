@@ -27,14 +27,16 @@ export default async function (pi) {
         },
       });
       function registerTool(definition) {
-        if (!definition || typeof definition.name !== "string") throw new Error("A tool needs a name.");
-        const listed = allowed.get(definition.name);
+        const definitionName = definition && definition.name;
+        if (!definition || typeof definitionName !== "string") throw new Error("A tool needs a name.");
+        const name = definitionName;
+        const listed = allowed.get(name);
         if (!listed)
-          throw new Error("The tool " + definition.name + " is registered but not listed in manifest.json.");
-        if (pending.some((tool) => tool.name === definition.name))
-          throw new Error("The tool " + definition.name + " is registered twice.");
-        const tool = { ...definition, description: listed.description };
-        if (!tool.label) tool.label = definition.name;
+          throw new Error("The tool " + name + " is registered but not listed in manifest.json.");
+        if (pending.some((tool) => tool.name === name))
+          throw new Error("The tool " + name + " is registered twice.");
+        const tool = { ...definition, name, description: listed.description };
+        if (!tool.label) tool.label = name;
         tool.exposure = "direct";
         tool.defaultActive = true;
         pending.push(tool);
