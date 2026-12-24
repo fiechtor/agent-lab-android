@@ -528,8 +528,11 @@ final class SessionRuntime {
         }
         String name = save.staged.info.name;
         manager.syncApprovals();
-        respondBuilder(extensionId, BuilderTools.ok("Submitted skill " + name
-            + " for the owner's approval. It is not available until the owner approves it."));
+        String message = "Submitted skill " + name
+            + " for the owner's approval. It is not available until the owner approves it.";
+        if (save.rejectionNotice != null && !save.rejectionNotice.isEmpty())
+            message += "\n\n" + save.rejectionNotice;
+        respondBuilder(extensionId, BuilderTools.ok(message));
     }
 
     private void submitBuilderProposal(final String extensionId, String reason, List<?> changes) {

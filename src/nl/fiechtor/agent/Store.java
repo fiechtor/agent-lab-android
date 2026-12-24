@@ -321,6 +321,16 @@ final class Store {
         if (changed) w.put("profile_folders", encodeProfileFolders(profileFolders));
         return changed;
     }
+    private static String uniqueProfileName(String base, List<Profile> profiles) {
+        HashSet<String> taken = new HashSet<>();
+        for (Profile p : profiles) if (p.name != null) taken.add(p.name.toLowerCase(Locale.ROOT));
+        String candidate;
+        int n = 2;
+        do { candidate = base + " (" + (n++) + ")"; }
+        while (taken.contains(candidate.toLowerCase(Locale.ROOT)));
+        return candidate;
+    }
+
     private boolean ensureBuilder(Write w) {
         if (findProfile(Builder.ID) != null) return false;
         Profile source = findProfile("legacy-f");
@@ -331,6 +341,15 @@ final class Store {
             if (active != null && !Builder.isBuiltin(active)) source = active;
         }
         if (source == null) for (Profile p : profiles) if (!Builder.isBuiltin(p)) { source = p; break; }
+        // An older profile may already be called Builder; give it a free name so the
+        // fixed built-in Builder can take the name without making the old profile unsavable.
+        for (Profile p : profiles) {
+            if (Builder.isBuiltin(p) || p.name == null || !p.name.equalsIgnoreCase(Builder.NAME)) continue;
+            String renamed = uniqueProfileName(p.name, profiles);
+            Profile staged = new Profile(p.id, renamed, p.systemPrompt, p.providerId, p.model, p.thinking, p.documentsFolder);
+            putProfile(w, staged);
+            p.name = renamed;
+        }
         String providerId = source == null ? "" : source.providerId;
         String model = source == null ? "" : source.model;
         String folder = profileFolders.get(Builder.ID);
@@ -570,7 +589,7 @@ final class Store {
         if (Builder.isBuiltin(profile)) {
             if (!Builder.NAME.equals(n)) throw new IllegalArgumentException("The built-in Builder cannot be renamed.");
             n = Builder.NAME;
-        } else if (Builder.NAME.equalsIgnoreCase(n)) {
+        } else if (Builder.NAME.equalsIgnoreCase(n) && (profile.name == null || !profile.name.equalsIgnoreCase(n))) {
             throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
         }
         String m = checkModel(model);
@@ -923,6 +942,24 @@ final class Store {
         w.commit(bytes);
         profile.skills.clear();
         profile.skills.addAll(next);
+    }
+
+    // Clears rejection notes for a skill name once a new submission has delivered them.
+    void clearRejections(String name, String exceptId) {
+        if (name == null || name.isEmpty()) return;
+        ArrayList<Skill> originals = new ArrayList<>(), cleared = new ArrayList<>();
+        for (Skill s : skills) {
+            if (exceptId != null && s.id.equals(exceptId)) continue;
+            if (s.rejectedTime <= 0 || !name.equals(s.rejectedName)) continue;
+            Skill next = s.copy();
+            next.rejectedName = ""; next.rejectedReason = ""; next.rejectionNote = ""; next.rejectedTime = 0;
+            originals.add(s); cleared.add(next);
+        }
+        if (cleared.isEmpty()) return;
+        Write w = new Write();
+        for (Skill s : cleared) putSkillFields(w, s);
+        w.commit(bytes);
+        for (int i = 0; i < originals.size(); i++) copySkillFields(cleared.get(i), originals.get(i));
     }
 
     // ---- Builder proposals: pending review ----

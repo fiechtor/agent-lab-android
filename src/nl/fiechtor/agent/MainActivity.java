@@ -522,6 +522,7 @@ public class MainActivity extends Activity {
             String error=null;
             try{sessions.skills.remove(skillId,quarantine);}
             catch(Exception ex){error=ex.getMessage()==null?"The skill could not be removed.":ex.getMessage();}
+            sessions.syncApprovals();
             deleting=false;
             if(runtime==null||runtime.closed)openCurrentSelection();
             else sessions.focus(runtime);
@@ -533,8 +534,13 @@ public class MainActivity extends Activity {
 
     void applyProposal(final Proposals.Proposal proposal, final Set<Integer> selected, final ProposalDone done) {
         if (deleting) { done.done("Wait for the change to finish."); return; }
-        deleting = true; resetConfirmUiState();
         final LinkedHashSet<Integer> effective = Proposals.effectiveSelection(proposal, selected);
+        try { Proposals.validateApply(store, proposal, effective); }
+        catch (Exception ex) {
+            done.done(ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage());
+            return;
+        }
+        deleting = true; resetConfirmUiState();
         final List<String> deleted = Proposals.deletedProfileIds(store, proposal, effective);
         final List<String> removed = Proposals.removedSkillIds(proposal, effective);
         closeForProposal(deleted, removed, 0, 0, () -> finishProposalApply(proposal, effective, done));
@@ -556,7 +562,6 @@ public class MainActivity extends Activity {
         String error = null;
         Proposals.Result result = null;
         try {
-            Proposals.validateApply(store, proposal, effective);
             result = Proposals.apply(store, sessions.skills, quarantine, proposal, effective, (s, profile) -> {
                 Map<String,String> extra = new LinkedHashMap<>();
                 extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
@@ -568,31 +573,39 @@ public class MainActivity extends Activity {
                     throw ex;
                 }
             });
-            store.removeProposal(proposal.id);
-            sessions.syncApprovals();
-            scheduleShortcuts();
-            publishGuard();
+        } catch (Proposals.ApplyError ex) {
+            result = ex.partial;
+            error = ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage();
         } catch (Exception ex) {
             error = ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage();
         }
-        if (error != null) {
-            deleting = false;
-            if (runtime == null || runtime.closed) openCurrentSelection();
-            done.done(error);
-            return;
+        if (error == null) {
+            try {
+                store.removeProposal(proposal.id);
+                publishGuard();
+            } catch (Exception ex) {
+                error = ex.getMessage() == null ? "The proposal could not be finished." : ex.getMessage();
+            }
+        }
+        if (result != null) {
+            scheduleShortcuts();
+            sessions.syncApprovals();
         }
         final Proposals.Result applied = result;
+        final String failure = error;
         final ArrayList<String> changed = new ArrayList<>();
-        for (String id : applied.changedProfiles)
+        if (applied != null) for (String id : applied.changedProfiles)
             if (!applied.createdProfiles.contains(id) && !applied.deletedProfiles.contains(id)
                 && store.findProfile(id) != null) changed.add(id);
-        refreshProposalProfiles(changed, 0, applied, () -> {
+        Runnable finish = () -> {
             deleting = false;
             if (runtime == null || runtime.closed) {
                 currentSessionPath = ""; newSessionSelected = false; openCurrentSelection();
             } else sessions.focus(runtime);
-            done.done(null);
-        });
+            done.done(failure);
+        };
+        if (applied != null) refreshProposalProfiles(changed, 0, applied, finish);
+        else finish.run();
     }
 
     private void refreshProposalProfiles(final List<String> changed, final int index,
@@ -909,7 +922,7 @@ public class MainActivity extends Activity {
                 TextView mark=text("BUILT-IN",11,MUTED,true);pad(mark,8,6);r.addView(mark);
             }
             if(p.id.equals(store.activeProfileId)){
-                TextView active=text("ACTIVE",11,GREEN,true);pad(active,8,6);marginLeft(r,active,builtin?4:0);r.addView(active);
+                TextView active=text("ACTIVE",11,GREEN,true);pad(active,8,6);marginLeft(r,active,builtin?4:0);
             }else{
                 TextView use=button("Use",false,()->{
                     if(deleting){toast("Wait for the deletion to finish");return;}
@@ -920,7 +933,7 @@ public class MainActivity extends Activity {
                 });
                 marginLeft(r,use,8);
             }
-            if(!builtin){TextView del=button("Delete",false,()->deleteProfile(p));del.setTextSize(12);marginLeft(r,del,6);r.addView(del);}
+            if(!builtin){TextView del=button("Delete",false,()->deleteProfile(p));del.setTextSize(12);marginLeft(r,del,6);}
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));

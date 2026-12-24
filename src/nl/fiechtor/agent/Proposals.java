@@ -56,6 +56,14 @@ final class Proposals {
         final LinkedHashSet<String> removedSkills = new LinkedHashSet<>();
     }
 
+    static final class ApplyError extends Exception {
+        final Result partial;
+        ApplyError(String message, Result partial) {
+            super(message);
+            this.partial = partial;
+        }
+    }
+
     private Proposals() {}
 
     // ---- parsing and validation ----
@@ -390,6 +398,89 @@ final class Proposals {
         }
     }
 
+    private static void checkPickConflicts(Proposal p, Set<Integer> use) {
+        HashMap<String,String> serverSeen = new HashMap<>();
+        HashMap<String,String> skillSeen = new HashMap<>();
+        for (int i : use) {
+            Change c = p.changes.get(i);
+            if (PICK_SERVER.equals(c.type) || UNPICK_SERVER.equals(c.type)) {
+                String key = (c.profile == null ? "" : c.profile) + "\u0000" + c.server;
+                String prev = serverSeen.put(key, c.type);
+                if (prev != null && !prev.equals(c.type))
+                    throw new IllegalArgumentException("The proposal both picks and unpicks MCP server " + serverNameLabel(p, c) + ".");
+                if (prev != null && prev.equals(c.type) && PICK_SERVER.equals(c.type))
+                    throw new IllegalArgumentException("The proposal repeats the MCP server pick.");
+                if (prev != null && prev.equals(c.type))
+                    throw new IllegalArgumentException("The proposal repeats the MCP server unpick.");
+            } else if (PICK_SKILL.equals(c.type) || UNPICK_SKILL.equals(c.type)) {
+                String key = (c.profile == null ? "" : c.profile) + "\u0000" + c.skill;
+                String prev = skillSeen.put(key, c.type);
+                if (prev != null && !prev.equals(c.type))
+                    throw new IllegalArgumentException("The proposal both picks and unpicks the same skill on one profile.");
+                if (prev != null)
+                    throw new IllegalArgumentException("The proposal repeats the same skill pick change.");
+            }
+        }
+    }
+
+    private static String serverNameLabel(Proposal p, Change c) {
+        return c.server == null ? "" : c.server;
+    }
+
+    private static void checkProfileNameConflicts(Store store, Proposal p, Set<Integer> use) {
+        HashMap<String,String> names = new HashMap<>();
+        HashSet<String> changed = new HashSet<>();
+        for (Store.Profile profile : store.profiles) names.put(profile.id, profile.name);
+        for (int i : use) {
+            Change c = p.changes.get(i);
+            if (CREATE_PROFILE.equals(c.type)) {
+                names.put(c.profile, c.name);
+                changed.add(c.profile);
+            } else if (DELETE_PROFILE.equals(c.type)) {
+                names.remove(c.profile);
+                changed.remove(c.profile);
+            } else if (EDIT_PROFILE.equals(c.type) && c.has("name")) {
+                names.put(c.profile, c.name);
+                changed.add(c.profile);
+            }
+        }
+        HashMap<String,String> seen = new HashMap<>();
+        for (Map.Entry<String,String> entry : names.entrySet()) {
+            String name = entry.getValue();
+            if (name == null) continue;
+            String key = name.toLowerCase(Locale.ROOT);
+            String other = seen.put(key, entry.getKey());
+            if (other != null && (changed.contains(entry.getKey()) || changed.contains(other)))
+                throw new IllegalArgumentException("The proposal would leave two profiles called " + name + ".");
+        }
+    }
+
+    private static void checkMcpTools(Store store, Proposal p, Set<Integer> use) {
+        for (int i : use) {
+            Change c = p.changes.get(i);
+            if (c.tool == null || !c.tool.startsWith(McpServers.PREFIX)) continue;
+            if (!SET_GRANT.equals(c.type) && !ADD_RULE.equals(c.type) && !DELETE_RULE.equals(c.type)) continue;
+            HashSet<String> picked = new HashSet<>();
+            if (c.profile != null && !c.profile.startsWith(NEW_PREFIX)) {
+                Store.Profile profile = store.findProfile(c.profile);
+                if (profile != null) for (McpServers.Server s : store.serversFor(profile)) picked.add(s.id);
+            }
+            for (int j : use) {
+                Change pick = p.changes.get(j);
+                if (!Objects.equals(c.profile, pick.profile)) continue;
+                if (PICK_SERVER.equals(pick.type)) picked.add(pick.server);
+                else if (UNPICK_SERVER.equals(pick.type)) picked.remove(pick.server);
+            }
+            HashSet<String> tools = new HashSet<>();
+            for (String serverId : picked) {
+                McpServers.Server server = store.findServer(serverId);
+                if (server != null) tools.addAll(McpServers.engineNames(server).values());
+            }
+            if (!tools.contains(c.tool))
+                throw new IllegalArgumentException(c.type + ": " + c.tool + " is not a tool of an MCP server this profile picks.");
+        }
+    }
+
     private static void validate(Store store, Proposal p) {
         HashSet<String> deleted = new HashSet<>();
         HashMap<String,String> grants = new HashMap<>();
@@ -476,6 +567,11 @@ final class Proposals {
                         throw new IllegalArgumentException("The proposal both picks and removes the same skill.");
             }
         }
+        LinkedHashSet<Integer> all = new LinkedHashSet<>();
+        for (int i = 0; i < p.changes.size(); i++) all.add(i);
+        checkPickConflicts(p, all);
+        checkProfileNameConflicts(store, p, all);
+        checkMcpTools(store, p, all);
     }
 
     private static void maybeFindRule(Store store, Proposal p, String key, boolean add) {
@@ -550,7 +646,7 @@ final class Proposals {
         switch (c.type) {
             case CREATE_PROFILE:
                 return "Create profile “" + clean(c.name) + "” with " + providerLabel(store, c.provider)
-                    + " and model " + clean(c.model) + (Builder.DEFAULT_PROMPT.equals(c.systemPrompt) ? "" : ", and its own system prompt");
+                    + " and model " + clean(c.model) + (Store.DEFAULT_PROMPT.equals(c.systemPrompt) ? "" : ", and its own system prompt");
             case EDIT_PROFILE: {
                 StringBuilder b = new StringBuilder("Edit profile “" + profileName(store, c.profile) + "”");
                 ArrayList<String> parts = new ArrayList<>();
@@ -567,11 +663,9 @@ final class Proposals {
             case SET_GRANT:
                 return "Set " + c.tool + " to " + levelLabel(c.level) + " on profile “" + profileName(store, c.profile) + "”";
             case ADD_RULE:
-                return "Add a " + c.tool + " rule on profile “" + profileName(store, c.profile) + "”: "
-                    + Grants.ruleSentence(new Store.Rule(c.tool, c.args));
+                return "Add a " + c.tool + " rule on profile “" + profileName(store, c.profile) + "” (full arguments below)";
             case DELETE_RULE:
-                return "Delete the " + c.tool + " rule on profile “" + profileName(store, c.profile) + "”: "
-                    + Grants.ruleSentence(new Store.Rule(c.tool, c.args));
+                return "Delete the " + c.tool + " rule on profile “" + profileName(store, c.profile) + "” (full arguments below)";
             case PICK_SKILL:
                 return "Let profile “" + profileName(store, c.profile) + "” use skill “" + skillName(store, c.skill) + "”";
             case UNPICK_SKILL:
@@ -603,6 +697,15 @@ final class Proposals {
         return null;
     }
 
+    static String defaultGrantsText() {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> e : Grants.defaultGrants().entrySet()) {
+            if (b.length() > 0) b.append(", ");
+            b.append(e.getKey()).append(' ').append(levelLabel(e.getValue()));
+        }
+        return b.toString();
+    }
+
     private static String levelLabel(String level) {
         if ("allow".equals(level)) return "Allow";
         if ("ask".equals(level)) return "Ask";
@@ -632,8 +735,34 @@ final class Proposals {
     }
 
     private static String clean(String value) {
-        String text = McpServers.clean(value == null ? "" : value);
+        String text = visibleText(value == null ? "" : value);
         return text.length() <= 160 ? text : text.substring(0, 157) + "…";
+    }
+
+    // Text as saved, with characters a screen would otherwise hide shown as escapes.
+    // Spaces, tabs and line breaks are kept so prompts and file values read exactly.
+    static String visibleText(String value) {
+        if (value == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < value.length(); ) {
+            int c = value.codePointAt(i);
+            int width = Character.charCount(c);
+            if (c == '\n' || c == '\t') { out.append((char) c); i += width; continue; }
+            int type = Character.getType(c);
+            if (type == Character.FORMAT || type == Character.SURROGATE || type == Character.CONTROL
+                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) {
+                if (width == 1) out.append(String.format("\\u%04x", c));
+                else out.append(String.format("\\u{%x}", c));
+            } else {
+                out.appendCodePoint(c);
+            }
+            i += width;
+        }
+        return out.toString();
+    }
+
+    static String ruleValueText(String canonical) {
+        return visibleText(Grants.decode(canonical == null ? "" : canonical));
     }
 
     // ---- applying ----
@@ -706,10 +835,9 @@ final class Proposals {
                 default: break;
             }
         }
-        for (int i : use) {
-            Change c = p.changes.get(i);
-            if (CREATE_PROFILE.equals(c.type) && createKeys.contains(c.profile)) continue;
-        }
+        checkPickConflicts(p, use);
+        checkProfileNameConflicts(store, p, use);
+        checkMcpTools(store, p, use);
     }
 
     private static Store.Profile requireProfile(Store store, String key) {
@@ -788,6 +916,7 @@ final class Proposals {
         });
         for (int index : order) {
             Change c = p.changes.get(index);
+            try {
             switch (c.type) {
                 case CREATE_PROFILE: {
                     Store.Profile profile = store.addProfile(c.name, c.systemPrompt, c.provider, c.model, c.thinking, Grants.defaultGrants());
@@ -876,6 +1005,10 @@ final class Proposals {
                     break;
                 }
                 default: throw new IllegalArgumentException("Unknown change type: " + c.type);
+            }
+            } catch (Exception ex) {
+                String message = ex.getMessage() == null ? "The proposal could not be applied." : ex.getMessage();
+                throw new ApplyError(message, result);
             }
         }
         return result;
