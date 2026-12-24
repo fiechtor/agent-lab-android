@@ -613,8 +613,9 @@ public class MainActivity extends Activity {
             try{
                 String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
                 notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
-                    +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"));
-                new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
+                    +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"))
+                    +"\n\n"+Engine.read(getAssets().open("licenses/LIBRARIES.md"))+"\n"+Engine.read(getAssets().open("licenses/Apache-2.0"));
+                new AlertDialog.Builder(this).setTitle("Third-party licenses").setMessage(notice).setPositiveButton("Close",null).show();
             }
             catch(Exception e){toast("License files are included in APK assets.");}
         }));

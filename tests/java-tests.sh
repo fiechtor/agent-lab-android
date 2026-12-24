@@ -2,6 +2,11 @@
 # Compile and run the pure-Java app tests (no Android SDK, no device).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Every library the APK ships has a notice.
+while read -r _ url; do
+  name=${url##*/}; name=${name%.[aj]ar}
+  grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
+done < deps.lock
 mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
 javac -d build/java-test-classes \

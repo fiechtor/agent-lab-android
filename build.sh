@@ -61,6 +61,9 @@ rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
 cp -a assets/. build/combined-assets/
 cp -a build/engine-pack/assets/. build/combined-assets/
+# Notices for the libraries, shown in Settings.
+mkdir -p build/combined-assets/licenses
+cp licenses/LIBRARIES.md licenses/Apache-2.0 build/combined-assets/licenses/
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A build/combined-assets --version-code "$VERSION_CODE" --version-name "$VERSION" --replace-version -o build/base.apk build/res.zip
 if command -v javac >/dev/null; then
