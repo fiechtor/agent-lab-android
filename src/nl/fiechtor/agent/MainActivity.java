@@ -39,13 +39,14 @@ public class MainActivity extends Activity {
     static final String EXTRA_PROFILE_ID=Launch.EXTRA_PROFILE_ID,EXTRA_SESSION_PATH=Launch.EXTRA_SESSION_PATH,EXTRA_PROFILE_NAME=Launch.EXTRA_PROFILE_NAME;
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
+    private final SkillsUi skillsUi=new SkillsUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
     private EditText composer;
     private SharedPreferences prefs, records;
     Store store;
-    private SessionManager sessions;
+    SessionManager sessions;
     private SessionRuntime runtime;
     private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
@@ -532,6 +533,20 @@ public class MainActivity extends Activity {
         deleting=true;resetConfirmUiState();
         sessions.restartUsing(serverId,()->afterSessionChange(after));
     }
+    void removeSkillAndQuarantine(String skillId,Runnable after){
+        if(deleting){toast("Wait for the change to finish");return;}
+        deleting=true;resetConfirmUiState();
+        sessions.restartUsingSkill(skillId,()->{
+            String error=null;
+            try{sessions.skills.remove(skillId,quarantine);}
+            catch(Exception ex){error=ex.getMessage()==null?"The skill could not be removed.":ex.getMessage();}
+            deleting=false;
+            if(runtime==null||runtime.closed)openCurrentSelection();
+            else sessions.focus(runtime);
+            if(error!=null)alert("Skill error",error);
+            if(after!=null)after.run();
+        });
+    }
     private void afterSessionChange(Runnable after){
         deleting=false;
         if(runtime==null||runtime.closed)openCurrentSelection();
@@ -873,6 +888,8 @@ public class MainActivity extends Activity {
         space(form,24);
         mcpUi.settingsSection(form);
         space(form,24);
+        skillsUi.settingsSection(form);
+        space(form,24);
         quarantineSection(form);
         space(form,24);form.addView(text("Confirmations",19,WHITE,true));space(form,10);
         LinearLayout confirmCard=card();
@@ -1007,6 +1024,7 @@ public class MainActivity extends Activity {
                     public void event(JSONObject e){}
                     public void status(String msg){}
                     public void failure(String msg){}
+                    public void skills(SkillCopies copies){}
                 });
                 test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
                     if(finished)authTesting=false;
@@ -1029,6 +1047,8 @@ public class MainActivity extends Activity {
         Store.Profile existing=id==null?null:store.findProfile(id);
         Store.Profile active=store.activeProfile();
         final LinkedHashMap<String,String> grantsDraft=new LinkedHashMap<>(existing==null?Grants.defaultGrants():existing.grants);
+        final LinkedHashSet<String> skillDraft=new LinkedHashSet<>();
+        if(existing!=null)skillDraft.addAll(existing.skills);
         final LinkedHashSet<String> openAreas=new LinkedHashSet<>();
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"New profile":"Profile",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -1130,6 +1150,7 @@ public class MainActivity extends Activity {
         final LinkedHashSet<String> serverDraft=new LinkedHashSet<>();
         for(McpServers.Server server:store.serversFor(existing))serverDraft.add(server.id);
         mcpUi.profileSection(form,grantsDraft,serverDraft,existing);
+        skillsUi.profileSection(form,skillDraft,existing);
         form.addView(button("Save profile",true,()->{
             try{
                 String nm=Store.checkName(name.getText().toString());
@@ -1144,11 +1165,14 @@ public class MainActivity extends Activity {
                     saved=store.addProfile(nm,pr,pid,md,th,grantsDraft,voiceMode[0],voiceChoice[0],voiceLang[0]);
                     publishGuard();
                     store.setProfileServers(saved.id,serverDraft);
+                    store.setProfileSkills(saved.id,skillDraft);
                 }else{
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
                     for(String oldKey:existing.grants.keySet())if(!grantsDraft.containsKey(oldKey))removedGrant=true;
+                    for(String oldSkill:existing.skills)if(!skillDraft.contains(oldSkill))removedGrant=true;
                     store.updateProfile(existing.id,nm,pr,pid,md,th,voiceMode[0],voiceChoice[0],voiceLang[0]);
                     store.setProfileServers(existing.id,serverDraft);
+                    store.setProfileSkills(existing.id,skillDraft);
                     if(grantsChanged){
                         LinkedHashMap<String,String> changes=new LinkedHashMap<>(grantsDraft);
                         for(String oldKey:existing.grants.keySet())if(!changes.containsKey(oldKey))changes.put(oldKey,"off");
@@ -1284,7 +1308,8 @@ public class MainActivity extends Activity {
         for(Quarantine.Item item:items){
             LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
             r.addView(text(item.label.isEmpty()?"Untitled":item.label,15,WHITE,true));space(r,3);
-            r.addView(text((Quarantine.KIND_PROFILE.equals(item.kind)?"Profile":"Session")+" · "+date(item.time),12,MUTED,false));space(r,8);
+            String kindLabel=Quarantine.KIND_PROFILE.equals(item.kind)?"Profile":Quarantine.KIND_SESSION.equals(item.kind)?"Session":"Skill";
+            r.addView(text(kindLabel+" · "+date(item.time),12,MUTED,false));space(r,8);
             LinearLayout actions=row();
             actions.addView(button("Restore",false,()->restore(item)));
             marginLeft(actions,button("Delete forever",false,()->{
@@ -1297,7 +1322,18 @@ public class MainActivity extends Activity {
     }
     private void restore(Quarantine.Item item){
         if(Quarantine.KIND_PROFILE.equals(item.kind))restoreProfile(item);
+        else if(Quarantine.KIND_SKILL.equals(item.kind))restoreSkill(item);
         else restoreSession(item);
+    }
+    private void restoreSkill(Quarantine.Item item){
+        try{
+            Store.Skill skill=sessions.skills.restore(item,quarantine);
+            toast("Restored skill "+skill.name+" to the shared list");
+            showSettings();
+        }catch(Exception ex){
+            alert("Restore error",ex.getMessage()==null?"The skill could not be restored.":ex.getMessage());
+            showSettings();
+        }
     }
     private void publishGuard(){
         String error=sessions.publishGuard();
@@ -1803,6 +1839,7 @@ public class MainActivity extends Activity {
     void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(skillsUi.onActivityResult(requestCode,resultCode,data))return;
         if(requestCode==REQ_ATTACH&&resultCode==RESULT_OK&&data!=null){
             ArrayList<Uri> uris=new ArrayList<>();
             ClipData clip=data.getClipData();
