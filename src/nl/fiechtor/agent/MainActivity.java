@@ -1499,6 +1499,7 @@ public class MainActivity extends Activity {
     private void restoreExtension(Quarantine.Item item){
         try{
             Store.Extension ext=sessions.extensions.restore(item,quarantine);
+            sessions.syncApprovals();
             toast("Restored extension "+ext.displayName()+" to the shared list");
             showSettings();
         }catch(Exception ex){
