@@ -26,8 +26,10 @@ public class WakeRouterActivity extends Activity {
         if (incoming != null) {
             String name = incoming.getStringExtra(Launch.EXTRA_PROFILE_NAME);
             String prompt = incoming.getStringExtra(Launch.EXTRA_PROMPT);
+            String mode = incoming.getStringExtra(Launch.EXTRA_MODE);
             if (name != null) out.putExtra(Launch.EXTRA_PROFILE_NAME, name);
             if (prompt != null) out.putExtra(Launch.EXTRA_PROMPT, prompt);
+            if (mode != null) out.putExtra(Launch.EXTRA_MODE, mode);
         }
         out.putExtra(Launch.EXTRA_TOKEN, LaunchAuth.token(this));
         out.putExtra(Launch.EXTRA_INTERNAL_WAKE, true);

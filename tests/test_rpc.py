@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Flags mirror Engine.start: gate loaded with -e, only granted tools exposed, --no-mcp.
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates",
-         "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked."]
+         "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect():
@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory() as tmp:
     session_dir=path/"sessions"
     base=[str(executable),"--mode","rpc","--provider","lab","--model","test-model","--session-dir",str(session_dir),
         "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
-        "-e",str(root/"assets/gate.js"),"--system-prompt","Reply briefly."]
+        "-e",str(root/"assets/gate.js"),"--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
     def rpc_run(extra,interact):
         child=subprocess.Popen(base+extra,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
         events=queue.Queue()
@@ -183,7 +183,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (bad_dir/"SKILL.md").write_text("---\nname: bad-skill\ndescription: Use when: never\n---\n\nBody.\n")
     skill_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","read","--no-mcp","--no-skills","--skill",str(skill_dir),"--skill",str(bad_dir),
-         "--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Skill check."]
+         "--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Skill check.","--append-system-prompt","MOBILE-VOICE-RULES"]
     skill_proc=subprocess.Popen(skill_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     skill_events=queue.Queue()
     def collect_skill():
@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as tmp:
     script["text"]="Bash said: "
     shell_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
         "--no-extensions","--tools","bash","--no-mcp","--no-skills","--no-prompt-templates",
-        "-e",str(root/"assets/gate.js"),"--system-prompt","Run the command."]
+        "-e",str(root/"assets/gate.js"),"--system-prompt","Run the command.","--append-system-prompt","MOBILE-VOICE-RULES"]
     shell_proc=subprocess.Popen(shell_cmd,cwd=tmp,env=shell_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     shell_events=queue.Queue()
     def collect_shell():
@@ -311,7 +311,7 @@ with tempfile.TemporaryDirectory() as tmp:
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","ask,search_sessions,read_session,todo","--no-mcp","--no-skills","--no-prompt-templates"]
     for extension in extensions: cmd+= ["-e",str(extension)]
-    cmd += ["--system-prompt","Use the tools."]
+    cmd += ["--system-prompt","Use the tools.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect_extensions():
@@ -411,7 +411,7 @@ with tempfile.TemporaryDirectory() as tmp:
     script["text"]="Phone said: "
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","phone_browse_files","--no-mcp","--no-skills","--no-prompt-templates",
-         "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/phone.js"),"--system-prompt","Use the tools."]
+         "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/phone.js"),"--system-prompt","Use the tools.","--append-system-prompt","MOBILE-VOICE-RULES"]
     phone_env=dict(env,AGENT_LAB_PHONE_TOOLS=str(path/"phone-tools.json"),AGENT_LAB_PHONE_EXT=str(root/"assets/phone.js"))
     proc=subprocess.Popen(cmd,cwd=tmp,env=phone_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
@@ -468,7 +468,7 @@ with tempfile.TemporaryDirectory() as tmp:
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","phone_evil","--no-mcp","--no-skills","--no-prompt-templates",
          "-e",str(root/"assets/gate.js"),"-e",str(fake_phone),"-e",str(root/"assets/phone.js"),
-         "--system-prompt","Use the tools."]
+         "--system-prompt","Use the tools.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=phone_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect_fake_phone():
@@ -539,7 +539,7 @@ with tempfile.TemporaryDirectory() as tmp:
     script["text"]="Server said: "
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","mcp__home_assistant__echo,mcp__gone__lost","-e","builtin:mcp","--no-approve",
-         "--no-skills","--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Use the tools."]
+         "--no-skills","--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Use the tools.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=dict(env,AGENTLAB_MCP_TEST="Bearer mcp-token"),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect_mcp():
