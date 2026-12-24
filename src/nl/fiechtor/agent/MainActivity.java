@@ -103,19 +103,25 @@ public class MainActivity extends Activity {
         quarantine=new Quarantine(new File(getFilesDir(),"quarantine"));
         retentionDays=saved.getInt("quarantine_retention_days",0);
         if(retentionDays>0){try{quarantine.purgeBefore(System.currentTimeMillis()-retentionDays*86400000L);}catch(IOException ignored){}}
-        store=new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
+        if(sessions.store!=null)store=sessions.store;
+        else{
+            Store loaded=null;
+            try{
+                Store.Legacy legacy=null;
+                if(prefs.getBoolean("configured",false)){
+                    String key="";boolean keyFailed=false;
+                    try{key=new SecretStore().load(prefs);}catch(Exception e){keyFailed=true;}
+                    legacy=new Store.Legacy(true,prefs.getString("provider","OpenRouter"),prefs.getString("base",""),prefs.getString("model",""),key,keyFailed);
+                }
+                loaded=Store.load(new AppStorage.Prefs(saved),new AppStorage.Keys(),legacy);
+            }catch(Exception e){state="Stored settings unavailable";}
+            store=loaded!=null?loaded:new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
+        }
         try{
-            Store.Legacy legacy=null;
-            if(prefs.getBoolean("configured",false)){
-                String key="";boolean keyFailed=false;
-                try{key=new SecretStore().load(prefs);}catch(Exception e){keyFailed=true;}
-                legacy=new Store.Legacy(true,prefs.getString("provider","OpenRouter"),prefs.getString("base",""),prefs.getString("model",""),key,keyFailed);
-            }
-            store=Store.load(new AppStorage.Prefs(saved),new AppStorage.Keys(),legacy);
             Store.Profile active=store.activeProfile();
             Store.Provider provider=store.providerFor(active);
             if(provider!=null&&provider.keyError)state=KEY_WARNING;
-        }catch(Exception e){state="Stored settings unavailable";}
+        }catch(Exception ignored){}
         sessions.init(this,store);
         sessions.attachObserver(sessionObserver);
         Intent launch=getIntent();
@@ -133,7 +139,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
         }
         showChat();
-        handleShareIntent(getIntent());
+        if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
     }
     private int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     private GradientDrawable shape(int color,int border,int radius){
@@ -409,27 +415,43 @@ public class MainActivity extends Activity {
         if(name==null||name.trim().isEmpty())name=uri.getLastPathSegment();
         return name;
     }
-    private void handleShareIntent(Intent intent){
-        if(intent==null)return;
+    private static boolean isShareAction(String action){
+        return Intent.ACTION_SEND.equals(action)||Intent.ACTION_SEND_MULTIPLE.equals(action);
+    }
+    private static Intent withoutShare(Intent intent){
+        Intent clean=new Intent(intent);
+        clean.setAction(Intent.ACTION_MAIN);
+        clean.removeExtra(Intent.EXTRA_STREAM);
+        clean.setClipData(null);
+        return clean;
+    }
+    private boolean handleShareIntent(Intent intent){
+        if(intent==null)return false;
         String action=intent.getAction();
-        if(!Intent.ACTION_SEND.equals(action)&&!Intent.ACTION_SEND_MULTIPLE.equals(action))return;
+        if(!isShareAction(action))return false;
         ArrayList<Uri> uris=new ArrayList<>();
-        if(Intent.ACTION_SEND.equals(action)){
-            Uri uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if(uri!=null)uris.add(uri);
-        }else{
-            ArrayList<Uri> shared=intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-            if(shared!=null)for(Uri uri:shared)if(uri!=null)uris.add(uri);
-        }
-        if(uris.isEmpty()){toast("Share a file to Agent Lab to add it to inbox/");return;}
+        Bundle extras=intent.getExtras();
+        Object raw=extras==null?null:extras.get(Intent.EXTRA_STREAM);
+        if(raw instanceof Uri)uris.add((Uri)raw);
+        else if(raw instanceof Iterable){for(Object item:(Iterable<?>)raw)if(item instanceof Uri)uris.add((Uri)item);}
+        else if(raw instanceof Object[]){for(Object item:(Object[])raw)if(item instanceof Uri)uris.add((Uri)item);}
+        if(uris.isEmpty()){toast("Share a content file to Agent Lab to add it to inbox/");return true;}
         copyUrisToInbox(uris,"Shared");
+        return true;
+    }
+    private boolean isAllowedShareUri(Uri uri){
+        return uri!=null&&WorkspaceFiles.allowedShareUri(uri.getScheme(),uri.getAuthority(),getPackageName());
     }
     private void copyUrisToInbox(List<Uri> uris,String action){
+        if(deleting){toast("Wait for the deletion to finish");return;}
         Store.Profile active=store.activeProfile();
         if(active==null){toast("Add a profile first");return;}
+        ArrayList<Uri> accepted=new ArrayList<>();
+        for(Uri uri:uris)if(isAllowedShareUri(uri))accepted.add(uri);
+        if(accepted.isEmpty()){toast("Only content files can be added to inbox/");return;}
         final File workspace=workspaceDir(active);
         final String verb=action.toLowerCase(Locale.ROOT);
-        for(Uri uri:new ArrayList<>(uris)){
+        for(Uri uri:accepted){
             final Uri source=uri;
             new Thread(()->{
                 String label="the file";
@@ -453,18 +475,22 @@ public class MainActivity extends Activity {
         Store.Profile profile=store==null?null:store.findProfile(profileId);
         if(profile==null)return;
         final String folder=WorkspaceFiles.profileFolderName(profile.name);
-        Outbox.copyAsync(this,profileId,profile.name,(result,count,error)->{
+        Outbox.copyAsync(this,profileId,profile.name,(result,count,failed,error)->{
             if(isDestroyed())return;
             if(result==Outbox.COPIED){
-                toast("Copied "+count+" file"+(count==1?"":"s")+" to Documents/AgentLab/"+folder+"/");
+                String message="Copied "+count+" file"+(count==1?"":"s")+" to Documents/AgentLab/"+folder+"/";
+                if(failed>0)message+=" ("+failed+" failed: "+(error==null?"unknown error":error)+")";
+                toast(message);
             }else if(result==Outbox.NEED_PERMISSION&&report){
                 long now=System.currentTimeMillis();
                 if(now-outboxPermissionToastAt>60000){
                     outboxPermissionToastAt=now;
                     toast("Allow all files access in Settings to copy outbox files");
                 }
-            }else if(result==Outbox.FAILED&&report){
-                toast("Could not copy outbox: "+(error==null?"unknown error":error));
+            }else if(result==Outbox.FAILED){
+                String message="Could not copy outbox: "+(error==null?"unknown error":error);
+                if(failed>1)message+=" ("+failed+" files failed)";
+                toast(message);
             }
         });
     }
@@ -1275,12 +1301,15 @@ public class MainActivity extends Activity {
         }
     }
     @Override public void onNewIntent(Intent intent){
-        super.onNewIntent(intent);setIntent(intent);
-        if(store==null)return;
-        if(Intent.ACTION_SEND.equals(intent.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())){
-            openCurrentSelection();showChat();handleShareIntent(intent);
+        super.onNewIntent(intent);
+        if(store==null){setIntent(intent);return;}
+        if(intent!=null&&isShareAction(intent.getAction())){
+            handleShareIntent(intent);
+            setIntent(withoutShare(intent));
             return;
         }
+        setIntent(intent);
+        if(intent==null)return;
         String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
         String path=intent.getStringExtra(EXTRA_SESSION_PATH);
         // The ongoing notification only brings the app forward; keep the open session and draft.

@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.FileTime;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 
 public class WorkspaceFilesTest {
     static int checks = 0;
@@ -46,6 +47,20 @@ public class WorkspaceFilesTest {
         equal("profile", WorkspaceFiles.profileFolderName(""), "empty profile name falls back");
         equal("profile", WorkspaceFiles.profileFolderName(".."), "dot-dot profile name falls back");
         equal("a_b", WorkspaceFiles.profileFolderName("a/b"), "profile folder stays one path segment");
+        StringBuilder cjk = new StringBuilder();
+        for (int i = 0; i < 100; i++) cjk.append('\u4e2d');
+        String longName = WorkspaceFiles.safeName(cjk + ".txt", "file");
+        check(longName.endsWith(".txt"), "long unicode name keeps its extension");
+        check(longName.getBytes(StandardCharsets.UTF_8).length <= 255, "long unicode name fits the filesystem byte limit");
+        check(!longName.isEmpty(), "long unicode name is not empty");
+        check(WorkspaceFiles.allowedShareUri("content", "com.example.provider", "nl.fiechtor.agent"), "other app content URI allowed");
+        check(WorkspaceFiles.allowedShareUri("CONTENT", "com.example.provider", "nl.fiechtor.agent"), "content scheme is case-insensitive");
+        check(!WorkspaceFiles.allowedShareUri("file", null, "nl.fiechtor.agent"), "file URI rejected");
+        check(!WorkspaceFiles.allowedShareUri("http", "example.com", "nl.fiechtor.agent"), "http URI rejected");
+        check(!WorkspaceFiles.allowedShareUri("content", "nl.fiechtor.agent", "nl.fiechtor.agent"), "own authority rejected");
+        check(!WorkspaceFiles.allowedShareUri("content", "NL.FIECHTOR.AGENT", "nl.fiechtor.agent"), "own authority rejected case-insensitively");
+        check(!WorkspaceFiles.allowedShareUri("content", "nl.fiechtor.agent.files", "nl.fiechtor.agent"), "own prefixed authority rejected");
+        check(!WorkspaceFiles.allowedShareUri("content", null, "nl.fiechtor.agent"), "missing authority rejected");
 
         Path root = Files.createTempDirectory("agentlab-workspacefiles-names-");
         try {
@@ -90,6 +105,38 @@ public class WorkspaceFilesTest {
             catch (IOException expected) { refused = true; }
             check(refused, "inbox symlink outside the workspace is refused");
             check(!Files.exists(outside.resolve("x.txt")), "refused inbox copy does not write outside");
+        } finally { deleteTree(root); }
+    }
+
+    static void concurrentInboxNames() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-workspacefiles-concurrent-");
+        try {
+            Path workspace = root.resolve("workspace");
+            Files.createDirectories(workspace);
+            int n = 8;
+            final File[] saved = new File[n];
+            final CountDownLatch start = new CountDownLatch(1);
+            Thread[] threads = new Thread[n];
+            for (int i = 0; i < n; i++) {
+                final int index = i;
+                threads[i] = new Thread(() -> {
+                    try {
+                        start.await();
+                        saved[index] = WorkspaceFiles.copyIntoInbox(workspace.toFile(), "photo.jpg", stream("data-" + index));
+                    } catch (Exception e) { throw new RuntimeException(e); }
+                });
+                threads[i].start();
+            }
+            start.countDown();
+            for (Thread thread : threads) thread.join();
+            HashSet<String> names = new HashSet<>();
+            for (int i = 0; i < n; i++) {
+                check(saved[i] != null, "concurrent copy " + i + " finished");
+                names.add(saved[i].getName());
+                equal("data-" + i, new String(Files.readAllBytes(saved[i].toPath()), StandardCharsets.UTF_8),
+                    "concurrent copy " + i + " kept its own content");
+            }
+            equal(n, names.size(), "concurrent same-name copies get distinct names");
         } finally { deleteTree(root); }
     }
 
@@ -176,11 +223,14 @@ public class WorkspaceFilesTest {
             Path outside = root.resolve("outside");
             Files.createDirectories(outside);
             Files.createSymbolicLink(target.resolve("link"), outside);
-            boolean refused = false;
-            try { WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Probe"); }
-            catch (IOException expected) { refused = true; }
-            check(refused, "symlinked folder under the target is refused");
+            write(workspace.resolve("outbox/good.txt"), "good");
+            WorkspaceFiles.CopyResult result = WorkspaceFiles.copyOutboxResult(workspace.toFile(), docs.toFile(), "Probe");
+            equal(1, result.copied, "bad target path fails only its own file; later good file copied");
+            equal(1, result.failed, "symlinked folder under the target is reported as one failed file");
+            check(result.error != null && !result.error.isEmpty(), "target symlink failure has a reason");
             check(!Files.exists(outside.resolve("deep")), "no directory created outside through the target symlink");
+            equal("good", new String(Files.readAllBytes(target.resolve("good.txt")), StandardCharsets.UTF_8),
+                "later outbox file still copied after a bad one");
 
             Path fileWorkspace = root.resolve("file-workspace");
             write(fileWorkspace.resolve("outbox/out.txt"), "new");
@@ -190,28 +240,53 @@ public class WorkspaceFilesTest {
             Path outsideFile = root.resolve("outside-file.txt");
             write(outsideFile, "secret");
             Files.createSymbolicLink(fileTarget.resolve("out.txt"), outsideFile);
-            refused = false;
-            try { WorkspaceFiles.copyOutbox(fileWorkspace.toFile(), fileDocs.toFile(), "Probe"); }
-            catch (IOException expected) { refused = true; }
-            check(refused, "symlinked destination file under the target is refused");
+            result = WorkspaceFiles.copyOutboxResult(fileWorkspace.toFile(), fileDocs.toFile(), "Probe");
+            equal(0, result.copied, "symlinked destination file is not copied");
+            equal(1, result.failed, "symlinked destination file is reported as failed");
             equal("secret", new String(Files.readAllBytes(outsideFile), StandardCharsets.UTF_8),
                 "refused symlinked destination does not touch the outside file");
 
             Path linkDocs = root.resolve("LinkDocs");
             Files.createDirectories(linkDocs);
             Files.createSymbolicLink(linkDocs.resolve("AgentLab"), outside);
-            refused = false;
+            boolean refused = false;
             try { WorkspaceFiles.documentsDir(linkDocs.toFile(), "Probe"); }
             catch (IOException expected) { refused = true; }
             check(refused, "symlinked AgentLab folder is refused");
         } finally { deleteTree(root); }
     }
 
+    static void conflictingWorkspaceFilesMoveAside() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-workspacefiles-conflict-");
+        try {
+            Path workspace = root.resolve("workspace");
+            write(workspace.resolve("inbox"), "old inbox file");
+            write(workspace.resolve("outbox"), "old outbox file");
+            File inbox = WorkspaceFiles.inbox(workspace.toFile());
+            check(inbox.isDirectory(), "conflicting inbox file is replaced by a directory");
+            equal("old inbox file", new String(Files.readAllBytes(workspace.resolve("inbox (file)")), StandardCharsets.UTF_8),
+                "conflicting inbox file is kept as inbox (file)");
+            File outbox = WorkspaceFiles.outbox(workspace.toFile());
+            check(outbox.isDirectory(), "conflicting outbox file is replaced by a directory");
+            equal("old outbox file", new String(Files.readAllBytes(workspace.resolve("outbox (file)")), StandardCharsets.UTF_8),
+                "conflicting outbox file is kept as outbox (file)");
+
+            Path other = root.resolve("other");
+            write(other.resolve("outbox"), "outbox content");
+            check(WorkspaceFiles.outboxFiles(other.toFile()).isEmpty(), "outboxFiles moves a conflicting outbox file aside");
+            check(Files.isDirectory(other.resolve("outbox")), "outboxFiles creates the outbox folder");
+            equal("outbox content", new String(Files.readAllBytes(other.resolve("outbox (file)")), StandardCharsets.UTF_8),
+                "outboxFiles keeps the conflicting file");
+        } finally { deleteTree(root); }
+    }
+
     public static void main(String[] args) throws Exception {
         namesAndFolders();
         inboxCopiesAndEscapes();
+        concurrentInboxNames();
         outboxCopiesAndEscapes();
         outboxRefusesSymlinkedTargets();
+        conflictingWorkspaceFilesMoveAside();
         System.out.println("PASS: " + checks + " checks");
     }
 }

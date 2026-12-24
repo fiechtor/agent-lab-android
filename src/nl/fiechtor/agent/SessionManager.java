@@ -76,7 +76,7 @@ final class SessionManager {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
         }
-        this.store = store;
+        if (this.store == null) this.store = store;
     }
 
     void attachObserver(Observer observer) { this.observer = observer; }
