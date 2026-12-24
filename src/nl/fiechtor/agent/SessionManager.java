@@ -24,6 +24,7 @@ final class SessionManager {
     final Handler main = new Handler(Looper.getMainLooper());
     Context app;
     Store store;
+    boolean storeLoaded;
     private SessionNotifier notifier;
     private AgentService service;
     private boolean serviceStarting;
@@ -71,12 +72,16 @@ final class SessionManager {
 
     private SessionManager() {}
 
-    void init(Context context, Store store) {
+    // A fallback store from a failed load is replaced by the next activity, which tries again.
+    void init(Context context, Store store, boolean loaded) {
         if (app == null) {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
         }
-        if (this.store == null) this.store = store;
+        if (this.store == null || !storeLoaded) {
+            this.store = store;
+            storeLoaded = loaded;
+        }
     }
 
     void attachObserver(Observer observer) { this.observer = observer; }

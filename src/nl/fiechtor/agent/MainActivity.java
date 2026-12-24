@@ -104,7 +104,8 @@ public class MainActivity extends Activity {
         quarantine=new Quarantine(new File(getFilesDir(),"quarantine"));
         retentionDays=saved.getInt("quarantine_retention_days",0);
         if(retentionDays>0){try{quarantine.purgeBefore(System.currentTimeMillis()-retentionDays*86400000L);}catch(IOException ignored){}}
-        if(sessions.store!=null)store=sessions.store;
+        boolean storeLoaded=true;
+        if(sessions.store!=null&&sessions.storeLoaded)store=sessions.store;
         else{
             Store loaded=null;
             try{
@@ -116,6 +117,7 @@ public class MainActivity extends Activity {
                 }
                 loaded=Store.load(new AppStorage.Prefs(saved),new AppStorage.Keys(),legacy);
             }catch(Exception e){state="Stored settings unavailable";}
+            storeLoaded=loaded!=null;
             store=loaded!=null?loaded:new Store(new AppStorage.Prefs(saved),new AppStorage.Keys());
         }
         try{
@@ -123,7 +125,7 @@ public class MainActivity extends Activity {
             Store.Provider provider=store.providerFor(active);
             if(provider!=null&&provider.keyError)state=KEY_WARNING;
         }catch(Exception ignored){}
-        sessions.init(this,store);
+        sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
         Intent launch=getIntent();
         String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
