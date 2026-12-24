@@ -74,7 +74,9 @@ AGENTLAB_KEYSTORE_DIR="$cache/no-release-key" tools/docker-build.sh
 
 cp "build/$signer" "$cache/$signer"
 for f in "${inputs[@]}"; do [ -f "$cache/inputs/$f" ] || cp "build/$f" "$cache/inputs/$f"; done
-for d in deps deps-out; do rm -rf "${cache:?}/inputs/$d"; cp -R "build/$d" "$cache/inputs/$d"; done
+for d in deps deps-out; do
+  [ ! -d "build/$d" ] || { rm -rf "${cache:?}/inputs/$d"; cp -R "build/$d" "$cache/inputs/$d"; }
+done
 apk=$cache/probe.apk   # one file: each is about 100 MB
 cp build/AgentLab.apk "$apk"
 echo "built $apk from ${commit:0:9}"
