@@ -75,6 +75,21 @@ Same Mac, **not the phone**; mock Home Assistant; "Turn on the kitchen light", 1
 
 Every wrong action was "Turn off the kitchen light in an hour", switched off at once. A two-request chain took about 1.5 to 2 times as long as one request.
 
+## Harder command suite (2026-12-24)
+
+`suite.py`: 57 utterances (several lights, exclusions, timed and scheduled, corrections, follow-ups, Dutch, speech slips; 18 must go to the LLM), four lights, one request with nine questions. Run with `python3 prototype/routing/suite.py` and the two API keys set. It scores which lights, what, and now / for a while / later. It does not read durations or clock times from the text, and switches nothing. Questions were written once and not tuned. Threshold applies to every answer used.
+
+| Model | Median ms | Right / wrong at 0.5 | at 0.8 | at 0.95 |
+| - | - | - | - | - |
+| `google/gemini-decision-2` | 165 | 49 / 2 | 47 / 0 | 40 / 0 |
+| `cloudflare/clef-2` | 146 | 49 / 6 | 47 / 2 | 46 / 0 |
+| OpenCode `jev-1.16` | 283 | 51 / 2 | 45 / 2 | 38 / 0 |
+| `typesafe/jev-1.16` | 178 | 50 / 3 | 43 / 1 | 38 / 0 |
+| `liquid/d1.3` | 265 | 52 / 3 | 43 / 0 | 29 / 0 |
+| `cloudflare/clef-flash` | 218 | 45 / 7 | 41 / 1 | 18 / 0 |
+
+The rest of the 57 went to the LLM. Missed by most models at 0.8: "Only the hallway on", "halway on", "bedroom off... actually leave it, do the living room", "and the rest".
+
 ## What this does and does not show
 
 - Shown: on the same machine a 421M decision model switches about 3 to 7 times sooner than a 0.8B LLM calling a tool.
