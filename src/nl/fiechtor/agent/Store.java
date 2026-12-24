@@ -47,6 +47,7 @@ final class Store {
     static final class Profile {
         final String id;
         String name, systemPrompt, providerId, model, thinking, documentsFolder;
+        String voiceMode, voiceName, voiceLanguage;
         final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
         final ArrayList<Rule> rules = new ArrayList<>();
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
@@ -54,9 +55,17 @@ final class Store {
         }
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
                 String documentsFolder) {
+            this(id, name, systemPrompt, providerId, model, thinking, documentsFolder,
+                Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE);
+        }
+        Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+                String documentsFolder, String voiceMode, String voiceName, String voiceLanguage) {
             this.id = id; this.name = name; this.systemPrompt = systemPrompt; this.providerId = providerId;
             this.model = model; this.thinking = thinking;
             this.documentsFolder = documentsFolder == null ? "" : documentsFolder;
+            this.voiceMode = Voice.normalizeMode(voiceMode);
+            this.voiceName = Voice.normalizeVoiceName(voiceName);
+            this.voiceLanguage = Voice.normalizeLanguage(voiceLanguage);
         }
     }
     static final class Legacy {
@@ -90,6 +99,7 @@ final class Store {
     private final HashMap<String,LinkedHashSet<String>> profileServers = new HashMap<>();
     String activeProfileId = "";
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
+    String speechEngine = "";
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -254,7 +264,10 @@ final class Store {
             Profile profile = new Profile(id, bytes.get("profile." + id + ".name", "Profile"), prompt,
                 bytes.get("profile." + id + ".provider", ""), bytes.get("profile." + id + ".model", ""),
                 normalizeThinking(bytes.get("profile." + id + ".thinking", DEFAULT_THINKING)),
-                profileFolders.get(id));
+                profileFolders.get(id),
+                bytes.get("profile." + id + ".voice", Voice.MODE_TEXT),
+                bytes.get("profile." + id + ".voice_name", ""),
+                bytes.get("profile." + id + ".language", Voice.DEFAULT_LANGUAGE));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
             profiles.add(profile);
@@ -266,6 +279,7 @@ final class Store {
             int value = Integer.parseInt(timeout);
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
+        speechEngine = bytes.get("speech_engine", "").trim();
     }
 
     private boolean assignMissingFolders(Write w) {
@@ -394,6 +408,9 @@ final class Store {
         w.put("profile." + p.id + ".provider", p.providerId);
         w.put("profile." + p.id + ".model", p.model);
         w.put("profile." + p.id + ".thinking", normalizeThinking(p.thinking));
+        w.put("profile." + p.id + ".voice", Voice.normalizeMode(p.voiceMode));
+        w.put("profile." + p.id + ".voice_name", Voice.normalizeVoiceName(p.voiceName));
+        w.put("profile." + p.id + ".language", Voice.normalizeLanguage(p.voiceLanguage));
     }
     private void putGrants(Write w, Profile p) { w.put(grantsKey(p.id), encodeGrants(p.grants)); }
     private void putRules(Write w, Profile p) { w.put(rulesKey(p.id), encodeRules(p.rules)); }
@@ -459,13 +476,19 @@ final class Store {
     }
     Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking,
             Map<String,String> initialGrants) throws Exception {
+        return addProfile(name, systemPrompt, providerId, model, thinking, initialGrants,
+            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE);
+    }
+    Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking,
+            Map<String,String> initialGrants, String voiceMode, String voiceName, String voiceLanguage) throws Exception {
         String n = checkName(name);
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String id = UUID.randomUUID().toString();
         String folder = WorkspaceFiles.uniqueProfileFolder(n, profileFolders.values());
         Profile profile = new Profile(id, n,
-            systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking), folder);
+            systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking), folder,
+            voiceMode, voiceName, voiceLanguage);
         profileFolders.put(id, folder);
         if (initialGrants != null) {
             for (Map.Entry<String,String> e : initialGrants.entrySet()) {
@@ -489,10 +512,18 @@ final class Store {
     void updateProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
         Profile profile = findProfile(id);
         if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        updateProfile(id, name, systemPrompt, providerId, model, thinking,
+            profile.voiceMode, profile.voiceName, profile.voiceLanguage);
+    }
+    void updateProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+            String voiceMode, String voiceName, String voiceLanguage) throws Exception {
+        Profile profile = findProfile(id);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
         String n = checkName(name);
         String m = checkModel(model);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
-        Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking));
+        Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking),
+            profile.documentsFolder, voiceMode, voiceName, voiceLanguage);
         Write w = new Write();
         putProfile(w, staged);
         w.commit(bytes);
@@ -501,6 +532,9 @@ final class Store {
         profile.providerId = staged.providerId;
         profile.model = staged.model;
         profile.thinking = staged.thinking;
+        profile.voiceMode = staged.voiceMode;
+        profile.voiceName = staged.voiceName;
+        profile.voiceLanguage = staged.voiceLanguage;
     }
     String grantFor(Profile profile, String tool) {
         return profile == null || tool == null ? null : profile.grants.get(tool);
@@ -599,6 +633,16 @@ final class Store {
         confirmTimeoutSeconds = seconds;
     }
 
+    void setSpeechEngine(String engine) {
+        String next = engine == null ? "" : engine.trim();
+        if (next.equals(speechEngine)) return;
+        Write w = new Write();
+        if (next.isEmpty()) w.remove("speech_engine");
+        else w.put("speech_engine", next);
+        w.commit(bytes);
+        speechEngine = next;
+    }
+
     void setActiveProfile(String id) {
         if (findProfile(id) == null) throw new IllegalArgumentException("Profile not found.");
         Write w = new Write();
@@ -620,6 +664,9 @@ final class Store {
         w.remove("profile." + id + ".provider");
         w.remove("profile." + id + ".model");
         w.remove("profile." + id + ".thinking");
+        w.remove("profile." + id + ".voice");
+        w.remove("profile." + id + ".voice_name");
+        w.remove("profile." + id + ".language");
         w.put("profile_ids", joinProfileIds(remaining));
         if (!nextActive.equals(activeProfileId)) {
             if (nextActive.isEmpty()) w.remove("active_profile");
@@ -632,6 +679,11 @@ final class Store {
     }
     // Puts a removed profile record back under its original id, in one commit.
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
+        return restoreProfile(id, name, systemPrompt, providerId, model, thinking,
+            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE);
+    }
+    Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+            String voiceMode, String voiceName, String voiceLanguage) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String n = checkName(name);
@@ -641,7 +693,7 @@ final class Store {
             profileFolders.put(id, folder);
         }
         Profile profile = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(),
-            providerId, checkModel(model), normalizeThinking(thinking), folder);
+            providerId, checkModel(model), normalizeThinking(thinking), folder, voiceMode, voiceName, voiceLanguage);
         // The grants, rules and server picks of a deleted profile stay stored under its id.
         decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
         profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
