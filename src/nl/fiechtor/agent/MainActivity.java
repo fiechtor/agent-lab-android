@@ -428,25 +428,26 @@ public class MainActivity extends Activity {
         Store.Profile active=store.activeProfile();
         if(active==null){toast("Add a profile first");return;}
         final File workspace=workspaceDir(active);
-        final ArrayList<Uri> list=new ArrayList<>(uris);
-        new Thread(()->{
-            int copied=0,failed=0;
-            for(Uri uri:list){
+        final String verb=action.toLowerCase(Locale.ROOT);
+        for(Uri uri:new ArrayList<>(uris)){
+            final Uri source=uri;
+            new Thread(()->{
+                String label="the file";
                 try{
-                    String name=displayName(uri);
-                    InputStream in=getContentResolver().openInputStream(uri);
+                    String name=displayName(source);
+                    label=WorkspaceFiles.safeName(name,"file");
+                    InputStream in=getContentResolver().openInputStream(source);
                     if(in==null)throw new IOException("Could not open the file");
-                    try(InputStream stream=in){WorkspaceFiles.copyIntoInbox(workspace,name,stream);}
-                    copied++;
-                }catch(Exception e){failed++;}
-            }
-            final int ok=copied,errors=failed;
-            runOnUiThread(()->{
-                if(isDestroyed()||store==null)return;
-                if(ok==0)toast("Could not "+action.toLowerCase(Locale.ROOT)+" "+(errors==1?"the file":"the files")+" to inbox/");
-                else toast(action+" "+ok+" file"+(ok==1?"":"s")+" to inbox/"+(errors>0?" ("+errors+" failed)":""));
-            });
-        },"copy-inbox").start();
+                    File dest;
+                    try(InputStream stream=in){dest=WorkspaceFiles.copyIntoInbox(workspace,name,stream);}
+                    final String saved=dest.getName();
+                    runOnUiThread(()->{if(!isDestroyed())toast(action+" "+saved+" to inbox/");});
+                }catch(Exception e){
+                    final String shown=label;
+                    runOnUiThread(()->{if(!isDestroyed())toast("Could not "+verb+" "+shown+" to inbox/");});
+                }
+            },"copy-inbox").start();
+        }
     }
     private void copyOutboxFor(final String profileId,final boolean report){
         Store.Profile profile=store==null?null:store.findProfile(profileId);
