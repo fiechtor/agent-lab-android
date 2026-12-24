@@ -12,6 +12,8 @@ final class AccessWait {
         // Shows Android's dialog or settings screen and later calls answered(). False: it cannot.
         boolean request(String access);
         String label(String access);
+        // A fix for a refusal, or "" when there is none (e.g. Allow restricted settings).
+        String hint(String access);
         long nowMs();
     }
     // error is null once everything is granted.
@@ -57,7 +59,9 @@ final class AccessWait {
         waiters.removeAll(refused);
         if (!waiters.isEmpty()) ask(missing(waiters.get(0).access));
         for (Waiter w : granted) w.done.done(null);
-        for (Waiter w : refused) w.done.done(error(was, "It was not granted."));
+        String hint = host.hint(was);
+        String why = "It was not granted." + (hint == null || hint.isEmpty() ? "" : " " + hint);
+        for (Waiter w : refused) w.done.done(error(was, why));
     }
 
     void tick() {
