@@ -35,8 +35,8 @@ export default function (pi) {
     spawnHook: ({ command, cwd, env }) => {
       const next = { ...env };
       delete next.AGENT_LAB_KEY;
-      // MCP server tokens (McpServers.setup) are the engine's alone as well.
-      for (const name of Object.keys(next)) if (name.startsWith("AGENTLAB_MCP_")) delete next[name];
+      // MCP server tokens (McpServers.setup) and extension settings are the engine's alone as well.
+      for (const name of Object.keys(next)) if (name.startsWith("AGENTLAB_MCP_") || name.startsWith("AGENTLAB_EXT") || name === "AGENT_LAB_EXTENSION_SETTINGS") delete next[name];
       return { command, cwd, env: next };
     },
   }));

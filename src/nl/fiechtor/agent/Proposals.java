@@ -16,12 +16,16 @@ final class Proposals {
     static final String PICK_SERVER = "pick_server";
     static final String UNPICK_SERVER = "unpick_server";
     static final String REMOVE_SKILL = "remove_skill";
+    static final String PICK_EXTENSION = "pick_extension";
+    static final String UNPICK_EXTENSION = "unpick_extension";
+    static final String REMOVE_EXTENSION = "remove_extension";
     static final String NEW_PREFIX = "new:";
     static final int MAX_CHANGES = 80;
 
     private static final HashSet<String> TYPES = new HashSet<>(Arrays.asList(
         CREATE_PROFILE, EDIT_PROFILE, DELETE_PROFILE, SET_GRANT, ADD_RULE, DELETE_RULE,
-        PICK_SKILL, UNPICK_SKILL, PICK_SERVER, UNPICK_SERVER, REMOVE_SKILL));
+        PICK_SKILL, UNPICK_SKILL, PICK_SERVER, UNPICK_SERVER, REMOVE_SKILL,
+        PICK_EXTENSION, UNPICK_EXTENSION, REMOVE_EXTENSION));
 
     static final class Change {
         String type;
@@ -32,7 +36,7 @@ final class Proposals {
         String name, systemPrompt, provider, model, thinking;
         String tool, level;
         LinkedHashMap<String,String> args = new LinkedHashMap<>();
-        String skill, server;
+        String skill, server, extension;
         final LinkedHashSet<Integer> dependsOn = new LinkedHashSet<>();
 
         boolean has(String field) { return fields.contains(field); }
@@ -54,6 +58,7 @@ final class Proposals {
         final LinkedHashSet<String> createdProfiles = new LinkedHashSet<>();
         final LinkedHashSet<String> deletedProfiles = new LinkedHashSet<>();
         final LinkedHashSet<String> removedSkills = new LinkedHashSet<>();
+        final LinkedHashSet<String> removedExtensions = new LinkedHashSet<>();
     }
 
     static final class ApplyError extends Exception {
@@ -103,7 +108,7 @@ final class Proposals {
         c.profile = text(raw.get("profile"));
         Object fields = raw.get("fields");
         if (fields instanceof List) for (Object f : (List<?>) fields) if (f instanceof String) c.fields.add((String) f);
-        for (String field : new String[]{"name","systemPrompt","provider","model","thinking","tool","level","skill","server"}) {
+        for (String field : new String[]{"name","systemPrompt","provider","model","thinking","tool","level","skill","server","extension"}) {
             Object value = raw.get(field);
             if (!(value instanceof String)) continue;
             switch (field) {
@@ -116,6 +121,7 @@ final class Proposals {
                 case "level": c.level = (String) value; break;
                 case "skill": c.skill = (String) value; break;
                 case "server": c.server = (String) value; break;
+                case "extension": c.extension = (String) value; break;
                 default: break;
             }
         }
@@ -197,6 +203,13 @@ final class Proposals {
                 case REMOVE_SKILL:
                     c.skill = resolveSkill(store, requireStr(map, "skill", type));
                     break;
+                case PICK_EXTENSION: case UNPICK_EXTENSION:
+                    c.profile = target(store, requireStr(map, "profile", type), type, newNames, true);
+                    c.extension = resolveExtension(store, requireStr(map, "extension", type));
+                    break;
+                case REMOVE_EXTENSION:
+                    c.extension = resolveExtension(store, requireStr(map, "extension", type));
+                    break;
                 default: break;
             }
             out.add(c);
@@ -266,10 +279,17 @@ final class Proposals {
             throw new IllegalArgumentException("edit_profile: name at least one field to change.");
     }
 
+    private static boolean extensionToolExists(Store store, String tool) {
+        for (Store.Extension e : store.extensions)
+            if (e.approved() && e.tools.contains(tool)) return true;
+        return false;
+    }
+
     private static void parseGrant(Store store, Map<?,?> map, Change c, Map<String,String> newNames) {
         c.profile = target(store, requireStr(map, "profile", SET_GRANT), SET_GRANT, newNames, true);
         c.tool = requireStr(map, "tool", SET_GRANT);
-        if (Grants.tool(c.tool) == null && !c.tool.startsWith(McpServers.PREFIX))
+        if (Grants.tool(c.tool) == null && !c.tool.startsWith(McpServers.PREFIX)
+                && !extensionToolExists(store, c.tool))
             throw new IllegalArgumentException("There is no tool called " + c.tool + ".");
         if (Builder.isTool(c.tool))
             throw new IllegalArgumentException("The Builder's own tools are built in and cannot be granted.");
@@ -282,7 +302,8 @@ final class Proposals {
     private static void parseRule(Store store, Map<?,?> map, Change c, Map<String,String> newNames) {
         c.profile = target(store, requireStr(map, "profile", c.type), c.type, newNames, ADD_RULE.equals(c.type));
         c.tool = requireStr(map, "tool", c.type);
-        if (Grants.tool(c.tool) == null && !c.tool.startsWith(McpServers.PREFIX))
+        if (Grants.tool(c.tool) == null && !c.tool.startsWith(McpServers.PREFIX)
+                && !extensionToolExists(store, c.tool))
             throw new IllegalArgumentException("There is no tool called " + c.tool + ".");
         Object rawArgs = map.get("args");
         if (!(rawArgs instanceof Map) || ((Map<?,?>) rawArgs).isEmpty())
@@ -373,6 +394,21 @@ final class Proposals {
         throw new IllegalArgumentException("There is no MCP server called " + value + ". The Builder cannot add one.");
     }
 
+    private static String resolveExtension(Store store, String ref) {
+        String value = ref == null ? "" : ref.trim();
+        Store.Extension byId = store.findExtension(value);
+        if (byId != null) {
+            if (!byId.approved()) throw new IllegalArgumentException("Extension " + byId.displayName() + " is not approved yet.");
+            return byId.id;
+        }
+        for (Store.Extension e : store.extensions)
+            if (e.approved() && value.equals(e.name)) return e.id;
+        for (Store.Extension e : store.extensions)
+            if (e.pending() && value.equals(e.pendingName))
+                throw new IllegalArgumentException("Extension " + value + " is not approved yet.");
+        throw new IllegalArgumentException("There is no approved extension called " + value + ".");
+    }
+
     private static void computeDependencies(ArrayList<Change> changes) {
         for (Change c : changes) c.dependsOn.clear();
         HashMap<String,Integer> createByProfile = new HashMap<>();
@@ -401,6 +437,7 @@ final class Proposals {
     private static void checkPickConflicts(Proposal p, Set<Integer> use) {
         HashMap<String,String> serverSeen = new HashMap<>();
         HashMap<String,String> skillSeen = new HashMap<>();
+        HashMap<String,String> extensionSeen = new HashMap<>();
         for (int i : use) {
             Change c = p.changes.get(i);
             if (PICK_SERVER.equals(c.type) || UNPICK_SERVER.equals(c.type)) {
@@ -419,6 +456,13 @@ final class Proposals {
                     throw new IllegalArgumentException("The proposal both picks and unpicks the same skill on one profile.");
                 if (prev != null)
                     throw new IllegalArgumentException("The proposal repeats the same skill pick change.");
+            } else if (PICK_EXTENSION.equals(c.type) || UNPICK_EXTENSION.equals(c.type)) {
+                String key = (c.profile == null ? "" : c.profile) + "\u0000" + c.extension;
+                String prev = extensionSeen.put(key, c.type);
+                if (prev != null && !prev.equals(c.type))
+                    throw new IllegalArgumentException("The proposal both picks and unpicks the same extension on one profile.");
+                if (prev != null)
+                    throw new IllegalArgumentException("The proposal repeats the same extension pick change.");
             }
         }
     }
@@ -478,6 +522,34 @@ final class Proposals {
             }
             if (!tools.contains(c.tool))
                 throw new IllegalArgumentException(c.type + ": " + c.tool + " is not a tool of an MCP server this profile picks.");
+        }
+    }
+
+    private static void checkExtensionTools(Store store, Proposal p, Set<Integer> use) {
+        HashSet<String> extensionTools = new HashSet<>();
+        for (Store.Extension e : store.extensions) if (e.approved()) extensionTools.addAll(e.tools);
+        for (int i : use) {
+            Change c = p.changes.get(i);
+            if (c.tool == null || !extensionTools.contains(c.tool)) continue;
+            if (!SET_GRANT.equals(c.type) && !ADD_RULE.equals(c.type) && !DELETE_RULE.equals(c.type)) continue;
+            HashSet<String> pickedTools = new HashSet<>();
+            if (c.profile != null && !c.profile.startsWith(NEW_PREFIX)) {
+                Store.Profile profile = store.findProfile(c.profile);
+                if (profile != null) for (Store.Extension e : store.extensionsFor(profile)) pickedTools.addAll(e.tools);
+            }
+            for (int j : use) {
+                Change pick = p.changes.get(j);
+                if (!Objects.equals(c.profile, pick.profile)) continue;
+                if (PICK_EXTENSION.equals(pick.type)) {
+                    Store.Extension e = store.findExtension(pick.extension);
+                    if (e != null) pickedTools.addAll(e.tools);
+                } else if (UNPICK_EXTENSION.equals(pick.type)) {
+                    Store.Extension e = store.findExtension(pick.extension);
+                    if (e != null) pickedTools.removeAll(e.tools);
+                }
+            }
+            if (!pickedTools.contains(c.tool))
+                throw new IllegalArgumentException(c.type + ": " + c.tool + " is not a tool of an extension this profile picks.");
         }
     }
 
@@ -544,6 +616,16 @@ final class Proposals {
                     break;
                 case REMOVE_SKILL:
                     break;
+                case PICK_EXTENSION:
+                    if (deleted.contains(c.profile))
+                        throw new IllegalArgumentException("The proposal both picks an extension and deletes " + profileName(store, c.profile) + ".");
+                    break;
+                case UNPICK_EXTENSION:
+                    if (deleted.contains(c.profile))
+                        throw new IllegalArgumentException("The proposal both unpicks an extension and deletes " + profileName(store, c.profile) + ".");
+                    break;
+                case REMOVE_EXTENSION:
+                    break;
                 default: break;
             }
         }
@@ -566,12 +648,18 @@ final class Proposals {
                     if (PICK_SKILL.equals(other.type) && c.skill.equals(other.skill))
                         throw new IllegalArgumentException("The proposal both picks and removes the same skill.");
             }
+            if (REMOVE_EXTENSION.equals(c.type)) {
+                for (Change other : p.changes)
+                    if (PICK_EXTENSION.equals(other.type) && c.extension.equals(other.extension))
+                        throw new IllegalArgumentException("The proposal both picks and removes the same extension.");
+            }
         }
         LinkedHashSet<Integer> all = new LinkedHashSet<>();
         for (int i = 0; i < p.changes.size(); i++) all.add(i);
         checkPickConflicts(p, all);
         checkProfileNameConflicts(store, p, all);
         checkMcpTools(store, p, all);
+        checkExtensionTools(store, p, all);
     }
 
     private static void maybeFindRule(Store store, Proposal p, String key, boolean add) {
@@ -670,12 +758,18 @@ final class Proposals {
                 return "Let profile “" + profileName(store, c.profile) + "” use skill “" + skillName(store, c.skill) + "”";
             case UNPICK_SKILL:
                 return "Stop profile “" + profileName(store, c.profile) + "” from using skill “" + skillName(store, c.skill) + "”";
+            case PICK_EXTENSION:
+                return "Let profile “" + profileName(store, c.profile) + "” use extension “" + extensionName(store, c.extension) + "”";
+            case UNPICK_EXTENSION:
+                return "Stop profile “" + profileName(store, c.profile) + "” from using extension “" + extensionName(store, c.extension) + "”";
             case PICK_SERVER:
                 return "Let profile “" + profileName(store, c.profile) + "” use MCP server “" + serverName(store, c.server) + "”";
             case UNPICK_SERVER:
                 return "Stop profile “" + profileName(store, c.profile) + "” from using MCP server “" + serverName(store, c.server) + "”";
             case REMOVE_SKILL:
                 return "Remove skill “" + skillName(store, c.skill) + "” from every profile and move it to quarantine";
+            case REMOVE_EXTENSION:
+                return "Remove extension “" + extensionName(store, c.extension) + "” from every profile and move it to quarantine";
             default:
                 return c.type;
         }
@@ -692,6 +786,8 @@ final class Proposals {
         if (ADD_RULE.equals(c.type)) return "Matching calls run without asking.";
         if (DELETE_PROFILE.equals(c.type)) return "The profile and its sessions move to quarantine.";
         if (REMOVE_SKILL.equals(c.type)) return "Removes the skill from every profile and moves it to quarantine.";
+        if (REMOVE_EXTENSION.equals(c.type)) return "Removes the extension from every profile and moves it to quarantine.";
+        if (UNPICK_EXTENSION.equals(c.type)) return "Removes the grants and rules for that extension's tools.";
         if (UNPICK_SERVER.equals(c.type)) return "Removes the grants and rules for that server's tools.";
         if (EDIT_PROFILE.equals(c.type) && c.has("systemPrompt")) return "Changes how this profile tells the agent to behave.";
         return null;
@@ -732,6 +828,11 @@ final class Proposals {
     private static String serverName(Store store, String id) {
         McpServers.Server s = store.findServer(id);
         return s == null ? clean(id) : clean(s.name);
+    }
+
+    private static String extensionName(Store store, String id) {
+        Store.Extension e = store.findExtension(id);
+        return e == null ? clean(id) : clean(e.approved() ? e.name : e.displayName());
     }
 
     private static String clean(String value) {
@@ -832,12 +933,20 @@ final class Proposals {
                 case REMOVE_SKILL:
                     if (!skillApproved(store, c.skill)) throw new IllegalArgumentException("That skill is no longer approved.");
                     break;
+                case PICK_EXTENSION: case UNPICK_EXTENSION:
+                    requireTarget(store, c.profile, createKeys);
+                    if (!extensionApproved(store, c.extension)) throw new IllegalArgumentException("That extension is no longer approved.");
+                    break;
+                case REMOVE_EXTENSION:
+                    if (!extensionApproved(store, c.extension)) throw new IllegalArgumentException("That extension is no longer approved.");
+                    break;
                 default: break;
             }
         }
         checkPickConflicts(p, use);
         checkProfileNameConflicts(store, p, use);
         checkMcpTools(store, p, use);
+        checkExtensionTools(store, p, use);
     }
 
     private static Store.Profile requireProfile(Store store, String key) {
@@ -862,6 +971,10 @@ final class Proposals {
     private static boolean skillApproved(Store store, String id) {
         Store.Skill s = store.findSkill(id);
         return s != null && s.approved();
+    }
+    private static boolean extensionApproved(Store store, String id) {
+        Store.Extension e = store.findExtension(id);
+        return e != null && e.approved();
     }
     private static Store.Rule findRule(Store.Profile profile, Change c) {
         for (Store.Rule r : profile.rules)
@@ -900,10 +1013,25 @@ final class Proposals {
         return out;
     }
 
+    static List<String> removedExtensionIds(Proposal p, Set<Integer> selected) {
+        LinkedHashSet<Integer> use = effectiveSelection(p, selected);
+        ArrayList<String> out = new ArrayList<>();
+        for (int i : use) {
+            Change c = p.changes.get(i);
+            if (REMOVE_EXTENSION.equals(c.type) && c.extension != null) out.add(c.extension);
+        }
+        return out;
+    }
+
     // Applies the selected changes, dropping those whose dependencies are unselected. The
     // proposal record itself is removed by Store.removeProposal after this succeeds.
     static Result apply(Store store, SkillLibrary library, Quarantine quarantine, Proposal p,
             Set<Integer> selected, ProfileDeleter deleter) throws Exception {
+        return apply(store, library, null, quarantine, p, selected, deleter);
+    }
+
+    static Result apply(Store store, SkillLibrary library, ExtensionLibrary extensions, Quarantine quarantine,
+            Proposal p, Set<Integer> selected, ProfileDeleter deleter) throws Exception {
         LinkedHashSet<Integer> use = effectiveSelection(p, selected);
         validateApply(store, p, use);
         if (deleter == null) deleter = (s, profile) -> s.removeProfile(profile.id);
@@ -1004,6 +1132,28 @@ final class Proposals {
                     result.removedSkills.add(c.skill);
                     break;
                 }
+                case PICK_EXTENSION: case UNPICK_EXTENSION: {
+                    String id = targetId(store, c.profile, created);
+                    Store.Profile profile = store.findProfile(id);
+                    LinkedHashSet<String> picked = new LinkedHashSet<>();
+                    for (Store.Extension e : store.extensionsFor(profile)) picked.add(e.id);
+                    boolean changed;
+                    if (PICK_EXTENSION.equals(c.type)) changed = picked.add(c.extension);
+                    else changed = picked.remove(c.extension);
+                    if (changed) {
+                        store.setProfileExtensions(id, picked);
+                        if (UNPICK_EXTENSION.equals(c.type)) result.restartProfiles.add(id);
+                    }
+                    result.changedProfiles.add(id);
+                    break;
+                }
+                case REMOVE_EXTENSION: {
+                    if (extensions == null || quarantine == null)
+                        throw new IllegalStateException("The extension store is not ready.");
+                    extensions.remove(c.extension, quarantine);
+                    result.removedExtensions.add(c.extension);
+                    break;
+                }
                 default: throw new IllegalArgumentException("Unknown change type: " + c.type);
             }
             } catch (Exception ex) {
@@ -1019,10 +1169,11 @@ final class Proposals {
             case CREATE_PROFILE: return 0;
             case EDIT_PROFILE: return 1;
             case DELETE_RULE: return 2;
-            case PICK_SKILL: case UNPICK_SKILL: case PICK_SERVER: case UNPICK_SERVER: return 2;
+            case PICK_SKILL: case UNPICK_SKILL: case PICK_SERVER: case UNPICK_SERVER:
+            case PICK_EXTENSION: case UNPICK_EXTENSION: return 2;
             case SET_GRANT: return 3;
             case ADD_RULE: return 4;
-            case DELETE_PROFILE: case REMOVE_SKILL: return 5;
+            case DELETE_PROFILE: case REMOVE_SKILL: case REMOVE_EXTENSION: return 5;
             default: return 9;
         }
     }
@@ -1064,6 +1215,7 @@ final class Proposals {
         if (!c.args.isEmpty()) map.put("args", new LinkedHashMap<String,Object>(c.args));
         if (c.skill != null) map.put("skill", c.skill);
         if (c.server != null) map.put("server", c.server);
+        if (c.extension != null) map.put("extension", c.extension);
         return map;
     }
 
