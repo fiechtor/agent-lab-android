@@ -420,6 +420,12 @@ final class Store {
         for (Profile p : profiles) if (p.id.equals(id)) return p;
         return null;
     }
+    Profile findProfileByName(String name) {
+        if (name == null) return null;
+        String n = name.trim();
+        for (Profile p : profiles) if (p.name.equals(n)) return p;
+        return null;
+    }
     Profile activeProfile() { return findProfile(activeProfileId); }
     Provider providerFor(Profile profile) { return profile == null ? null : findProvider(profile.providerId); }
 
