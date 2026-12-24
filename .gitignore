@@ -3,3 +3,6 @@ build/
 .worktrees/
 *.keystore
 *.jks
+# Pi runtime files; project skills are tracked.
+.pi/*
+!.pi/skills
