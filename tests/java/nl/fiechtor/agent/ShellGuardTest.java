@@ -68,6 +68,17 @@ public class ShellGuardTest {
             List<String> workPaths = ShellGuard.denyPaths(data.toFile(), files.toFile(), "", "work");
             has(workPaths, filesRoot + "/profiles/me", "other profile is protected from work");
             check(!workPaths.contains(filesRoot + "/profiles/work/workspace"), "work keeps its own workspace allowed");
+
+            // A profile added after an engine started reaches that engine's policy, without a directory yet.
+            ShellGuard.publish(data.toFile(), files.toFile(), "", Arrays.asList("me"));
+            ShellGuard.publish(data.toFile(), files.toFile(), "", Arrays.asList("work", "later"));
+            String mine = new String(Files.readAllBytes(files.resolve("guard/me/policy.json")), "UTF-8");
+            check(mine.contains("\"" + filesRoot + "/profiles/later\""), "running policy gains the new profile");
+            ShellGuard.publish(data.toFile(), files.toFile(), "", Arrays.asList("me"));
+            mine = new String(Files.readAllBytes(files.resolve("guard/me/policy.json")), "UTF-8");
+            check(mine.contains("/profiles/later\""), "an older list does not take it out again");
+            check(!mine.contains("/profiles/me\""), "own profile stays allowed");
+            check(Files.exists(files.resolve("guard/later/policy.json")), "the new profile has its own policy");
         } finally {
             if (Files.exists(root)) Files.walk(root).sorted(Comparator.reverseOrder()).forEach(p -> {
                 try { Files.deleteIfExists(p); } catch (Exception ignored) {}

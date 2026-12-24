@@ -266,8 +266,7 @@ final class Engine {
                 cwd.mkdirs(); agent.mkdirs();
                 WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
                 File files=prefix.getParentFile();
-                File guardPolicy=ShellGuard.policyFile(files,cfg.profileId);
-                put(guardPolicy,ShellGuard.policyJson(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),cfg.profileId));
+                ShellGuard.publish(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),Collections.singletonList(cfg.profileId));
                 File gate=new File(agent,"gate.js");
                 copy("gate.js",gate);
                 copyTree("ccsn",new File(agent,"ccsn"));

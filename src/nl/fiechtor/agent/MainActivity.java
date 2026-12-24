@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private String state="Not configured";
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
     private Confirmations.Request shownGate;
+    private long gateShownMs;
     private final LinkedHashSet<String> pickedArgs=new LinkedHashSet<>();
     private boolean pickingRule;
     private static final int REQ_ATTACH=42, REQ_ALL_FILES=43, REQ_WRITE_STORAGE=44;
@@ -795,6 +796,7 @@ public class MainActivity extends Activity {
                 boolean removedGrant=false;
                 if(existing==null){
                     saved=store.addProfile(nm,pr,pid,md,th,grantsDraft);
+                    publishGuard();
                     store.setProfileServers(saved.id,serverDraft);
                 }else{
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
@@ -947,6 +949,10 @@ public class MainActivity extends Activity {
         if(Quarantine.KIND_PROFILE.equals(item.kind))restoreProfile(item);
         else restoreSession(item);
     }
+    private void publishGuard(){
+        String error=sessions.publishGuard();
+        if(error!=null)alert("Command guard","Running sessions do not protect this profile yet. Stop them. "+error);
+    }
     private void restoreProfile(Quarantine.Item item){
         String id=item.extra("profileId"), provider=item.extra("provider");
         if(store.findProfile(id)!=null){alert("Restore error","That profile record still exists.");return;}
@@ -960,6 +966,7 @@ public class MainActivity extends Activity {
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
                 alert("Restore error",ex.getMessage());showSettings();return;
             }
+            publishGuard();
             Store.Profile active=store.activeProfile();
             if(active!=null&&active.id.equals(id)&&(runtime==null||runtime.closed)){
                 newSessionSelected=false;currentSessionPath="";
@@ -1084,6 +1091,7 @@ public class MainActivity extends Activity {
         if(frame==null)return;
         if(request!=shownGate||confirmOverlay==null){
             shownGate=request;pickingRule=false;pickedArgs.clear();
+            gateShownMs=SystemClock.elapsedRealtime();
             showConfirmSheet();
             updateConfirmCountdown();
             uiHandler.removeCallbacks(confirmTickRunnable);
@@ -1095,18 +1103,21 @@ public class MainActivity extends Activity {
         syncConfirmationUi();
     }
     private void allowOnce(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.allowOnce();afterDecision();
     }
     private void allowForSession(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.allowForSession();afterDecision();
     }
     private void denyCurrent(){
-        Confirmations c=currentConfirmations();if(c==null)return;
+        Confirmations c=currentConfirmations();if(c==null||!sheetTakesTaps())return;
         c.deny(Confirmations.DENY_REASON);afterDecision();
     }
+    // A sheet that has only just appeared may be catching a tap meant for the one before it.
+    private boolean sheetTakesTaps(){return Confirmations.takesTaps(gateShownMs,SystemClock.elapsedRealtime());}
     private void answerAlwaysRun(){
+        if(!sheetTakesTaps())return;
         Confirmations c=currentConfirmations();
         Confirmations.Request pending=c==null?null:c.pending();
         if(pending==null||pickedArgs.isEmpty())return;
@@ -1205,8 +1216,9 @@ public class MainActivity extends Activity {
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
         space(sheet,4);
-        addFull(sheet,button("Deny",true,this::denyCurrent),6);
-        TextView run=button("Run anyway",false,this::allowOnce);run.setTextColor(RED);addFull(sheet,run,4);
+        // Deny takes the bottom slot, where it is on the ordinary sheet.
+        TextView run=button("Run anyway",false,this::allowOnce);run.setTextColor(RED);addFull(sheet,run,6);
+        addFull(sheet,button("Deny",true,this::denyCurrent),4);
         confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
     }
     private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){

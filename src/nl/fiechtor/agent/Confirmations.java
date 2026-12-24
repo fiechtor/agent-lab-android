@@ -8,6 +8,10 @@ final class Confirmations {
     static final String TIMEOUT_REASON = "The owner did not answer, so the call was refused.";
     static final String DENY_REASON = "The owner denied this call.";
 
+    // How long a newly shown sheet ignores taps.
+    static final long TAP_GUARD_MS = 600;
+    static boolean takesTaps(long shownMs, long nowMs) { return nowMs - shownMs >= TAP_GUARD_MS; }
+
     interface Clock { long nowMs(); }
     interface Responder { void answer(Request request, boolean allow, String reason); }
 
