@@ -30,8 +30,9 @@ final class SessionRuntime {
     boolean historyLoaded;
     boolean queued, running, stopping;
     long startMs;
-    private int runNumber;
+    int runNumber;
     String queuedPrompt;
+    boolean queuedSpoken, lastRunSpoken;
     boolean lastRunFailed;
     boolean configStale;
     private Engine.Config config;
@@ -112,17 +113,22 @@ final class SessionRuntime {
         }, 60000);
     }
 
-    void queuePrompt(String text) {
+    void queuePrompt(String text) { queuePrompt(text, false); }
+
+    void queuePrompt(String text, boolean spoken) {
         streamingIndex = -1;
         entries.add(new Entry("You", text));
         manager.recordTitle(this, text);
         queued = true;
         queuedPrompt = text;
+        queuedSpoken = spoken;
         status = SessionNotices.STATUS_QUEUED;
         manager.notifyRuntime(this);
     }
 
-    void startPrompt(String text, boolean append) {
+    void startPrompt(String text, boolean append) { startPrompt(text, append, false); }
+
+    void startPrompt(String text, boolean append, boolean spoken) {
         streamingIndex = -1;
         if (append) {
             entries.add(new Entry("You", text));
@@ -130,6 +136,8 @@ final class SessionRuntime {
         }
         queued = false;
         queuedPrompt = null;
+        queuedSpoken = false;
+        lastRunSpoken = spoken;
         running = true;
         runNumber++;
         stopping = false;
@@ -145,7 +153,7 @@ final class SessionRuntime {
             fail("Engine not started");
             return;
         }
-        engine.prompt(text);
+        engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
     }
 
     void requestStop() {
@@ -176,6 +184,7 @@ final class SessionRuntime {
     void markQueuedStopped() {
         queued = false;
         queuedPrompt = null;
+        queuedSpoken = false;
         status = "Engine ready";
         appendEntry("Error", "Stopped before it ran.");
     }
@@ -183,6 +192,7 @@ final class SessionRuntime {
     void failQueued(String reason) {
         queued = false;
         queuedPrompt = null;
+        queuedSpoken = false;
         status = "Engine error";
         appendEntry("Error", reason);
     }
@@ -576,7 +586,7 @@ final class SessionRuntime {
             JSONObject m = messages.optJSONObject(i);
             if (m == null) continue;
             String role = m.optString("role");
-            if ("user".equals(role)) loaded.add(new Entry("You", content(m)));
+            if ("user".equals(role)) loaded.add(new Entry("You", Voice.ownerText(content(m))));
             else if ("assistant".equals(role)) {
                 String text = content(m);
                 if (!text.isEmpty()) loaded.add(new Entry("Assistant", text));

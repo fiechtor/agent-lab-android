@@ -320,6 +320,7 @@ final class Engine {
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
+                cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules());
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
