@@ -47,6 +47,7 @@ public class StoreTest {
         upgradeFromToday();
         freshInstall();
         providerAndProfileCrud();
+        launchByName();
         validation();
         engineFiles();
         failedDecryptPersistsAcrossReload();
@@ -108,6 +109,17 @@ public class StoreTest {
         equal("3", bytes.get("schema", ""), "schema is recorded");
     }
 
+    static void launchByName() throws Exception {
+        MapBytes bytes = new MapBytes();
+        Store store = Store.load(bytes, new FakeSecrets(), null);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk");
+        Store.Profile a = store.addProfile("Work", "", provider.id, "m", "medium");
+        Store.Profile b = store.addProfile("Other", "", provider.id, "m2", "low");
+        equal(a.id, store.findProfileByName("Work").id, "find by name returns id");
+        equal(null, store.findProfileByName("Nope"), "unknown name returns null");
+        equal(null, store.findProfileByName("  "), "blank returns null");
+        equal(b.id, store.findProfileByName("Other").id, "second profile by name");
+    }
     static void providerAndProfileCrud() throws Exception {
         MapBytes bytes = new MapBytes();
         FakeSecrets secrets = new FakeSecrets();
