@@ -51,25 +51,32 @@ final class PhoneTools {
 
         notifications("list_notifications", false, "List notifications from all apps", "List your notifications?", "package_name"),
         notifications("list_repliable_notifications", false, "List notifications you can reply to", "List notifications you can reply to?"),
-        notifications("reply_to_notification", true, "Reply to a notification", "Send this reply?", "text", "key"),
-        notifications("dismiss_notification", true, "Dismiss a notification", "Dismiss this notification?", "key"),
+        notifications("reply_to_notification", true, "Reply to a notification", "Send this reply?",
+            PhoneTargets.ROW_APP, PhoneTargets.ROW_NOTIFICATION_TITLE, PhoneTargets.ROW_NOTIFICATION_TEXT, "text", "key"),
+        notifications("dismiss_notification", true, "Dismiss a notification", "Dismiss this notification?",
+            PhoneTargets.ROW_APP, PhoneTargets.ROW_NOTIFICATION_TITLE, PhoneTargets.ROW_NOTIFICATION_TEXT, "key"),
         notifications("invoke_notification_action", true, "Press a notification's button", "Press this notification button?",
-            "action_label", "action_index", "key"),
+            PhoneTargets.ROW_APP, PhoneTargets.ROW_NOTIFICATION_TITLE, PhoneTargets.ROW_NOTIFICATION_TEXT,
+            PhoneTargets.ROW_NOTIFICATION_BUTTON, "action_label", "action_index", "key"),
 
         calendar("list_calendars", false, "List the calendars on this device", "List your calendars?"),
         calendar("read_calendar", false, "Read events on a date or range", "Read your calendar?", "start_date", "end_date"),
         calendar("search_events", false, "Search calendar events by keyword", "Search your calendar?", "query"),
         calendar("create_event", true, "Add an event to your calendar", "Create this event?", "title", "start", "end"),
-        calendar("update_event", true, "Change a calendar event", "Change this event?", "event_id", "title", "start", "end"),
-        calendar("delete_event", true, "Delete a calendar event (the whole series if it repeats)", "Delete this event?", "event_id"),
+        calendar("update_event", true, "Change a calendar event", "Change this event?",
+            PhoneTargets.ROW_EVENT_TITLE, PhoneTargets.ROW_EVENT_TIME, PhoneTargets.ROW_EVENT_REPEATS,
+            "event_id", "title", "start", "end"),
+        calendar("delete_event", true, "Delete a calendar event (the whole series if it repeats)", "Delete this event?",
+            PhoneTargets.ROW_EVENT_TITLE, PhoneTargets.ROW_EVENT_TIME, PhoneTargets.ROW_EVENT_REPEATS, "event_id"),
 
         contacts("list_contacts", false, "List your contacts", "List your contacts?"),
         contacts("search_contacts", false, "Search your contacts by name", "Search your contacts?", "query"),
         contacts("read_contact", false, "Read one contact's details", "Read this contact?", "contact_id"),
         contacts("create_contact", true, "Add a contact", "Add this contact?", "name", "phone", "email"),
         contacts("update_contact", true, "Change a contact", "Change this contact?",
-            "contact_id", "name", "add_phone", "remove_phone", "add_email", "remove_email"),
-        contacts("delete_contact", true, "Delete a contact and its details", "Delete this contact?", "contact_id"),
+            PhoneTargets.ROW_CONTACT, "contact_id", "name", "add_phone", "remove_phone", "add_email", "remove_email"),
+        contacts("delete_contact", true, "Delete a contact and its details", "Delete this contact?",
+            PhoneTargets.ROW_CONTACT, PhoneTargets.ROW_CONTACT_DELETES, "contact_id"),
 
         sms("read_messages", false, "Read SMS messages from the inbox or sent box", "Read your messages?", "address", "since"),
         sms("search_messages", false, "Search SMS messages by keyword", "Search your messages?", "query"),
@@ -108,9 +115,15 @@ final class PhoneTools {
 
     // The confirmation's title, worded for what this call will do. Arguments are the typed values
     // that will run, so the wording follows droid-mcp's own type checks.
-    static String question(String name, Map<String,?> args) {
+    static String question(String name, Map<String,?> args) { return question(name, args, null); }
+
+    static String question(String name, Map<String,?> args, PhoneTargets.Target target) {
         Tool t = tool(name);
         if (t == null) return "Allow " + name + "?";
+        if (target != null && target.repeats) {
+            if (name.equals(PREFIX + "update_event")) return "Change this repeating event and every occurrence?";
+            if (name.equals(PREFIX + "delete_event")) return "Delete this repeating event and every occurrence?";
+        }
         Object rawMode = args.get("mode");
         String mode = rawMode == null ? "" : String.valueOf(rawMode).toLowerCase(Locale.ROOT);
         if (name.equals(PREFIX + "write_file")) {
@@ -133,6 +146,16 @@ final class PhoneTools {
                 if (part.equals("..")) return "The " + key + " may not contain \"..\"; give the full path.";
         }
         return null;
+    }
+
+    // Descriptions from droid-mcp name sibling tools without our prefix, and mention modules
+    // that are not registered here. Both the tool description and each parameter are rewritten.
+    static String rewriteDescription(String text) {
+        if (text == null) return "";
+        for (Tool t : CATALOG)
+            text = text.replaceAll("\\b" + t.name.substring(PREFIX.length()) + "\\b", t.name);
+        text = text.replace(" or notification-watch event", "");
+        return text.replaceAll("\\s*(On )?Android 11\\+[^.]*\\.", "");
     }
 
     static String clip(String result) {

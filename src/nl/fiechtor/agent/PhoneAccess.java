@@ -68,5 +68,11 @@ final class PhoneAccess implements AccessWait.Host {
         return access.substring(access.lastIndexOf('.') + 1).replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
     }
 
+    @Override public String hint(String access) {
+        if (PhoneTools.NOTIFICATION_ACCESS.equals(access) || PhoneTools.READ_SMS.equals(access) || PhoneTools.SEND_SMS.equals(access))
+            return "If Android greys out the switch or allow button, open App info for Agent Lab, open the three-dot menu and choose Allow restricted settings.";
+        return "";
+    }
+
     @Override public long nowMs() { return SystemClock.elapsedRealtime(); }
 }
