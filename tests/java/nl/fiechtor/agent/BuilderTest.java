@@ -75,6 +75,7 @@ public class BuilderTest {
             builderProfile();
             upgradeExistingBuilderName(tmp);
             builderToolsAndWorkspace(tmp);
+            submissionReadability(tmp);
             proposalValidation(tmp);
             proposalDescriptionsAndDependencies(tmp);
             proposalStorage(tmp);
@@ -233,6 +234,36 @@ public class BuilderTest {
             workspace.getCanonicalPath(), home.getCanonicalPath()), "proposal without changes refused");
         check(BuilderTools.ok("line\n\"quoted\"").contains("\\n"), "response JSON escapes newlines");
         check(!BuilderTools.error("bad").startsWith("{\"ok\":true"), "error response is not ok");
+    }
+
+    static void submissionReadability(File tmp) throws Exception {
+        Bytes bytes = new Bytes();
+        Store store = load(bytes);
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk");
+        store.addProfile("Work", "", provider.id, "m", "medium", Grants.defaultGrants());
+        SkillLibrary library = new SkillLibrary(store, tempDir(tmp, "readable-store"));
+        File valid = skill(tempDir(tmp, "readable-valid"), "valid-skill", "valid-skill", "Valid", "Body");
+        equal(null, Skills.submissionProblem(valid), "small text skill is readable");
+        File big = skill(tempDir(tmp, "readable-big"), "big-skill", "big-skill", "Big", "Body");
+        write(new File(big, "scripts/run.sh"), new String(new char[Skills.PREVIEW_LIMIT + 1]).replace('\0', 'x'));
+        check(Skills.submissionProblem(big).contains("scripts/run.sh"), "oversize file is refused and named");
+        SkillLibrary.Staged bigStaged = library.stage(big, "big-skill");
+        String bigError = refused(() -> library.planPending("", bigStaged, "try"), "oversize submission refused");
+        check(bigError.contains("too large") && bigError.contains("run.sh"), "planPending names oversize file: " + bigError);
+        bigStaged.discard();
+        File binary = skill(tempDir(tmp, "readable-bin"), "bin-skill", "bin-skill", "Bin", "Body");
+        write(new File(binary, "scripts/run.sh"), "echo ok\0echo hidden\n");
+        check(Skills.submissionProblem(binary).contains("scripts/run.sh"), "NUL file is refused and named");
+        check(Skills.submissionProblem(binary).contains("binary"), "NUL file error says binary or unreadable");
+        File tooMany = skill(tempDir(tmp, "readable-many"), "many-skill", "many-skill", "Many", "Body");
+        for (int i = 0; i < Skills.MAX_PENDING_FILES; i++) write(new File(tooMany, "notes/" + i + ".txt"), "x");
+        check(Skills.submissionProblem(tooMany).contains("at most " + Skills.MAX_PENDING_FILES), "too many files refused");
+        File tooBig = skill(tempDir(tmp, "readable-total"), "total-skill", "total-skill", "Total", "Body");
+        char[] chunk = new char[60000];
+        Arrays.fill(chunk, 'x');
+        for (int i = 0; i < 9; i++) write(new File(tooBig, "data/" + i + ".txt"), new String(chunk));
+        check(Skills.submissionProblem(tooBig).contains("total"), "total bytes over the bound refused");
+        equal(0, library.pending().size(), "refused submission leaves no pending skill");
     }
 
     static void proposalValidation(File tmp) throws Exception {
@@ -714,5 +745,26 @@ public class BuilderTest {
         goBackSave.cleanUp();
         equal("v1", store.findSkill(approved.id).currentVersion, "goBack version is not overwritten by stale pending");
         equal("", store.findSkill(approved.id).pendingVersion, "stale plan leaves no pending version");
+
+        // A failure clearing the delivered rejection note after the record save must not delete the saved skill.
+        File cfSource = skill(tempDir(tmp, "cf-src"), "clear-fail", "clear-fail", "Clear fail", "Body");
+        SkillLibrary.Staged cfStage = library.stage(cfSource, "clear-fail");
+        SkillLibrary.PendingSave cfPlan = library.planPending("", cfStage, "first");
+        cfPlan.place();
+        Store.Skill cfFirst = cfPlan.commit();
+        cfPlan.cleanUp();
+        library.rejectPending(cfFirst.id, "note-cf");
+        File cfSource2 = skill(tempDir(tmp, "cf-src2"), "clear-fail", "clear-fail", "Clear fail fixed", "Body 2");
+        SkillLibrary.Staged cfStage2 = library.stage(cfSource2, "clear-fail");
+        SkillLibrary.PendingSave cfPlan2 = library.planPending("", cfStage2, "second");
+        cfPlan2.place();
+        bytes.failAtCommit = bytes.commits + 2;
+        Store.Skill cfSecond = cfPlan2.commit();
+        bytes.failAtCommit = -1;
+        cfPlan2.cleanUp();
+        check(cfSecond.pending(), "pending record saved before the rejection clear failure");
+        check(library.versionDir(cfSecond.id, cfSecond.pendingVersion).isDirectory(),
+            "saved pending files are not deleted when the rejection clear fails");
+        library.rejectPending(cfSecond.id, "");
     }
 }
