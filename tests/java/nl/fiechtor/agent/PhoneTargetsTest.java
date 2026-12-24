@@ -175,49 +175,85 @@ public class PhoneTargetsTest {
     }
 
     static void events() {
-        Fake f = new Fake();
-        PhoneTargets.Event e = new PhoneTargets.Event(917L, "Dentist", 0L, 3600000L, false, false, 500);
-        f.events.put(917L, e);
-        PhoneTargets.Result r = PhoneTargets.resolve("phone_update_event", map("event_id", 917, "title", "New"), f);
-        check(r.error == null, "event target is found: " + r.error);
-        equal("Dentist", r.target.rows.get(PhoneTargets.ROW_EVENT_TITLE), "event shows current title");
-        check(r.target.rows.get(PhoneTargets.ROW_EVENT_TIME).contains("1970"), "event shows its current time");
-        equal("No", r.target.rows.get(PhoneTargets.ROW_EVENT_REPEATS), "event shows whether it repeats");
-        check(!r.target.repeats, "non-recurring event");
-        equal("Change this event?", PhoneTools.question("phone_update_event", map("event_id", 917), r.target), "normal update wording");
-        equal("Delete this event?", PhoneTools.question("phone_delete_event", map("event_id", 917), r.target), "normal delete wording");
+        TimeZone oldZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        try {
+            Fake f = new Fake();
+            PhoneTargets.Event e = new PhoneTargets.Event(917L, "Dentist", 0L, 3600000L, false, false, 500, null);
+            f.events.put(917L, e);
+            PhoneTargets.Result r = PhoneTargets.resolve("phone_update_event", map("event_id", 917, "title", "New"), f);
+            check(r.error == null, "event target is found: " + r.error);
+            equal("Dentist", r.target.rows.get(PhoneTargets.ROW_EVENT_TITLE), "event shows current title");
+            equal("1970-01-01 00:00 to 1970-01-01 01:00", r.target.rows.get(PhoneTargets.ROW_EVENT_TIME), "event shows its current time");
+            equal("No", r.target.rows.get(PhoneTargets.ROW_EVENT_REPEATS), "event shows whether it repeats");
+            check(!r.target.repeats, "non-recurring event");
+            equal("Change this event?", PhoneTools.question("phone_update_event", map("event_id", 917), r.target), "normal update wording");
+            equal("Delete this event?", PhoneTools.question("phone_delete_event", map("event_id", 917), r.target), "normal delete wording");
 
-        PhoneTargets.Result byString = PhoneTargets.resolve("phone_delete_event", map("event_id", "917"), f);
-        check(byString.error == null && byString.target.snapshot.equals(r.target.snapshot), "numeric string id finds the same event");
+            PhoneTargets.Result byString = PhoneTargets.resolve("phone_delete_event", map("event_id", "917"), f);
+            check(byString.error == null && byString.target.snapshot.equals(r.target.snapshot), "numeric string id finds the same event");
 
-        PhoneTargets.Event recurring = new PhoneTargets.Event(917L, "Weekly", 0L, null, false, true, 500);
-        f.events.put(917L, recurring);
-        PhoneTargets.Result rec = PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f);
-        equal("Yes (every occurrence)", rec.target.rows.get(PhoneTargets.ROW_EVENT_REPEATS), "recurring event says so");
-        check(rec.target.repeats, "recurring target");
-        equal("Change this repeating event and every occurrence?",
-            PhoneTools.question("phone_update_event", map("event_id", 917), rec.target), "recurring update wording");
-        equal("Delete this repeating event and every occurrence?",
-            PhoneTools.question("phone_delete_event", map("event_id", 917), rec.target), "recurring delete wording");
-        check(!rec.target.snapshot.equals(r.target.snapshot), "a changed event changes the snapshot");
+            PhoneTargets.Event recurring = new PhoneTargets.Event(917L, "Weekly", 0L, null, false, true, 500, "PT1H");
+            f.events.put(917L, recurring);
+            PhoneTargets.Result rec = PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f);
+            equal("Yes (every occurrence)", rec.target.rows.get(PhoneTargets.ROW_EVENT_REPEATS), "recurring event says so");
+            equal("1970-01-01 00:00 to 1970-01-01 01:00 (first occurrence)",
+                rec.target.rows.get(PhoneTargets.ROW_EVENT_TIME), "repeating event shows its first occurrence and duration");
+            check(!rec.target.rows.get(PhoneTargets.ROW_EVENT_TIME).contains("no end"),
+                "repeating event with a duration does not claim to have no end");
+            check(rec.target.repeats, "recurring target");
+            equal("Change this repeating event and every occurrence?",
+                PhoneTools.question("phone_update_event", map("event_id", 917), rec.target), "recurring update wording");
+            equal("Delete this repeating event and every occurrence?",
+                PhoneTools.question("phone_delete_event", map("event_id", 917), rec.target), "recurring delete wording");
+            check(!rec.target.snapshot.equals(r.target.snapshot), "a changed event changes the snapshot");
+            f.events.put(917L, new PhoneTargets.Event(917L, "Weekly", 0L, null, false, true, 500, "PT2H"));
+            check(!rec.target.snapshot.equals(PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f).target.snapshot),
+                "a changed duration changes the snapshot");
 
-        f.events.put(917L, new PhoneTargets.Event(917L, "Locked", 0L, null, false, true, 400));
-        check(PhoneTargets.resolve("phone_update_event", map("event_id", 917), f).error.contains("cannot be modified"),
-            "read-only event refuses update");
-        check(PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f).error.contains("cannot be deleted"),
-            "read-only event refuses delete");
-        f.events.clear();
-        check(PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f).error.contains("Event not found"),
-            "missing event is refused");
-        check(PhoneTargets.resolve("phone_delete_event", map("event_id", 0), f).error.contains("positive number"),
-            "bad event id is refused");
+            f.events.put(917L, new PhoneTargets.Event(917L, "Holiday", 0L, 86400000L, true, false, 500, null));
+            PhoneTargets.Result oneDay = PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f);
+            equal("1970-01-01 (all day)", oneDay.target.rows.get(PhoneTargets.ROW_EVENT_TIME),
+                "a one-day all-day event shows one date");
+            f.events.put(917L, new PhoneTargets.Event(917L, "Trip", 0L, 2L * 86400000L, true, false, 500, null));
+            PhoneTargets.Result twoDays = PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f);
+            equal("1970-01-01 to 1970-01-02 (all day)", twoDays.target.rows.get(PhoneTargets.ROW_EVENT_TIME),
+                "a two-day all-day event shows its inclusive last day");
+            f.events.put(917L, new PhoneTargets.Event(917L, "Daily", 0L, null, true, true, 500, "P1D"));
+            PhoneTargets.Result allDayRecurring = PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f);
+            equal("1970-01-01 (all day) (first occurrence)", allDayRecurring.target.rows.get(PhoneTargets.ROW_EVENT_TIME),
+                "a repeating all-day event shows its duration and first occurrence");
 
-        equal("1970-01-01 00:00 to 1970-01-01 01:00",
-            PhoneTargets.formatEventTime(0L, 3600000L, false, TimeZone.getTimeZone("UTC")), "timed event format");
-        equal("1970-01-01 to 1970-01-02",
-            PhoneTargets.formatEventTime(0L, 86400000L, true, TimeZone.getTimeZone("UTC")), "all-day event format");
-        equal("1970-01-01 00:00 (no end)",
-            PhoneTargets.formatEventTime(0L, null, false, TimeZone.getTimeZone("UTC")), "event without an end");
+            f.events.put(917L, new PhoneTargets.Event(917L, "Locked", 0L, null, false, true, 400, null));
+            check(PhoneTargets.resolve("phone_update_event", map("event_id", 917), f).error.contains("cannot be modified"),
+                "read-only event refuses update");
+            check(PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f).error.contains("cannot be deleted"),
+                "read-only event refuses delete");
+            f.events.clear();
+            check(PhoneTargets.resolve("phone_delete_event", map("event_id", 917), f).error.contains("Event not found"),
+                "missing event is refused");
+            check(PhoneTargets.resolve("phone_delete_event", map("event_id", 0), f).error.contains("positive number"),
+                "bad event id is refused");
+
+            equal("1970-01-01 00:00 to 1970-01-01 01:00",
+                PhoneTargets.formatEventTime(0L, 3600000L, false, TimeZone.getTimeZone("UTC")), "timed event format");
+            equal("1970-01-01 (all day)",
+                PhoneTargets.formatEventTime(0L, 86400000L, true, TimeZone.getTimeZone("UTC")), "one-day all-day format");
+            equal("1970-01-01 to 1970-01-02 (all day)",
+                PhoneTargets.formatEventTime(0L, 2L * 86400000L, true, TimeZone.getTimeZone("UTC")), "multi-day all-day format");
+            equal("1970-01-01 00:00 (no end)",
+                PhoneTargets.formatEventTime(0L, null, false, TimeZone.getTimeZone("UTC")), "event without an end");
+
+            equal(Long.valueOf(3600000L), PhoneTargets.parseDurationMs("PT1H"), "duration PT1H");
+            equal(Long.valueOf(5400000L), PhoneTargets.parseDurationMs("PT1H30M"), "duration PT1H30M");
+            equal(Long.valueOf(86400000L), PhoneTargets.parseDurationMs("P1D"), "duration P1D");
+            equal(Long.valueOf(7L * 86400000L), PhoneTargets.parseDurationMs("P1W"), "duration P1W");
+            equal(Long.valueOf(3600000L), PhoneTargets.parseDurationMs("P3600S"), "duration P3600S");
+            check(PhoneTargets.parseDurationMs("invalid") == null && PhoneTargets.parseDurationMs("PT") == null
+                && PhoneTargets.parseDurationMs(null) == null, "invalid durations are refused");
+        } finally {
+            TimeZone.setDefault(oldZone);
+        }
     }
 
     static void contacts() {
@@ -269,6 +305,17 @@ public class PhoneTargetsTest {
         check(!sanitized.target.rows.get(PhoneTargets.ROW_NOTIFICATION_TITLE).contains("\u202E")
             && !sanitized.target.rows.get(PhoneTargets.ROW_NOTIFICATION_TITLE).contains("\t"),
             "untrusted notification text is stripped for the sheet");
+
+        f.notifications.put("k1", notification("com.x", "X", "Alice", "See you at 6\nBring cash", 1L, false, false, actions()));
+        PhoneTargets.Result lines = PhoneTargets.resolve("phone_dismiss_notification", map("key", "k1"), f);
+        equal("See you at 6\nBring cash", lines.target.rows.get(PhoneTargets.ROW_NOTIFICATION_TEXT),
+            "line breaks in notification text are kept");
+        f.notifications.put("k1", notification("com.x", "X", "Ev\u202Eil\ntext\t.", "a\r\nb", 1L, false, false, actions()));
+        PhoneTargets.Result cleaned = PhoneTargets.resolve("phone_dismiss_notification", map("key", "k1"), f);
+        equal("Evil\ntext.", cleaned.target.rows.get(PhoneTargets.ROW_NOTIFICATION_TITLE),
+            "bidi and tabs are stripped but line breaks stay");
+        equal("a\nb", cleaned.target.rows.get(PhoneTargets.ROW_NOTIFICATION_TEXT),
+            "carriage returns become line breaks");
     }
 
     public static void main(String[] args) {
