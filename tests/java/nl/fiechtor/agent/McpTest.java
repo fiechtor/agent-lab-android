@@ -399,6 +399,12 @@ public class McpTest {
         HashMap<String,String> before = new HashMap<>(bytes.map);
         Store store = load(bytes, new Secrets());
         String folderEntry = bytes.map.remove("profile_folders");
+        check(store.findProfile(Builder.ID) != null, "upgrade adds the built-in Builder");
+        String builderFields = "profile.builder.";
+        for (String key : new ArrayList<>(bytes.map.keySet()))
+            if (key.startsWith(builderFields)) bytes.map.remove(key);
+        equal("f,builder", bytes.map.get("profile_ids"), "Builder is appended to the profile list");
+        bytes.map.put("profile_ids", "f");
         equal(before, bytes.map, "existing fields are not rewritten");
         check(folderEntry != null && !folderEntry.isEmpty(), "export folder is assigned on upgrade");
         equal("Work", store.findProfile("f").documentsFolder, "upgraded profile gets its export folder");

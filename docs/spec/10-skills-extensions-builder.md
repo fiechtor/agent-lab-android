@@ -11,6 +11,7 @@
 ## The Builder
 
 A fixed, built-in profile that cannot be deleted. The owner can change its model, thinking level, system prompt (with reset) and ordinary grants. Only it holds the tools to test and submit extensions and skills and to propose profile changes. No shell by default; drafts live in its workspace.
+- It starts with the same provider and model as the default profile; the owner can change them later (#53).
 
 ## Profile change proposals (#7, #16)
 

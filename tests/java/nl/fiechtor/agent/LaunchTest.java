@@ -142,9 +142,9 @@ public class LaunchTest {
         Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk");
         Store.Profile work = store.addProfile("Work", "", provider.id, "m1", "medium");
         store.addProfile("Other", "", provider.id, "m2", "low");
-        equal(Arrays.asList("Work", "Other"), Launch.profileNames(bytes), "profile list exposes names in store order");
+        equal(Arrays.asList("Builder", "Work", "Other"), Launch.profileNames(bytes), "profile list exposes names in store order");
         store.updateProfile(work.id, "Renamed", "", provider.id, "m1", "medium");
-        equal(Arrays.asList("Renamed", "Other"), Launch.profileNames(bytes), "profile list follows a rename");
+        equal(Arrays.asList("Builder", "Renamed", "Other"), Launch.profileNames(bytes), "profile list follows a rename");
 
         Bytes missingId = new Bytes();
         missingId.map.put("profile_ids", ",,,unknown-id,,");
@@ -159,8 +159,8 @@ public class LaunchTest {
         store.updateProfile(other.id, "Renamed", "", store.providers.get(0).id, "m2", "low");
         equal("profile:" + other.id, Launch.shortcutId(other.id), "shortcut id survives a rename");
         equal("Renamed", store.findProfile(other.id).name, "shortcut label follows a rename");
-        equal(2, Launch.shortcutProfiles(store.profiles, 5).size(), "one shortcut per profile");
-        equal(2, Launch.shortcutProfiles(store.profiles, 2).size(), "limit allows all at the launcher maximum");
+        equal(3, Launch.shortcutProfiles(store.profiles, 5).size(), "one shortcut per profile including the Builder");
+        equal(3, Launch.shortcutProfiles(store.profiles, 3).size(), "limit allows all at the launcher maximum");
         equal(1, Launch.shortcutProfiles(store.profiles, 1).size(), "above the launcher limit is capped, not thrown");
         equal(0, Launch.shortcutProfiles(store.profiles, 0).size(), "zero launcher limit yields no shortcuts");
         equal(0, Launch.shortcutProfiles(null, 5).size(), "missing profiles yield no shortcuts");
