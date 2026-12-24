@@ -248,7 +248,7 @@ final class VoiceController {
     }
 
     void openFull(boolean autoListen) {
-        active = true; view = VoiceTurns.View.FULL; left = false; notice = ""; partial = "";
+        active = true; view = VoiceTurns.View.FULL; left = false; notice = ""; partial = ""; caption = "";
         state = VoiceTurns.State.IDLE; reading = false; launchAutoListenPending = false;
         host.voiceShowFull();
         applyKeepScreenOn();
@@ -429,10 +429,16 @@ final class VoiceController {
         prepareListen(purpose);
     }
 
+    private static String noRecognizerNotice() {
+        return android.os.Build.VERSION.SDK_INT < 31
+            ? "On-device speech recognition needs Android 12 or later."
+            : "No on-device speech recognizer is available on this device.";
+    }
+
     private void prepareListen(ListenFor purpose) {
         if (!active) return;
         if (!input.available()) {
-            notice = "On-device speech recognition needs Android 12 or later.";
+            notice = noRecognizerNotice();
             state = VoiceTurns.State.IDLE; render(); host.voiceToast(notice);
             return;
         }
@@ -506,7 +512,7 @@ final class VoiceController {
     void checkModelForSettings(final String language, final VoiceIO.Input.ModelCallback callback) {
         final String lang = Voice.normalizeLanguage(language);
         if (!input.available()) {
-            callback.status(VoiceIO.Input.MODEL_UNSUPPORTED, "On-device speech recognition needs Android 12 or later.");
+            callback.status(VoiceIO.Input.MODEL_UNSUPPORTED, noRecognizerNotice());
             return;
         }
         input.checkModel(lang, new VoiceIO.Input.ModelCallback() {
@@ -657,7 +663,7 @@ final class VoiceController {
         stopListening();
         ++speechGeneration;
         output.stop();
-        reading = false; state = VoiceTurns.State.THINKING; notice = ""; partial = "";
+        reading = false; state = VoiceTurns.State.THINKING; notice = ""; partial = ""; caption = "";
         render();
     }
 
