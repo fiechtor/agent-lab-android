@@ -71,8 +71,15 @@ public class MainActivity extends Activity {
     private TextView askCountdown;
     private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
     private LinearLayout todoBox;
-    private Intent pendingLaunchIntent;
-    private boolean pendingLaunchInitial;
+    private final Launch.Pending<PendingIntentItem> pendingLaunches=new Launch.Pending<>();
+    private boolean launchProcessed;
+    private boolean drainingPendingLaunches;
+    private static final String STATE_LAUNCH_PROCESSED="nl.fiechtor.agent.LAUNCH_PROCESSED",STATE_PENDING_LAUNCHES="nl.fiechtor.agent.PENDING_LAUNCHES",STATE_PENDING_INITIALS="nl.fiechtor.agent.PENDING_INITIALS";
+    private static final class PendingIntentItem {
+        final Intent intent;
+        final boolean initial;
+        PendingIntentItem(Intent intent,boolean initial){this.intent=intent;this.initial=initial;}
+    }
     private boolean userPresentRegistered;
     private final java.util.concurrent.ExecutorService shortcutExecutor=java.util.concurrent.Executors.newSingleThreadExecutor();
     private SessionRuntime pendingWakeRuntime;
@@ -140,20 +147,52 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
-        if(isLocked()){
-            Intent launch=getIntent();
-            pendingLaunchIntent=launch==null?null:new Intent(launch);
-            pendingLaunchInitial=true;
-            showChat();
-        }else{
-            boolean handled=handleIncomingLaunch(getIntent(),true);
-            if(!handled){
-                openCurrentSelection();
-                showChat();
-                if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
+        launchProcessed=false;
+        boolean restoredPending=false;
+        if(b!=null){
+            launchProcessed=b.getBoolean(STATE_LAUNCH_PROCESSED,false);
+            ArrayList<Intent> savedPending=b.getParcelableArrayList(STATE_PENDING_LAUNCHES);
+            boolean[] savedInitials=b.getBooleanArray(STATE_PENDING_INITIALS);
+            if(savedPending!=null&&!savedPending.isEmpty()){
+                for(int i=0;i<savedPending.size();i++){
+                    boolean initial=savedInitials!=null&&i<savedInitials.length&&savedInitials[i];
+                    pendingLaunches.add(new PendingIntentItem(savedPending.get(i),initial));
+                }
+                restoredPending=true;
             }
         }
+        Intent launch=getIntent();
+        boolean replay=Launch.replayBlocked(launchedFromHistory(launch),launchProcessed);
+        if(!replay&&!restoredPending&&launch!=null)pendingLaunches.add(new PendingIntentItem(new Intent(launch),true));
+        if(isLocked()){
+            setIntent(cleanIntent());
+            showChat();
+        }else{
+            boolean handled=!pendingLaunches.isEmpty()&&drainPendingLaunches();
+            if(!handled){openCurrentSelection();showChat();}
+            setIntent(cleanIntent());
+            launchProcessed=true;
+        }
         scheduleShortcuts();
+    }
+    private static boolean launchedFromHistory(Intent intent){
+        return intent!=null&&(intent.getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0;
+    }
+    @Override protected void onSaveInstanceState(Bundle outState){
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_LAUNCH_PROCESSED,launchProcessed);
+        List<PendingIntentItem> items=pendingLaunches.snapshot();
+        if(!items.isEmpty()){
+            ArrayList<Intent> intents=new ArrayList<>();
+            boolean[] initials=new boolean[items.size()];
+            for(int i=0;i<items.size();i++){
+                PendingIntentItem item=items.get(i);
+                intents.add(item.intent);
+                initials[i]=item.initial;
+            }
+            outState.putParcelableArrayList(STATE_PENDING_LAUNCHES,intents);
+            outState.putBooleanArray(STATE_PENDING_INITIALS,initials);
+        }
     }
     private boolean isLocked(){
         android.app.KeyguardManager km=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
@@ -170,24 +209,36 @@ public class MainActivity extends Activity {
         if(store==null)return;
         refreshFilesAccessUi();
         sessions.setAppVisible(true);
-        boolean handledPending=drainPendingLaunch();
+        boolean handledPending=drainPendingLaunches();
         if(!handledPending){
             if(!settings&&(runtime==null||runtime.closed)){
                 openCurrentSelection();
                 if(runtime!=null||chatList==null)showChat();
             }else if(!settings&&runtime!=null)sessions.setLooking(runtime);
         }
+        launchProcessed=true;
         if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
         Store.Profile active=store.activeProfile();
         if(active!=null)copyOutboxFor(active.id,false);
         askNotificationOnce();
     }
-    private boolean drainPendingLaunch(){
-        if(isLocked()||pendingLaunchIntent==null||store==null)return false;
-        Intent launch=pendingLaunchIntent;
-        pendingLaunchIntent=null;
-        boolean initial=pendingLaunchInitial;
-        pendingLaunchInitial=false;
+    private boolean drainPendingLaunches(){
+        if(isLocked()||store==null||drainingPendingLaunches)return false;
+        drainingPendingLaunches=true;
+        boolean handled=false;
+        try{
+            while(!isLocked()&&!pendingLaunches.isEmpty()){
+                if(pendingWakePrompt!=null)break;
+                PendingIntentItem item=pendingLaunches.poll();
+                if(item==null)break;
+                launchProcessed=true;
+                if(processOneIntent(item.intent,item.initial))handled=true;
+            }
+        }finally{drainingPendingLaunches=false;}
+        return handled;
+    }
+    private boolean processOneIntent(Intent launch,boolean initial){
+        if(launch==null)return false;
         if(isShareAction(launch.getAction())){
             if(initial){openCurrentSelection();showChat();}
             handleShareIntent(launch);
@@ -213,6 +264,7 @@ public class MainActivity extends Activity {
             String prompt=pendingWakePrompt;
             clearPendingWakePrompt();
             if(composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
+            if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
         if(!r.ready)return;
@@ -221,6 +273,7 @@ public class MainActivity extends Activity {
         boolean waited=sessions.submitPrompt(r,prompt);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
+        if(!drainingPendingLaunches)drainPendingLaunches();
     }
     private boolean handleIncomingLaunch(Intent intent,boolean initial){
         if(intent==null||store==null)return false;
@@ -1516,23 +1569,37 @@ public class MainActivity extends Activity {
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);
         if(store==null){setIntent(intent);return;}
+        boolean history=launchedFromHistory(intent);
         if(isLocked()){
-            pendingLaunchIntent=intent==null?null:new Intent(intent);
-            setIntent(intent);
+            if(intent!=null&&!history)pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
+            setIntent(cleanIntent());
             return;
         }
-        if(intent!=null&&isShareAction(intent.getAction())){
+        if(history){
+            setIntent(cleanIntent());
+            return;
+        }
+        if(intent==null)return;
+        if(!pendingLaunches.isEmpty()||pendingWakePrompt!=null||drainingPendingLaunches){
+            pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
+            setIntent(cleanIntent());
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
+        if(isShareAction(intent.getAction())){
             handleShareIntent(intent);
             setIntent(withoutShare(intent));
+            launchProcessed=true;
             return;
         }
         setIntent(intent);
-        if(intent==null)return;
-        handleIncomingLaunch(intent,false);
+        launchProcessed=true;
+        boolean handled=handleIncomingLaunch(intent,false);
+        if(!handled)setIntent(cleanIntent());
     }
     @Override public void onWindowFocusChanged(boolean hasFocus){
         super.onWindowFocusChanged(hasFocus);
-        if(hasFocus&&!isLocked()&&pendingLaunchIntent!=null)onUnlocked();
+        if(hasFocus&&!isLocked()&&(!pendingLaunches.isEmpty()||pendingWakePrompt!=null))onUnlocked();
     }
     @Override protected void onResume(){
         super.onResume();

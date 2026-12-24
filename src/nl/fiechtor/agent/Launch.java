@@ -38,7 +38,26 @@ final class Launch {
         static Request none() { return new Request(Source.NONE, null, null, null, null); }
     }
 
+    // FIFO of launches received while locked or behind a prompt waiting for its engine.
+    // Keeps all entries instead of overwriting the previous launch.
+    static final class Pending<T> {
+        private final ArrayList<T> items = new ArrayList<>();
+
+        void add(T item) { if (item != null) items.add(item); }
+        T poll() { return items.isEmpty() ? null : items.remove(0); }
+        int size() { return items.size(); }
+        boolean isEmpty() { return items.isEmpty(); }
+        List<T> snapshot() { return new ArrayList<>(items); }
+        void clear() { items.clear(); }
+    }
+
     private Launch() {}
+
+    // A task restored from Recents/history or after its original launch was already handled
+    // must not replay that launch's extras.
+    static boolean replayBlocked(boolean launchedFromHistory, boolean savedStateProcessed) {
+        return launchedFromHistory || savedStateProcessed;
+    }
 
     // The token is the only thing that can make internal extras trusted. A public launch action
     // stays public when the token is missing or wrong, even if internal flags were supplied.

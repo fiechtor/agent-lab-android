@@ -39,6 +39,8 @@ public class LaunchTest {
         profileNames();
         shortcuts();
         token();
+        replayPolicy();
+        pendingQueue();
         System.out.println("LaunchTest: " + checks + " checks passed.");
     }
 
@@ -166,5 +168,31 @@ public class LaunchTest {
         check(!Launch.tokenMatches("abcdef", null), "missing candidate token rejected");
         check(!Launch.tokenMatches(null, "abcdef"), "missing expected token rejected");
         check(!Launch.tokenMatches("", ""), "empty token rejected");
+    }
+
+    static void replayPolicy() {
+        check(Launch.replayBlocked(true, false), "launch from Recents/history is not replayed");
+        check(Launch.replayBlocked(false, true), "saved state marking launch processed blocks replay");
+        check(Launch.replayBlocked(true, true), "history and saved state together block replay");
+        check(!Launch.replayBlocked(false, false), "a fresh launch is processed");
+    }
+
+    static void pendingQueue() {
+        Launch.Pending<String> q = new Launch.Pending<>();
+        check(q.isEmpty(), "new queue is empty");
+        q.add("first");
+        q.add("second");
+        q.add("third");
+        q.add(null);
+        equal(3, q.size(), "all locked-screen launches are kept, null ignored");
+        equal(Arrays.asList("first", "second", "third"), q.snapshot(), "snapshot keeps FIFO order without draining");
+        equal(3, q.size(), "snapshot does not clear the queue");
+        equal("first", q.poll(), "poll returns the earliest launch");
+        equal("second", q.poll(), "poll continues in order");
+        equal(1, q.size(), "poll removed one entry");
+        equal(Collections.singletonList("third"), q.snapshot(), "remaining launch survives earlier polls");
+        q.clear();
+        check(q.isEmpty(), "clear empties the queue");
+        equal(null, q.poll(), "poll on empty returns null");
     }
 }
