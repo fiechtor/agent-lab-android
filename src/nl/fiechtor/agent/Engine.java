@@ -287,6 +287,9 @@ final class Engine {
                 copy("ask.js",ask);
                 File sessions=new File(agent,"sessions.js");
                 copy("sessions.js",sessions);
+                boolean builder=Builder.isBuiltinId(cfg.profileId);
+                File builderExt=new File(agent,"builder.js");
+                if(builder)copy("builder.js",builderExt);
                 // The todo extension keeps state and injects reminders, so it is not even loaded without its grant.
                 boolean todoGranted=cfg.tools.contains("todo");
                 File todo=new File(agent,"extensions/todo");
@@ -317,6 +320,7 @@ final class Engine {
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
+                if(builder){cmd.add("-e");cmd.add(builderExt.getPath());}
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);

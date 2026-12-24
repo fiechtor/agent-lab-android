@@ -72,6 +72,31 @@ final class SkillsUi {
             lp.bottomMargin = app.dp(8);
             form.addView(c, lp);
         }
+        List<Store.Skill> pending = library == null ? Collections.<Store.Skill>emptyList() : library.pending();
+        if (!pending.isEmpty()) {
+            app.space(form, 8);
+            form.addView(app.heading("Waiting for approval"));
+            for (Store.Skill skill : pending) {
+                LinearLayout c = app.card();
+                String title = skill.name == null || skill.name.isEmpty() ? "New skill" : skill.name + " update";
+                c.addView(app.text(title, 16, app.WHITE, true));
+                app.space(c, 4);
+                String reason = skill.pendingReason == null || skill.pendingReason.isEmpty()
+                    ? "No reason given." : McpServers.clean(skill.pendingReason);
+                TextView why = app.text(reason, 12, app.MUTED, false);
+                why.setMaxLines(3);
+                why.setEllipsize(TextUtils.TruncateAt.END);
+                c.addView(why);
+                app.space(c, 4);
+                c.addView(app.text("Submitted by the Builder · waiting for your approval", 12, app.AMBER, false));
+                app.space(c, 8);
+                c.addView(app.button("Review", false, () -> app.approvalsUi.showSkillApproval(skill.id)));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.bottomMargin = app.dp(8);
+                form.addView(c, lp);
+            }
+            app.space(form, 8);
+        }
         LinearLayout add = app.row();
         TextView folder = app.button("Add from folder", false, this::pickFolder);
         TextView zip = app.button("Add from zip", false, this::pickZip);

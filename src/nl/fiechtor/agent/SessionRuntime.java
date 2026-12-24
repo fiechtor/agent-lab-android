@@ -500,9 +500,125 @@ final class SessionRuntime {
             handleSessionTool(e.optString("id"), e.optString("placeholder", ""));
             return;
         }
+        if ("input".equals(method) && Builder.TAG.equals(e.optString("title"))) {
+            handleBuilderTool(e.optString("id"), e.optString("placeholder", ""));
+            return;
+        }
         if ("select".equals(method) || "confirm".equals(method) || "input".equals(method) || "editor".equals(method)) {
             if (engine != null) engine.cancelExtension(e.optString("id"));
         }
+    }
+
+    // Builder tool calls: skills are staged and placed off the UI thread, records committed here.
+    // Proposals are validated against the store and kept pending until the owner reviews them.
+    private void handleBuilderTool(final String extensionId, String payloadText) {
+        if (!Builder.isBuiltinId(profileId) || manager.store == null || manager.skills == null) {
+            respondBuilder(extensionId, BuilderTools.error("Only the built-in Builder can use this tool."));
+            return;
+        }
+        final String workspace = engine != null ? engine.workspaceFor(profileId) : null;
+        final String home = engine != null ? engine.homeFor(profileId) : null;
+        final SkillLibrary skills = manager.skills;
+        new Thread(() -> {
+            BuilderTools.Request request;
+            try {
+                request = BuilderTools.parse(payloadText, workspace, home);
+            } catch (Exception ex) {
+                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(builderMessage(ex))));
+                return;
+            }
+            if (!Builder.SUBMIT_SKILL.equals(request.tool)) {
+                manager.main.post(() -> submitBuilderProposal(extensionId, request.reason, request.changes));
+                return;
+            }
+            SkillLibrary.Staged staged;
+            try {
+                staged = skills.stage(request.folder, request.folder.getName());
+            } catch (Exception ex) {
+                final String failure = builderMessage(ex);
+                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                return;
+            }
+            try {
+                skills.checkSubmission(staged);
+            } catch (Exception ex) {
+                new Thread(staged::discard, "builder-skill-discard").start();
+                final String failure = builderMessage(ex);
+                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                return;
+            }
+            manager.main.post(() -> planBuilderSkill(extensionId, staged, request.reason));
+        }, "builder-tool").start();
+    }
+
+    private void planBuilderSkill(final String extensionId, final SkillLibrary.Staged staged, String reason) {
+        if (closed || manager.skills == null) {
+            new Thread(staged::discard, "builder-skill-discard").start();
+            return;
+        }
+        final SkillLibrary.PendingSave save;
+        try {
+            save = manager.skills.planPending("", staged, reason);
+        } catch (Exception ex) {
+            new Thread(staged::discard, "builder-skill-discard").start();
+            respondBuilder(extensionId, BuilderTools.error(builderMessage(ex)));
+            return;
+        }
+        final SkillLibrary skills = manager.skills;
+        new Thread(() -> {
+            String failure = null;
+            try { save.place(); }
+            catch (Exception ex) { failure = builderMessage(ex); }
+            final String placedError = failure;
+            manager.main.post(() -> commitBuilderSkill(extensionId, skills, save, placedError));
+        }, "builder-skill-place").start();
+    }
+
+    private void commitBuilderSkill(final String extensionId, final SkillLibrary skills,
+            final SkillLibrary.PendingSave save, String placedError) {
+        Store.Skill saved = null;
+        String error = placedError;
+        if (error == null) {
+            try { saved = save.commit(); }
+            catch (Exception ex) { error = builderMessage(ex); }
+        }
+        if (saved == null) {
+            new Thread(save::cleanUp, "builder-skill-clean").start();
+            respondBuilder(extensionId, BuilderTools.error(error));
+            return;
+        }
+        String name = save.staged.info.name;
+        manager.syncApprovals();
+        String message = "Submitted skill " + name
+            + " for the owner's approval. It is not available until the owner approves it.";
+        if (save.rejectionNotice != null && !save.rejectionNotice.isEmpty())
+            message += "\n\n" + save.rejectionNotice;
+        respondBuilder(extensionId, BuilderTools.ok(message));
+    }
+
+    private void submitBuilderProposal(final String extensionId, String reason, List<?> changes) {
+        if (closed || manager.store == null) return;
+        try {
+            Proposals.Proposal proposal = Proposals.create(manager.store, reason, changes);
+            manager.store.addProposal(proposal);
+            manager.syncApprovals();
+            respondBuilder(extensionId, BuilderTools.ok("Proposed " + proposal.changes.size()
+                + " change" + (proposal.changes.size() == 1 ? "" : "s")
+                + " for the owner's review. Nothing is applied until the owner accepts them."));
+        } catch (Exception ex) {
+            respondBuilder(extensionId, BuilderTools.error(builderMessage(ex)));
+        }
+    }
+
+    private void respondBuilder(String extensionId, String answer) {
+        if (closed || engine == null) return;
+        engine.respondExtension(extensionId, answer);
+    }
+
+    private static String builderMessage(Throwable ex) {
+        String message = ex == null ? null : ex.getMessage();
+        return message == null || message.trim().isEmpty()
+            ? (ex == null ? "The Builder request failed." : ex.getClass().getSimpleName()) : message;
     }
 
     // Reads this runtime's profile session files off the UI thread and answers through this engine.

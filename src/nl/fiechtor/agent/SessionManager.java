@@ -48,6 +48,7 @@ final class SessionManager {
     }
 
     private final LinkedHashMap<String,SessionRuntime> runtimes = new LinkedHashMap<>();
+    private final HashSet<String> shownApprovals = new HashSet<>();
     private final RunQueue queue = new RunQueue();
     private final HashMap<String,ShownConfirm> shownConfirm = new HashMap<>();
     private final HashMap<String,ShownAsk> shownAsk = new HashMap<>();
@@ -85,6 +86,33 @@ final class SessionManager {
             this.store = store;
             storeLoaded = loaded;
             skills = new SkillLibrary(this.store, new File(app.getFilesDir(), "skills"));
+        }
+        syncApprovals();
+    }
+
+    // Keeps one notification for each pending skill submission and Builder proposal.
+    void syncApprovals() {
+        if (store == null || notifier == null) return;
+        LinkedHashMap<String,Runnable> wanted = new LinkedHashMap<>();
+        for (Store.Skill s : store.skills) {
+            if (!s.pending()) continue;
+            final String id = s.id, name = s.name == null ? "" : s.name, reason = s.pendingReason == null ? "" : s.pendingReason;
+            wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason));
+        }
+        for (Proposals.Proposal p : store.proposals) {
+            final String id = p.id, reason = p.reason == null ? "" : p.reason;
+            final int count = p.changes.size();
+            wanted.put("p:" + id, () -> notifier.showProposalApproval(id, count, reason));
+        }
+        for (String key : new ArrayList<>(shownApprovals)) {
+            if (wanted.containsKey(key)) continue;
+            notifier.cancelApproval(key.substring(0, 1), key.substring(2));
+            shownApprovals.remove(key);
+        }
+        for (Map.Entry<String,Runnable> entry : wanted.entrySet()) {
+            if (shownApprovals.contains(entry.getKey())) continue;
+            entry.getValue().run();
+            shownApprovals.add(entry.getKey());
         }
     }
 
