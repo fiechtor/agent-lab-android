@@ -136,6 +136,18 @@ public class WorkspaceFilesTest {
             equal("second content", new String(Files.readAllBytes(new File(target, "nested/report.txt").toPath()), StandardCharsets.UTF_8),
                 "changed outbox content replaces the old copy");
 
+            Path same = outbox.resolve("same.txt");
+            write(same, "aaaa");
+            Files.setLastModifiedTime(same, FileTime.fromMillis(stamp + 2000));
+            equal(1, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "My Profile"),
+                "new small file copied");
+            write(same, "bbbb");
+            Files.setLastModifiedTime(same, FileTime.fromMillis(stamp + 2000));
+            equal(1, WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "My Profile"),
+                "same-size same-mtime changed file is copied, not skipped");
+            equal("bbbb", new String(Files.readAllBytes(new File(target, "same.txt").toPath()), StandardCharsets.UTF_8),
+                "same-size same-mtime content replaced");
+
             Path badWorkspace = root.resolve("bad-workspace");
             Files.createDirectories(badWorkspace);
             Files.createSymbolicLink(badWorkspace.resolve("outbox"), outside);
@@ -153,10 +165,53 @@ public class WorkspaceFilesTest {
         } finally { deleteTree(root); }
     }
 
+    static void outboxRefusesSymlinkedTargets() throws Exception {
+        Path root = Files.createTempDirectory("agentlab-workspacefiles-symlinks-");
+        try {
+            Path workspace = root.resolve("workspace");
+            write(workspace.resolve("outbox/link/deep/report.txt"), "data");
+            Path docs = root.resolve("Documents");
+            Path target = docs.resolve("AgentLab/Probe");
+            Files.createDirectories(target);
+            Path outside = root.resolve("outside");
+            Files.createDirectories(outside);
+            Files.createSymbolicLink(target.resolve("link"), outside);
+            boolean refused = false;
+            try { WorkspaceFiles.copyOutbox(workspace.toFile(), docs.toFile(), "Probe"); }
+            catch (IOException expected) { refused = true; }
+            check(refused, "symlinked folder under the target is refused");
+            check(!Files.exists(outside.resolve("deep")), "no directory created outside through the target symlink");
+
+            Path fileWorkspace = root.resolve("file-workspace");
+            write(fileWorkspace.resolve("outbox/out.txt"), "new");
+            Path fileDocs = root.resolve("FileDocs");
+            Path fileTarget = fileDocs.resolve("AgentLab/Probe");
+            Files.createDirectories(fileTarget);
+            Path outsideFile = root.resolve("outside-file.txt");
+            write(outsideFile, "secret");
+            Files.createSymbolicLink(fileTarget.resolve("out.txt"), outsideFile);
+            refused = false;
+            try { WorkspaceFiles.copyOutbox(fileWorkspace.toFile(), fileDocs.toFile(), "Probe"); }
+            catch (IOException expected) { refused = true; }
+            check(refused, "symlinked destination file under the target is refused");
+            equal("secret", new String(Files.readAllBytes(outsideFile), StandardCharsets.UTF_8),
+                "refused symlinked destination does not touch the outside file");
+
+            Path linkDocs = root.resolve("LinkDocs");
+            Files.createDirectories(linkDocs);
+            Files.createSymbolicLink(linkDocs.resolve("AgentLab"), outside);
+            refused = false;
+            try { WorkspaceFiles.documentsDir(linkDocs.toFile(), "Probe"); }
+            catch (IOException expected) { refused = true; }
+            check(refused, "symlinked AgentLab folder is refused");
+        } finally { deleteTree(root); }
+    }
+
     public static void main(String[] args) throws Exception {
         namesAndFolders();
         inboxCopiesAndEscapes();
         outboxCopiesAndEscapes();
+        outboxRefusesSymlinkedTargets();
         System.out.println("PASS: " + checks + " checks");
     }
 }

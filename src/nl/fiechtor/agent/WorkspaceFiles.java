@@ -128,11 +128,67 @@ final class WorkspaceFiles {
 
     static File documentsDir(File documentsBase, String profileName) throws IOException {
         if (documentsBase == null) throw new IOException("Documents storage is unavailable.");
-        File dir = new File(new File(documentsBase, "AgentLab"), profileFolderName(profileName));
+        File agentLab = new File(documentsBase, "AgentLab");
+        if (Files.isSymbolicLink(agentLab.toPath()))
+            throw new IOException("Refusing a symlinked shared Documents folder.");
+        File dir = new File(agentLab, profileFolderName(profileName));
+        if (Files.isSymbolicLink(dir.toPath()))
+            throw new IOException("Refusing a symlinked profile Documents folder.");
         String root = documentsBase.getCanonicalPath();
         String canon = dir.getCanonicalPath();
         if (!inside(root, canon)) throw new IOException("The profile documents folder is outside Documents.");
         return new File(canon);
+    }
+
+    private static File ensureDir(File root, String... segments) throws IOException {
+        String rootCanon = root.getCanonicalPath();
+        File cur = root;
+        for (String segment : segments) {
+            if (segment == null || segment.isEmpty() || ".".equals(segment) || "..".equals(segment)
+                || segment.indexOf('/') >= 0 || segment.indexOf('\\') >= 0)
+                throw new IOException("Invalid shared folder name.");
+            File next = new File(cur, segment);
+            if (Files.isSymbolicLink(next.toPath()))
+                throw new IOException("Refusing a symlinked folder in the shared files path.");
+            if (Files.exists(next.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isDirectory(next.toPath(), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("A shared files path is not a folder.");
+            } else {
+                String intended = next.getCanonicalPath();
+                if (!inside(rootCanon, intended))
+                    throw new IOException("A shared files folder is outside the profile documents folder.");
+                if (!next.mkdir() && !next.isDirectory())
+                    throw new IOException("A shared files folder could not be created.");
+            }
+            String canon = next.getCanonicalPath();
+            if (!inside(rootCanon, canon))
+                throw new IOException("A shared files folder is outside the profile documents folder.");
+            cur = next;
+        }
+        return cur;
+    }
+
+    private static boolean sameContents(File a, File b) throws IOException {
+        try (InputStream inA = new BufferedInputStream(new FileInputStream(a));
+             InputStream inB = new BufferedInputStream(new FileInputStream(b))) {
+            byte[] bufA = new byte[8192], bufB = new byte[8192];
+            while (true) {
+                int nA = readFully(inA, bufA), nB = readFully(inB, bufB);
+                if (nA != nB) return false;
+                if (nA <= 0) return true;
+                for (int i = 0; i < nA; i++) if (bufA[i] != bufB[i]) return false;
+            }
+        }
+    }
+
+    private static int readFully(InputStream in, byte[] buf) throws IOException {
+        int off = 0;
+        while (off < buf.length) {
+            int n = in.read(buf, off, buf.length - off);
+            if (n < 0) break;
+            off += n;
+        }
+        return off;
     }
 
     // Copies regular files from outbox/ beneath Documents/AgentLab/<profile>/, keeping folders.
@@ -140,8 +196,9 @@ final class WorkspaceFiles {
     static int copyOutbox(File workspace, File documentsBase, String profileName) throws IOException {
         List<File> files = outboxFiles(workspace);
         if (files.isEmpty()) return 0;
-        File target = documentsDir(documentsBase, profileName);
-        Files.createDirectories(target.toPath());
+        if (documentsBase == null) throw new IOException("Documents storage is unavailable.");
+        if (!documentsBase.isDirectory()) Files.createDirectories(documentsBase.toPath());
+        File target = ensureDir(documentsBase, "AgentLab", profileFolderName(profileName));
         String targetRoot = target.getCanonicalPath();
         Path outRoot = new File(workspace, OUTBOX).toPath();
         int copied = 0;
@@ -149,13 +206,20 @@ final class WorkspaceFiles {
             if (!Files.isRegularFile(src.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
             Path rel = outRoot.relativize(src.toPath());
             if (rel.isAbsolute() || rel.getNameCount() == 0) continue;
-            File dest = new File(target, rel.toString());
-            File parent = dest.getParentFile();
-            if (parent != null) Files.createDirectories(parent.toPath());
+            String[] parts = new String[rel.getNameCount()];
+            for (int i = 0; i < parts.length; i++) parts[i] = rel.getName(i).toString();
+            File parent = target;
+            for (int i = 0; i < parts.length - 1; i++) parent = ensureDir(parent, parts[i]);
+            File dest = new File(parent, parts[parts.length - 1]);
+            if (Files.isSymbolicLink(dest.toPath()))
+                throw new IOException("Refusing a symlinked file in the profile documents folder.");
+            if (Files.exists(dest.toPath(), LinkOption.NOFOLLOW_LINKS)
+                && !Files.isRegularFile(dest.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new IOException("An outbox path conflicts with a folder in the profile documents folder.");
             String canon = dest.getCanonicalPath();
             if (!inside(targetRoot, canon)) throw new IOException("An outbox path tries to leave the profile documents folder.");
             boolean changed = !dest.isFile() || dest.length() != src.length() || dest.lastModified() != src.lastModified();
-            if (!changed) continue;
+            if (!changed && sameContents(src, dest)) continue;
             long mtime = src.lastModified();
             try (InputStream in = new FileInputStream(src)) { AtomicFiles.copy(in, dest); }
             if (mtime > 0) dest.setLastModified(mtime);
