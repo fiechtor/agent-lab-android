@@ -18,6 +18,8 @@ final class Engine {
         void event(JSONObject e);
         void status(String s);
         void failure(String s);
+        // The session's own skill copies, and a chat notice for each that could not be made.
+        void skills(SkillCopies copies);
     }
     static final class Config {
         final String profileId, profileName, provider, base, model, key, systemPrompt, thinking;
@@ -25,6 +27,9 @@ final class Engine {
         final String sessionDir, resumeSession;
         final boolean continueLast;
         McpServers.Setup mcp=new McpServers.Setup();
+        final ArrayList<String> skills=new ArrayList<>();
+        final ArrayList<String> skillIds=new ArrayList<>();
+        final ArrayList<String> skillNotices=new ArrayList<>();
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -39,6 +44,7 @@ final class Engine {
         Config(String p,String b,String m,String k) { this("", "", p, b, m, k, Store.DEFAULT_PROMPT, Store.DEFAULT_THINKING); }
     }
     private static final Object PACK_LOCK=new Object();
+    private static boolean sweptSkillCopies;
     private final Context app;
     private final Listener listener;
     private volatile Process process;
@@ -123,6 +129,12 @@ final class Engine {
                 copy("engine/package/"+name,new File(prefix,"share/pi-bolt/"+name));
             }
             put(marker,stamp);
+        }
+        // Copies left by sessions of an earlier app process. Done once, before this process makes any.
+        if(!sweptSkillCopies){
+            File[] profiles=new File(data,"files/profiles").listFiles();
+            if(profiles!=null)for(File profile:profiles)Quarantine.deleteTree(new File(profile,"skills"));
+            sweptSkillCopies=true;
         }
         dns();
     }
@@ -258,6 +270,7 @@ final class Engine {
     }
     void start(Config cfg) {
         new Thread(()->{
+            SkillCopies skills=null;
             try {
                 prepare();
                 if(closed)return;
@@ -287,6 +300,8 @@ final class Engine {
                     put(phoneList,DroidTools.definitions(app,phoneTools));
                 }
                 configure(agent,cfg);
+                skills=SkillCopies.make(cfg.skills,new File(root,"skills/"+UUID.randomUUID()));
+                listener.skills(skills);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider","lab","--model",cfg.model,
@@ -296,7 +311,9 @@ final class Engine {
                 // --no-extensions turns the built-in MCP client off too. Not trusting the workspace keeps a
                 // .pi/mcp.json that an agent wrote there from being read.
                 if(cfg.mcp.json!=null){cmd.add("-e");cmd.add("builtin:mcp");cmd.add("--no-approve");}
-                cmd.add("--no-skills");cmd.add("--no-prompt-templates");
+                cmd.add("--no-skills");
+                for(String skill:skills.paths){cmd.add("--skill");cmd.add(skill);}
+                cmd.add("--no-prompt-templates");
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
@@ -322,6 +339,8 @@ final class Engine {
                 },"pi-stderr").start();
                 send(object("id","boot","type","get_state"));
                 send(object("id","history","type","get_messages"));
+                // The engine drops a skill it cannot parse without saying so; ask it what it loaded.
+                if(!skills.paths.isEmpty())send(object("id","skills","type","get_commands"));
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
                     String line;
                     while(!closed&&(line=r.readLine())!=null) {
@@ -335,6 +354,7 @@ final class Engine {
                     listener.failure("Pi-Bolt exited ("+exit+"). "+error);
                 }
             }catch(Throwable e){if(!closed)listener.failure(e.getClass().getSimpleName()+": "+e.getMessage());}
+            finally{if(skills!=null)skills.delete();}
         },"pi-rpc").start();
     }
     synchronized void send(JSONObject command) throws IOException {
