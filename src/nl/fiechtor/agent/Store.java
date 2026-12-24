@@ -572,6 +572,8 @@ final class Store {
         readProfileServers(profile);
         Write w = new Write();
         putProfile(w, profile);
+        putGrants(w, profile);
+        putRules(w, profile);
         ArrayList<Profile> all = new ArrayList<>(profiles);
         all.add(profile);
         w.put("profile_ids", joinProfileIds(all));
@@ -685,10 +687,8 @@ final class Store {
     private McpServers.Server stagedServer(String id, String name, String url, Map<String,String> headers) {
         McpServers.Server server = new McpServers.Server(id, McpServers.checkName(name), McpServers.checkUrl(url));
         checkFreeName(server.name, id);
-        for (Map.Entry<String,String> h : headers.entrySet()) {
-            McpServers.checkHeader(h.getKey(), h.getValue());
-            server.headers.put(h.getKey(), h.getValue());
-        }
+        McpServers.checkHeaders(headers);
+        for (Map.Entry<String,String> h : headers.entrySet()) server.headers.put(h.getKey(), h.getValue());
         return server;
     }
     private void putServer(Write w, McpServers.Server server) throws Exception {

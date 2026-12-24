@@ -62,6 +62,7 @@ public class McpTest {
         upgrade();
         storedOtherHeader();
         movedServer();
+        restoredDropsStale();
         renamedByRefresh();
         shownText();
         problems();
@@ -115,6 +116,9 @@ public class McpTest {
         Map<String,String> stored = headers("Authorization", "Bearer old");
         equal(stored, McpServers.parseHeaders("\n Authorization : " + McpServers.KEPT + " \n", stored), "kept value");
         equal(headers("authorization", "Basic a:b"), McpServers.parseHeaders("authorization: Basic a:b", null), "any case");
+        String duplicate = refused(() -> McpServers.checkHeaders(headers("Authorization", "a", "authorization", "b")),
+            "case-variant duplicate refused");
+        check(duplicate.contains("twice"), "says the header is there twice: " + duplicate);
         for (String other : new String[]{"X-Api-Key: k", "Cookie: a=b", "Authorization: a\nX-Key: b", "Proxy-Authorization: x"})
             check(refused(() -> McpServers.parseHeaders(other, null), "only Authorization: " + other).contains("redirects"), "says why");
         refused(() -> McpServers.parseHeaders("Other: " + McpServers.KEPT, stored), "kept value needs a stored one");
@@ -143,6 +147,9 @@ public class McpTest {
         equal(7, p.skipped.size(), "the rest are reported: " + p.skipped);
         for (String line : p.skipped) check(!line.contains("secret") && !line.contains("TOKEN"), "no values in " + line);
         check(p.skipped.toString().contains("keyed: Only the Authorization header"), "another header is refused with the reason");
+        McpServers.Pasted duplicate = McpServers.parsePaste("{\"mcpServers\":{\"d\":{\"url\":\"https://a/mcp\",\"headers\":{\"Authorization\":\"Bearer a\",\"authorization\":\"Bearer b\"}}}}");
+        equal(0, duplicate.servers.size(), "case-variant duplicate Authorization is refused");
+        check(duplicate.skipped.get(0).contains("twice"), "paste says the header is there twice: " + duplicate.skipped);
         refused(() -> McpServers.parsePaste("{\"servers\":{}}"), "needs mcpServers");
         refused(() -> McpServers.parsePaste("not json"), "needs JSON");
     }
@@ -176,6 +183,7 @@ public class McpTest {
         McpServers.Setup bad = McpServers.setup(Arrays.asList(a), Arrays.asList("mcp__ha__on"));
         check(bad.json == null && bad.env.isEmpty() && bad.notices.size() == 1 && bad.notices.get(0).contains("ha"),
             "a stored address outside the rule is not used and is named");
+        check(bad.servers.isEmpty(), "a skipped server is not recorded as used by the session");
         a.url = "http://10.0.0.2/mcp";
         a.keyError = true;
         equal(1, McpServers.setup(Arrays.asList(a), Arrays.asList("mcp__ha__on")).notices.size(), "unreadable token is reported");
@@ -317,11 +325,40 @@ public class McpTest {
         check(!latest.is("a", first) && latest.is("a", second) && latest.is("b", other), "only the latest request saves");
     }
 
+    static void restoredDropsStale() throws Exception {
+        Bytes bytes = new Bytes();
+        Secrets secrets = new Secrets();
+        Store store = load(bytes, secrets);
+        Store.Provider provider = store.addProvider("Custom", "https://api.example.com/v1", "k");
+        Store.Profile profile = store.addProfile("P", "", provider.id, "m", "medium", null);
+        McpServers.Server server = store.addServer("ha", "https://a/mcp", headers("Authorization", "t"));
+        store.setServerTools(server.id, tools("on", "asktool"));
+        store.setProfileServers(profile.id, Arrays.asList(server.id));
+        store.setGrants(profile.id, headers("mcp__ha__on", "allow", "mcp__ha__asktool", "ask"));
+        store.addRule(profile.id, "mcp__ha__asktool", headers("name", "\"lamp\""));
+
+        store.removeProfile(profile.id);
+        store.setServerTools(server.id, tools());
+        Store.Profile back = store.restoreProfile(profile.id, "P", "", provider.id, "m", "medium");
+        equal(null, back.grants.get("mcp__ha__on"), "a dropped tool loses its grant on restore");
+        equal(0, back.rules.size(), "and its rule");
+
+        store.removeProfile(profile.id);
+        store.setServerTools(server.id, tools("on", "asktool"));
+        Store.Profile again = store.restoreProfile(profile.id, "P", "", provider.id, "m", "medium");
+        equal(null, again.grants.get("mcp__ha__on"), "a stashed grant does not return with the tool");
+        equal(null, again.grants.get("mcp__ha__asktool"), "nor an Ask grant");
+        equal(0, again.rules.size(), "nor a stashed rule");
+    }
+
     static void shownText() {
         equal("delete all", McpServers.clean("\u202edelete\n\u2066all\u200f\u0007"), "bidi and control characters go");
         equal("café 🙂", McpServers.clean("café 🙂"), "ordinary text stays");
+        equal("line 1\n\tline 2", McpServers.cleanResult("\u202eline 1\n\tline \u20662\u0007"), "tool results keep line breaks");
         List<String> found = McpServers.startupProblems("MCP servers need attention:\n  ha: failed: bad\u202etext\u001b[2J");
         check(!found.get(0).contains("\u202e") && !found.get(0).contains("\u001b"), "server errors are cleaned");
+        List<String> failed = McpServers.startupProblems("MCP failed to load: bad\u202etext\u001b[2J");
+        check(!failed.get(0).contains("\u202e") && !failed.get(0).contains("\u001b"), "failed-load errors are cleaned");
     }
 
     static void storedOtherHeader() throws Exception {
@@ -329,6 +366,7 @@ public class McpTest {
         Secrets secrets = new Secrets();
         Store store = load(bytes, secrets);
         refused(() -> store.addServer("x", "https://a/mcp", headers("X-Api-Key", "k")), "not saved");
+        refused(() -> store.addServer("dup", "https://a/mcp", headers("Authorization", "a", "authorization", "b")), "duplicate case not saved");
         McpServers.Server saved = store.addServer("ha", "https://a/mcp", headers("Authorization", "Bearer good"));
         store.setServerTools(saved.id, tools("on"));
         // As an earlier build could have stored it, next to a good header.

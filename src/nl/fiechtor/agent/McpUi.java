@@ -139,6 +139,7 @@ final class McpUi {
     }
 
     private void refresh(String id) {
+        if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         McpServers.Server server = app.store.findServer(id);
         if (server == null) return;
         if (server.keyError) { showForm(id, "Enter the header values again first."); return; }
@@ -175,7 +176,7 @@ final class McpUi {
                 catch (Exception ex) { after.done("Could not save the tools: " + ex.getMessage()); return; }
                 String message = "Fetched " + list.size() + " tool" + (list.size() == 1 ? "" : "s") + ". New tools are off until you grant them.";
                 if (lost.isEmpty()) after.done(message);
-                else if (app.isDestroyed()) sessions.restartUsing(id, null);
+                else if (app.isDestroyed() || app.deleting) sessions.restartUsing(id, null);
                 else app.applyServerChange(id, () -> after.done(message));
             });
         }, "mcp-tools").start();
@@ -212,7 +213,7 @@ final class McpUi {
         app.alert("Pasted servers", report.length() == 0 ? "The JSON has no servers." : report.toString().trim());
         final View[] screen = {app.frame};
         for (McpServers.Server s : added) fetch(s, message -> {
-            if (app.isDestroyed()) return;
+            if (app.isDestroyed() || app.deleting) return;
             app.toast(s.name + ": " + message);
             if (app.frame == screen[0]) { app.showSettings(); screen[0] = app.frame; }
         });

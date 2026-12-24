@@ -37,11 +37,21 @@ final class McpServers {
 
     // Server text as shown to the owner: no control, bidi or other invisible characters.
     static String clean(String text) {
+        return clean(text, false);
+    }
+
+    // Tool results keep line breaks and tabs; everything else is cleaned like clean().
+    static String cleanResult(String text) {
+        return clean(text, true);
+    }
+
+    private static String clean(String text, boolean keepLines) {
         if (text == null) return "";
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < text.length(); ) {
             int c = text.codePointAt(i);
             i += Character.charCount(c);
+            if (keepLines && (c == '\n' || c == '\t')) { b.appendCodePoint(c); continue; }
             int type = Character.getType(c);
             if (type == Character.FORMAT || type == Character.SURROGATE) continue;
             if (type == Character.CONTROL || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) b.append(' ');
@@ -189,6 +199,17 @@ final class McpServers {
         }
     }
 
+    // Header names are case-insensitive: Authorization and authorization are the same header.
+    static void checkHeaders(Map<String,String> headers) {
+        if (headers == null) return;
+        HashSet<String> lower = new HashSet<>();
+        for (Map.Entry<String,String> h : headers.entrySet()) {
+            checkHeader(h.getKey(), h.getValue());
+            if (!lower.add(h.getKey().toLowerCase(Locale.ROOT)))
+                throw new IllegalArgumentException("Header " + h.getKey() + " is there twice.");
+        }
+    }
+
     // The form's "Name: value" lines. KEPT stands for the stored value of that header.
     static LinkedHashMap<String,String> parseHeaders(String text, Map<String,String> stored) {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
@@ -233,14 +254,18 @@ final class McpServers {
                 Server server = new Server("", checkName(cleanName(label)), checkUrl((String) entry.get("url")));
                 Object headers = entry.get("headers");
                 if (headers != null && !(headers instanceof Map)) throw new IllegalArgumentException("headers is not an object");
-                if (headers != null) for (Map.Entry<?,?> h : ((Map<?,?>) headers).entrySet()) {
-                    String name = String.valueOf(h.getKey());
-                    if (!(h.getValue() instanceof String)) throw new IllegalArgumentException("header " + name + " is not text");
-                    String value = ((String) h.getValue()).trim();
-                    if (value.startsWith("!") || value.startsWith("$") || value.contains("${"))
-                        throw new IllegalArgumentException("header " + name + " refers to a variable or command; paste the value itself");
-                    checkHeader(name, value);
-                    server.headers.put(name, value);
+                if (headers != null) {
+                    HashSet<String> lower = new HashSet<>();
+                    for (Map.Entry<?,?> h : ((Map<?,?>) headers).entrySet()) {
+                        String name = String.valueOf(h.getKey());
+                        if (!(h.getValue() instanceof String)) throw new IllegalArgumentException("header " + name + " is not text");
+                        String value = ((String) h.getValue()).trim();
+                        if (value.startsWith("!") || value.startsWith("$") || value.contains("${"))
+                            throw new IllegalArgumentException("header " + name + " refers to a variable or command; paste the value itself");
+                        checkHeader(name, value);
+                        if (!lower.add(name.toLowerCase(Locale.ROOT))) throw new IllegalArgumentException("Header " + name + " is there twice.");
+                        server.headers.put(name, value);
+                    }
                 }
                 out.servers.add(server);
             } catch (IllegalArgumentException ex) {
@@ -270,14 +295,14 @@ final class McpServers {
             for (Map.Entry<String,String> t : engineNames(server).entrySet())
                 if (granted.contains(t.getValue())) exposure.put(t.getKey(), "direct");
             if (exposure.isEmpty()) continue;
-            setup.servers.add(server.id);
             String problem = null;
             if (server.keyError) problem = "its stored token is unavailable; enter it again in Settings";
             else try {
                 checkUrl(server.url);
-                for (Map.Entry<String,String> h : server.headers.entrySet()) checkHeader(h.getKey(), h.getValue());
+                checkHeaders(server.headers);
             } catch (IllegalArgumentException e) { problem = e.getMessage(); }
             if (problem != null) { setup.notices.add(notice(server.name, problem)); continue; }
+            setup.servers.add(server.id);
             LinkedHashMap<String,Object> headers = new LinkedHashMap<>();
             for (Map.Entry<String,String> h : server.headers.entrySet()) {
                 // The name is tied to the URL, so a mcp.json rewritten by another session of the
@@ -310,7 +335,7 @@ final class McpServers {
     static List<String> startupProblems(String message) {
         ArrayList<String> out = new ArrayList<>();
         if (message == null) return out;
-        if (message.startsWith("MCP failed to load:")) { out.add(message); return out; }
+        if (message.startsWith("MCP failed to load:")) { out.add(clean(message)); return out; }
         if (!message.startsWith("MCP servers need attention:")) return out;
         for (String line : message.split("\n")) {
             if (!line.startsWith("  ")) continue;
