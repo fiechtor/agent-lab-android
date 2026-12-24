@@ -133,7 +133,7 @@ final class ExtensionsUi {
         final ArrayList<Object[]> fields = new ArrayList<>();
         for (Extensions.Setting setting : manifest.settings) {
             container.addView(app.text(setting.label + (setting.required ? " *" : "")
-                + (newSettingKeys != null && newSettingKeys.contains(setting.key) && setting.required ? " · new, required" : ""),
+                + (newSettingKeys != null && !newSettingKeys.contains(setting.key) && setting.required ? " · new, required" : ""),
                 14, app.WHITE, true));
             if (setting.required) app.space(container, 2);
             String current = values == null ? null : values.get(setting.key);

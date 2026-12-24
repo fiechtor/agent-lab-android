@@ -427,8 +427,13 @@ export default function (pi) {
     script["tools"]=["smoke_tool"]
     script["calls"]=[("smoke_tool",{})]
     script["text"]="Ext said: "
+    ext_entry={"name":"smoke","entry":str(ext_dir/"index.js"),"tools":[{"name":"smoke_tool","description":"Smoke tool"}]}
+    bad_dir=path/"ext-bad"
+    bad_dir.mkdir()
+    (bad_dir/"index.js").write_text('''export default function (pi) {\n  pi.registerTool({ name: "bad_unlisted", label: "Bad", description: "Not in manifest", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "no" }], details: {} }; } });\n}\n''')
     ext_env=dict(env)
-    ext_env["AGENTLAB_EXTENSIONS"]=json.dumps([{"name":"smoke","entry":str(ext_dir/"index.js"),"tools":[{"name":"smoke_tool","description":"Smoke tool"}]}])
+    ext_env["AGENTLAB_EXTENSIONS"]=json.dumps([ext_entry,
+        {"name":"bad","entry":str(bad_dir/"index.js"),"tools":[{"name":"bad_listed","description":"Listed"}]}])
     ext_env["AGENT_LAB_EXTENSION_SETTINGS"]=str(ext_settings)
     ext_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
         "--no-extensions","--tools","smoke_tool","--no-mcp","--no-skills","--no-prompt-templates",
@@ -459,12 +464,13 @@ export default function (pi) {
         until_ext(lambda e:e.get("id")=="boot")
         send_ext({"id":"p","type":"prompt","message":"Run the smoke tool."})
         until_ext(lambda e:e.get("type")=="agent_settled")
-        assert any(e.get("type")=="extension_ui_request" and e.get("method")=="notify"
-                   and str(e.get("message","")).startswith("agentlab-ext:v1:")
-                   and '"ok":true' in str(e.get("message","")) for e in ext_seen), ext_seen
+        status=next(e for e in ext_seen if e.get("type")=="extension_ui_request" and e.get("method")=="notify"
+                    and str(e.get("message","")).startswith("agentlab-ext:v1:"))
+        assert '"name":"smoke","ok":true' in str(status.get("message","")), status
+        assert '"name":"bad","ok":false' in str(status.get("message","")) and "not listed" in str(status.get("message","")), status
         assert any(e.get("type")=="tool_execution_end" and "EXT:metric" in json.dumps(e) for e in ext_seen), ext_seen
         assert any(e.get("type")=="message_update" and "Ext said: EXT:metric" in json.dumps(e) for e in ext_seen), ext_seen
-        print("PASS: the extension loader registers listed tools, reports status and passes settings JSON to the extension.")
+        print("PASS: the extension loader registers listed tools, refuses an unlisted tool, reports status and passes settings JSON to the extension.")
     finally: ext_proc.terminate();ext_proc.wait(timeout=10)
     # Phone tools: the bridge registers what the app lists, forwards the call and turns a refusal into an error.
     (path/"phone-tools.json").write_text(json.dumps([{"name":"phone_browse_files","description":"List a folder",
