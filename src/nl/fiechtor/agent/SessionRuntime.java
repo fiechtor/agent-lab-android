@@ -525,7 +525,16 @@ final class SessionRuntime {
             try {
                 staged = skills.stage(request.folder, request.folder.getName());
             } catch (Exception ex) {
-                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(builderMessage(ex))));
+                final String failure = builderMessage(ex);
+                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                return;
+            }
+            try {
+                skills.checkSubmission(staged);
+            } catch (Exception ex) {
+                new Thread(staged::discard, "builder-skill-discard").start();
+                final String failure = builderMessage(ex);
+                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
                 return;
             }
             manager.main.post(() -> planBuilderSkill(extensionId, staged, request.reason));
