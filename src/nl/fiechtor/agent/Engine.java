@@ -302,7 +302,10 @@ final class Engine {
                 else if(cfg.continueLast)cmd.add("--continue");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 pb.environment().putAll(cfg.mcp.env);
-                if(!phoneTools.isEmpty())pb.environment().put("AGENT_LAB_PHONE_TOOLS",phoneList.getPath());
+                if(!phoneTools.isEmpty()){
+                    pb.environment().put("AGENT_LAB_PHONE_TOOLS",phoneList.getPath());
+                    pb.environment().put("AGENT_LAB_PHONE_EXT",phone.getPath());
+                }
                 listener.status("Starting Pi-Bolt…");
                 Process p=pb.start();
                 synchronized(this){if(closed){p.destroy();return;}process=p;writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));}

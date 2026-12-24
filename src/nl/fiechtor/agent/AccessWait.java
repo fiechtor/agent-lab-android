@@ -65,8 +65,7 @@ final class AccessWait {
         for (Waiter w : waiters) if (host.nowMs() >= w.deadline) late.add(w);
         if (late.isEmpty()) return;
         waiters.removeAll(late);
-        // A dialog whose answer never came must not stop the next call from asking.
-        if (waiters.isEmpty()) asking = null;
+        // Keep asking: the dialog is still on screen, so the next call must not start a second one.
         for (Waiter w : late) {
             String missing = missing(w.access);
             w.done.done(missing == null ? null : error(missing, "Nobody answered the request in time."));
@@ -78,6 +77,17 @@ final class AccessWait {
         for (Waiter w : waiters) if (w.owner == owner) gone.add(w);
         waiters.removeAll(gone);
         for (Waiter w : gone) w.done.done("The call was stopped.");
+    }
+
+    // The activity that could show the request is gone, so no answer will come.
+    void reset() {
+        asking = null;
+        ArrayList<Waiter> gone = new ArrayList<>(waiters);
+        waiters.clear();
+        for (Waiter w : gone) {
+            String missing = missing(w.access);
+            w.done.done(missing == null ? null : error(missing, "Agent Lab was not on screen to ask for it."));
+        }
     }
 
     private String missing(List<String> access) {

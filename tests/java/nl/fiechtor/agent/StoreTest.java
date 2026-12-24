@@ -637,7 +637,14 @@ public class StoreTest {
         equal("{\"a\":1,\"b\":[true,\"x\"]}", Grants.canonical(new LinkedHashMap<String,Object>() {{
             put("b", Arrays.asList(true, "x")); put("a", 1);
         }}), "canonical JSON sorts keys and preserves types");
-        equal("line1\nline2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string");
+        equal("line1line2", Grants.display(Grants.canonical("line1\nline2")), "display unquotes a string and strips controls");
+        equal("line1\nline2", Grants.decode(Grants.canonical("line1\nline2")), "decode keeps exact path characters");
+        equal("abc", Grants.display(Grants.canonical("a\u200Eb\u202Ec\u0007")), "display strips bidi and control characters");
+        equal("abc", Grants.clipForSheet("abc"), "short sheet values are whole");
+        char[] big = new char[Grants.SHEET_MAX_CHARS + 100];
+        Arrays.fill(big, 'x');
+        String clipped = Grants.clipForSheet(new String(big));
+        check(clipped.contains("cut off") && clipped.length() < big.length, "long sheet values are cut with a note");
         equal("Runs without asking when path is “a.txt”", Grants.ruleSentence(new Store.Rule("write", Collections.singletonMap("path", Grants.canonical("a.txt")))), "rule sentence");
         equal("Every write call with path set to “a.txt” will run without asking; unticked arguments can be anything.", Grants.alwaysSentence("write", Collections.singleton("path"), Collections.singletonMap("path", Grants.canonical("a.txt"))), "always sentence");
     }

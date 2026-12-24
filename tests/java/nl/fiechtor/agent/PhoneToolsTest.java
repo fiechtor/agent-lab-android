@@ -67,17 +67,31 @@ public class PhoneToolsTest {
 
     static void wording() {
         equal("Write this file?", PhoneTools.question("phone_write_file", new HashMap<>()), "write");
-        Map<String,String> args = new HashMap<>();
+        Map<String,Object> args = new HashMap<>();
         args.put("mode", "OVERWRITE");
         equal("Overwrite this file?", PhoneTools.question("phone_write_file", args), "overwrite");
         args.put("mode", "append");
         equal("Add to this file?", PhoneTools.question("phone_write_file", args), "append");
         args.clear();
         equal("Delete this file?", PhoneTools.question("phone_delete_file", args), "delete");
-        args.put("recursive", "true");
+        args.put("recursive", Boolean.TRUE);
         equal("Delete this folder and everything in it?", PhoneTools.question("phone_delete_file", args), "recursive delete");
-        args.put("overwrite", "true");
+        args.put("recursive", "true");
+        equal("Delete this file?", PhoneTools.question("phone_delete_file", args), "a string is not recursive");
+        args.clear();
+        args.put("overwrite", Boolean.TRUE);
         equal("Move, replacing what is at the destination?", PhoneTools.question("phone_move_file", args), "replacing move");
+        args.put("overwrite", "true");
+        equal("Move this file?", PhoneTools.question("phone_move_file", args), "a string is not replacing");
+
+        equal(1L, Grants.normalizedArg(1.0d), "whole decimal runs as an integer");
+        equal(1.5d, Grants.normalizedArg(1.5d), "fractional number stays a number when its text matches");
+        equal("0.0000001", Grants.normalizedArg(0.0000001d), "a number whose text differs runs as the sheet shows");
+        equal("true", Grants.normalizedArg("true"), "string stays a string");
+        equal("{\"a\":1}", Grants.normalizedArg(map("a", 1)), "objects run as the JSON the sheet shows");
+        Map<String,Object> normalized = new LinkedHashMap<>();
+        normalized.put("content", Grants.normalizedArg(1.0d));
+        equal("1", Grants.display(Grants.canonicalArgs(normalized).get("content")), "sheet shows 1 for 1.0");
 
         check(PhoneTools.problem(Grants.canonicalArgs(map("path", "/sdcard/Download/a..b"))) == null, "dots in a name are fine");
         check(PhoneTools.problem(Grants.canonicalArgs(map("path", "/sdcard/Download/../DCIM"))) != null, ".. in a path is refused");
@@ -90,7 +104,7 @@ public class PhoneToolsTest {
         Store.Profile p = profile("phone_delete_file", "ask", "phone_read_file", "allow");
         Confirmations c = confirmations();
         c.enqueue(gate("g1", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
-        check(answers.get(0).allow && !c.hasPending(), "the gate does not ask about a granted phone tool");
+        check(!answers.get(0).allow && !c.hasPending(), "the gate never approves a phone tool");
         c.enqueue(gate("g2", "phone_write_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
         check(!answers.get(1).allow, "the gate blocks an ungranted phone tool");
         c.enqueue(gate("g3", "phone_made_up", map()), profile("phone_made_up", "allow"), "/w", "/h", 60);
@@ -112,6 +126,16 @@ public class PhoneToolsTest {
         check(c.hasPending() && answers.isEmpty(), "Ask waits for the owner");
         c.denyAll("stopped");
         check(answers.size() == 2 && !answers.get(0).allow && !answers.get(1).allow && !c.hasPending(), "stop refuses every waiting call");
+
+        c = confirmations();
+        Store.Profile both = profile("phone_delete_file", "ask", "phone_read_file", "allow", "read", "allow");
+        c.enqueue(run("q1", "phone_delete_file", map("path", "/sdcard/a")), both, "/w", "/h", 60);
+        c.enqueue(run("q2", "phone_read_file", map("path", "/sdcard/a")), both, "/w", "/h", 60);
+        c.enqueue(gate("q3", "read", map("path", "x")), both, "/w", "/h", 60);
+        check(c.hasPending() && answers.isEmpty(), "queued calls wait behind Ask");
+        c.denyAll("stopped");
+        check(answers.size() == 3 && !answers.get(0).allow && !answers.get(1).allow && !answers.get(2).allow && !c.hasPending(),
+            "stop refuses queued calls that would have been allowed");
 
         p.rules.add(new Store.Rule("phone_delete_file", new LinkedHashMap<>(Grants.canonicalArgs(map("path", "/sdcard/a")))));
         c = confirmations();
@@ -169,17 +193,35 @@ public class PhoneToolsTest {
         check(done.isEmpty(), "still waiting before the deadline");
         host.now += 1; wait.tick();
         check(done.size() == 1 && done.get(0).contains("in time"), "no answer fails the call");
-        wait.need(a, files, 30, done::add);
-        equal(2, host.requests.size(), "an unanswered request does not stop the next one");
-
         done.clear();
-        wait.need(b, files, 30, e -> done.add("b:" + e));
-        wait.cancel(a);
-        equal(Arrays.asList("The call was stopped."), done, "stopping a session ends only its waits");
-        host.granted.add("files"); done.clear();
+        wait.need(a, files, 30, e -> done.add("late:" + e));
+        equal(Arrays.asList("files"), host.requests, "an unanswered dialog blocks the next request");
+        host.granted.add("files");
         wait.answered();
-        equal(Arrays.asList("b:null"), done, "the other session still gets its answer");
+        equal(Arrays.asList("late:null"), done, "the next waiter shares the outstanding dialog");
+        equal(Arrays.asList("files"), host.requests, "no second dialog is opened");
 
+        host.granted.clear(); host.requests.clear(); done.clear();
+        wait.need(a, files, 30, e -> done.add("a:" + e));
+        wait.cancel(a);
+        equal(Arrays.asList("a:The call was stopped."), done, "stopping a session ends only its waits");
+        done.clear();
+        wait.need(b, sms, 30, e -> done.add("b:" + e));
+        equal(Arrays.asList("files"), host.requests, "cancel keeps the outstanding Android request");
+        host.granted.add("files"); wait.answered();
+        equal(Arrays.asList("files", "sms"), host.requests, "the next request starts after the old dialog closes");
+        host.granted.add("sms"); wait.answered();
+        equal(Arrays.asList("b:null"), done, "the next session gets its answer");
+
+        host.granted.clear(); host.requests.clear(); done.clear();
+        wait.need(a, files, 30, e -> done.add("a:" + e));
+        wait.reset();
+        check(done.size() == 1 && done.get(0).contains("not on screen"), "losing the screen fails the wait");
+        done.clear();
+        wait.need(a, files, 30, e -> done.add("a2:" + e));
+        equal(2, host.requests.size(), "reset clears the outstanding request");
+
+        wait.reset();
         host.granted.clear(); host.canRequest = false; done.clear();
         wait.need(a, files, 30, done::add);
         check(done.get(0).contains("could not ask"), "no screen to ask with");

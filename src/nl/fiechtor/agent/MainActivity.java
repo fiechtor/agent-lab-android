@@ -1157,7 +1157,7 @@ public class MainActivity extends Activity {
     }
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
         PhoneTools.Tool phone=PhoneTools.tool(g.tool);
-        String title=phone!=null?PhoneTools.question(g.tool,g.displayArgs)
+        String title=phone!=null?PhoneTools.question(g.tool,g.phoneArgs!=null?g.phoneArgs:g.displayArgs)
             :"Allow "+mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool)+"?";
         sheet.addView(text(title,20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
@@ -1167,7 +1167,7 @@ public class MainActivity extends Activity {
         if(phone!=null)keys.sort(Comparator.comparingInt(k->{int i=phone.mainArgs.indexOf(k);return i<0?phone.mainArgs.size():i;}));
         for(String key:keys){
             boolean main=phone==null||phone.mainArgs.contains(key);
-            String shown=g.displayArgs.get(key);
+            String shown=Grants.clipForSheet(g.displayArgs.get(key));
             sheet.addView(text(key,11,MUTED,true));space(sheet,4);
             TextView value=text(shown.isEmpty()?"(empty)":shown,phone==null?16:main?19:13,main?WHITE:MUTED,false);
             value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
@@ -1191,7 +1191,7 @@ public class MainActivity extends Activity {
         for(Map.Entry<String,String> entry:g.canonicalArgs.entrySet()){
             final String key=entry.getKey();
             CheckBox box=new CheckBox(this);
-            box.setText(key+" = "+oneLine(Grants.display(entry.getValue()),100));
+            box.setText(key+" = "+oneLine(Grants.clipForSheet(Grants.display(entry.getValue())),100));
             box.setTextSize(14);box.setTextColor(WHITE);box.setChecked(pickedArgs.contains(key));
             box.setOnCheckedChangeListener((v,on)->{
                 if(on)pickedArgs.add(key);else pickedArgs.remove(key);
@@ -1404,7 +1404,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy(){
         sessions.detachObserver(sessionObserver);
-        if(sessions.phoneScreen.screen==this)sessions.phoneScreen.screen=null;
+        if(sessions.phoneScreen.screen==this){sessions.phoneScreen.screen=null;sessions.phoneAccess.reset();}
         uiHandler.removeCallbacks(confirmTickRunnable);
         uiHandler.removeCallbacks(askTickRunnable);
         resetConfirmUiState();

@@ -58,10 +58,9 @@ final class Confirmations {
         while (!queue.isEmpty()) {
             Request request = queue.poll();
             if (profile == null) { responder.answer(request, false, "No agent profile is active."); continue; }
-            // Phone tools are checked when they run, so the gate only holds back what is not granted.
+            // Phone tools are checked by the bridge when they run; the gate must not approve them.
             if (request.phoneArgs == null && PhoneTools.isPhone(request.tool)) {
-                boolean granted = PhoneTools.tool(request.tool) != null && profile.grants.containsKey(request.tool);
-                responder.answer(request, granted, granted ? null : "This profile is not granted the " + request.tool + " tool.");
+                responder.answer(request, false, "Only Agent Lab's phone bridge may call the " + request.tool + " tool.");
                 continue;
             }
             String pathError;
@@ -117,9 +116,14 @@ final class Confirmations {
         drain();
     }
 
-    // Refuses everything that waits, for a reply the owner stopped.
+    // Refuses everything that waits, for a reply the owner stopped. Queued calls must not be
+    // auto-allowed by drain() while the owner is stopping.
     void denyAll(String reason) {
-        while (pending != null) deny(reason);
+        String why = reason == null || reason.isEmpty() ? DENY_REASON : reason;
+        Request request = pending;
+        pending = null;
+        if (request != null) responder.answer(request, false, why);
+        while (!queue.isEmpty()) responder.answer(queue.poll(), false, why);
     }
 
     void clear() {
