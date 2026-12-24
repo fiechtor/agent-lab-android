@@ -20,6 +20,8 @@ final class Confirmations {
         final LinkedHashMap<String,String> canonicalArgs, displayArgs;
         // Set for a phone tool the app is about to run, null for the gate's question about a call.
         final Map<String,Object> phoneArgs;
+        // The notification, event or contact checked before asking; null for other tools.
+        final PhoneTargets.Target phoneTarget;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
             this(id, tool, canonicalArgs, displayArgs, null, null, null);
         }
@@ -32,7 +34,11 @@ final class Confirmations {
         }
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs,
                 Map<String,Object> phoneArgs, String guardRuleId, String guardReason) {
-            this.id = id; this.tool = tool; this.phoneArgs = phoneArgs;
+            this(id, tool, canonicalArgs, displayArgs, phoneArgs, guardRuleId, guardReason, null);
+        }
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs,
+                Map<String,Object> phoneArgs, String guardRuleId, String guardReason, PhoneTargets.Target phoneTarget) {
+            this.id = id; this.tool = tool; this.phoneArgs = phoneArgs; this.phoneTarget = phoneTarget;
             this.canonicalArgs = canonicalArgs == null ? new LinkedHashMap<String,String>() : canonicalArgs;
             this.displayArgs = displayArgs == null ? new LinkedHashMap<String,String>() : displayArgs;
             this.guardRuleId = guardRuleId; this.guardReason = guardReason;

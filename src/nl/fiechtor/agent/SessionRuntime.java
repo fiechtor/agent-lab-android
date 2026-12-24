@@ -214,8 +214,16 @@ final class SessionRuntime {
             new Thread(() -> {
                 String text;
                 boolean ok = true;
-                try { text = DroidTools.call(manager.app, request.tool, request.phoneArgs); }
-                catch (Throwable e) { ok = false; text = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+                try {
+                    Map<String,Object> callArgs = request.phoneArgs;
+                    if (request.phoneTarget != null) {
+                        PhoneTargets.Result now = PhoneTargets.resolve(request.tool, request.phoneArgs, DroidTools.source(manager.app));
+                        if (now.error != null || now.target == null || !now.target.snapshot.equals(request.phoneTarget.snapshot))
+                            throw new Exception(PhoneTargets.changedMessage(request.tool, now));
+                        if (now.target.callArgs != null) callArgs = now.target.callArgs;
+                    }
+                    text = DroidTools.call(manager.app, request.tool, callArgs);
+                } catch (Throwable e) { ok = false; text = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
                 final boolean done = ok;
                 final String result = PhoneTools.clip(text);
                 manager.main.post(() -> { if (!closed && ready) answerPhone(request.id, done, result); });
@@ -420,6 +428,40 @@ final class SessionRuntime {
                 String workspace = engine != null ? engine.workspaceFor(profileId) : null;
                 String home = engine != null ? engine.homeFor(profileId) : null;
                 int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
+                PhoneTools.Tool phoneTool = phone ? PhoneTools.tool(tool) : null;
+                if (phoneTool != null && PhoneTargets.needsTarget(tool) && profile != null && profile.grants.containsKey(tool)) {
+                    final String reqId = requestId, toolName = tool;
+                    final LinkedHashMap<String,String> canonicalArgs = canonical, displayArgs = display;
+                    final Map<String,Object> args = phoneArgs;
+                    final String ruleId = guardRuleId, ruleReason = guardReason, ws = workspace, homeDir = home;
+                    final int timeoutSec = timeout, run = runNumber;
+                    manager.needAccess(this, phoneTool.access, timeout, error -> {
+                        if (closed || !ready) return;
+                        if (error != null) { answerPhone(reqId, false, error); return; }
+                        new Thread(() -> {
+                            PhoneTargets.Result result;
+                            try { result = PhoneTargets.resolve(toolName, args, DroidTools.source(manager.app)); }
+                            catch (Throwable ex) {
+                                result = PhoneTargets.Result.error("The details of the call could not be read: "
+                                    + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()));
+                            }
+                            final PhoneTargets.Result resolved = result;
+                            manager.main.post(() -> {
+                                if (closed || !ready) return;
+                                if (!running || stopping || run != runNumber) { answerPhone(reqId, false, "The owner stopped this reply."); return; }
+                                if (resolved.error != null || resolved.target == null) {
+                                    answerPhone(reqId, false, resolved.error == null ? "The target could not be found." : resolved.error);
+                                    return;
+                                }
+                                Store.Profile current = manager.store == null ? null : manager.store.findProfile(profileId);
+                                LinkedHashMap<String,String> shown = PhoneTargets.displayArgs(displayArgs, resolved.target);
+                                confirmations.enqueue(new Confirmations.Request(reqId, toolName, canonicalArgs, shown, args, ruleId, ruleReason, resolved.target), current, ws, homeDir, timeoutSec);
+                                manager.confirmationChanged(SessionRuntime.this);
+                            });
+                        }, "phone-target").start();
+                    });
+                    return;
+                }
                 confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display, phoneArgs, guardRuleId, guardReason), profile, workspace, home, timeout);
                 manager.confirmationChanged(this);
                 return;
