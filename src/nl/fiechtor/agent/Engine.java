@@ -25,6 +25,9 @@ final class Engine {
         final String sessionDir, resumeSession;
         final boolean continueLast;
         McpServers.Setup mcp=new McpServers.Setup();
+        final ArrayList<String> skills=new ArrayList<>();
+        final ArrayList<String> skillIds=new ArrayList<>();
+        final ArrayList<String> skillNotices=new ArrayList<>();
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -282,7 +285,9 @@ final class Engine {
                 // --no-extensions turns the built-in MCP client off too. Not trusting the workspace keeps a
                 // .pi/mcp.json that an agent wrote there from being read.
                 if(cfg.mcp.json!=null){cmd.add("-e");cmd.add("builtin:mcp");cmd.add("--no-approve");}
-                cmd.add("--no-skills");cmd.add("--no-prompt-templates");
+                cmd.add("--no-skills");
+                for(String skill:cfg.skills){cmd.add("--skill");cmd.add(skill);}
+                cmd.add("--no-prompt-templates");
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());

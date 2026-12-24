@@ -33,8 +33,9 @@ final class SessionRuntime {
     boolean lastRunFailed;
     boolean configStale;
     private Engine.Config config;
-    // MCP servers this session started without. Kept apart so loading the history keeps them.
+    // MCP servers and skills this session started without. Kept apart so loading the history keeps them.
     private final ArrayList<String> mcpNotices = new ArrayList<>();
+    private final ArrayList<String> skillNotices = new ArrayList<>();
     private Engine engine;
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
@@ -60,6 +61,7 @@ final class SessionRuntime {
     }
 
     boolean usesServer(String serverId) { return config.mcp.servers.contains(serverId); }
+    boolean usesSkill(String skillId) { return config != null && config.skillIds.contains(skillId); }
 
     void start() {
         starting = true;
@@ -80,6 +82,7 @@ final class SessionRuntime {
         });
         engine = started;
         for (String notice : config.mcp.notices) addMcpNotice(notice);
+        for (String notice : config.skillNotices) addSkillNotice(notice);
         started.start(config);
         manager.main.postDelayed(() -> {
             if (closed || !starting) return;
@@ -434,6 +437,12 @@ final class SessionRuntime {
         appendEntry("Error", text);
     }
 
+    private void addSkillNotice(String text) {
+        if (skillNotices.contains(text)) return;
+        skillNotices.add(text);
+        appendEntry("Error", text);
+    }
+
     private void loadHistory(JSONArray messages) {
         if (messages == null || running || queued) return;
         ArrayList<Entry> loaded = new ArrayList<>();
@@ -457,6 +466,7 @@ final class SessionRuntime {
         entries.clear();
         entries.addAll(loaded);
         for (String notice : mcpNotices) appendEntry("Error", notice);
+        for (String notice : skillNotices) appendEntry("Error", notice);
         streamingIndex = -1;
         manager.notifyRuntime(this);
     }
