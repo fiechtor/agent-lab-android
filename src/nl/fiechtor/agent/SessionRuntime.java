@@ -39,8 +39,10 @@ final class SessionRuntime {
     // MCP servers and skills this session started without. Kept apart so loading the history keeps them.
     private final ArrayList<String> mcpNotices = new ArrayList<>();
     private final ArrayList<String> skillNotices = new ArrayList<>();
+    private final ArrayList<String> extensionNotices = new ArrayList<>();
     private Engine engine;
     private SkillCopies skillCopies;
+    private ExtensionCopies extensionCopies;
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
         this.manager = manager;
@@ -66,6 +68,11 @@ final class SessionRuntime {
 
     boolean usesServer(String serverId) { return config.mcp.servers.contains(serverId); }
     boolean usesSkill(String skillId) { return config != null && config.skillIds.contains(skillId); }
+    boolean usesExtension(String extensionId) {
+        if (config == null || extensionId == null) return false;
+        for (ExtensionLibrary.Runtime ext : config.extensions) if (extensionId.equals(ext.id)) return true;
+        return false;
+    }
 
     void start() {
         starting = true;
@@ -93,10 +100,19 @@ final class SessionRuntime {
                     if (!copies.notices.isEmpty()) manager.notifyRuntime(SessionRuntime.this);
                 });
             }
+            public void extensions(final ExtensionCopies copies) {
+                manager.main.post(() -> {
+                    if (closed) return;
+                    extensionCopies = copies;
+                    for (String notice : copies.notices) addExtensionNotice(McpServers.clean(notice));
+                    if (!copies.notices.isEmpty()) manager.notifyRuntime(SessionRuntime.this);
+                });
+            }
         });
         engine = started;
         for (String notice : config.mcp.notices) addMcpNotice(notice);
         for (String notice : config.skillNotices) addSkillNotice(notice);
+        for (String notice : config.extensionNotices) addExtensionNotice(McpServers.clean(notice));
         started.start(config);
         manager.main.postDelayed(() -> {
             if (closed || !starting) return;
@@ -404,6 +420,17 @@ final class SessionRuntime {
         String method = e.optString("method");
         if ("notify".equals(method)) {
             if (Grants.GATE_READY.equals(e.optString("message"))) { gateReady = true; maybeReady(); }
+            String extPayload = Extensions.statusPayload(e.optString("message"));
+            if (extPayload != null) {
+                List<Extensions.Status> statuses = Extensions.parseStatus(extPayload);
+                boolean failed = false;
+                for (Extensions.Status status : statuses) if (!status.ok) {
+                    addExtensionNotice(McpServers.clean(Extensions.failedNotice(status)));
+                    failed = true;
+                }
+                if (failed) manager.notifyRuntime(this);
+                return;
+            }
             List<String> problems = McpServers.startupProblems(e.optString("message"));
             for (String problem : problems) addMcpNotice(redact(problem));
             if (!problems.isEmpty()) manager.notifyRuntime(this);
@@ -509,8 +536,9 @@ final class SessionRuntime {
         }
     }
 
-    // Builder tool calls: skills are staged and placed off the UI thread, records committed here.
-    // Proposals are validated against the store and kept pending until the owner reviews them.
+    // Builder tool calls: skills and extensions are staged and placed off the UI thread, records
+    // committed here. Extensions also get a draft test run after the owner taps. Proposals are
+    // validated against the store and kept pending until the owner reviews them.
     private void handleBuilderTool(final String extensionId, String payloadText) {
         if (!Builder.isBuiltinId(profileId) || manager.store == null || manager.skills == null) {
             respondBuilder(extensionId, BuilderTools.error("Only the built-in Builder can use this tool."));
@@ -519,6 +547,7 @@ final class SessionRuntime {
         final String workspace = engine != null ? engine.workspaceFor(profileId) : null;
         final String home = engine != null ? engine.homeFor(profileId) : null;
         final SkillLibrary skills = manager.skills;
+        final ExtensionLibrary extensions = manager.extensions;
         new Thread(() -> {
             BuilderTools.Request request;
             try {
@@ -527,27 +556,59 @@ final class SessionRuntime {
                 manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(builderMessage(ex))));
                 return;
             }
-            if (!Builder.SUBMIT_SKILL.equals(request.tool)) {
+            if (Builder.PROPOSE_CHANGES.equals(request.tool)) {
                 manager.main.post(() -> submitBuilderProposal(extensionId, request.reason, request.changes));
                 return;
             }
-            SkillLibrary.Staged staged;
-            try {
-                staged = skills.stage(request.folder, request.folder.getName());
-            } catch (Exception ex) {
-                final String failure = builderMessage(ex);
-                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+            if (Builder.SUBMIT_SKILL.equals(request.tool)) {
+                SkillLibrary.Staged staged;
+                try {
+                    staged = skills.stage(request.folder, request.folder.getName());
+                } catch (Exception ex) {
+                    final String failure = builderMessage(ex);
+                    manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                    return;
+                }
+                try {
+                    skills.checkSubmission(staged);
+                } catch (Exception ex) {
+                    new Thread(staged::discard, "builder-skill-discard").start();
+                    final String failure = builderMessage(ex);
+                    manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                    return;
+                }
+                manager.main.post(() -> planBuilderSkill(extensionId, staged, request.reason));
                 return;
             }
-            try {
-                skills.checkSubmission(staged);
-            } catch (Exception ex) {
-                new Thread(staged::discard, "builder-skill-discard").start();
-                final String failure = builderMessage(ex);
-                manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+            if (Builder.SUBMIT_EXTENSION.equals(request.tool) || Builder.TEST_EXTENSION.equals(request.tool)) {
+                if (extensions == null) {
+                    manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error("The extension store is not ready.")));
+                    return;
+                }
+                ExtensionLibrary.Staged staged;
+                try {
+                    staged = extensions.stage(request.folder);
+                } catch (Exception ex) {
+                    final String failure = builderMessage(ex);
+                    manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                    return;
+                }
+                if (Builder.SUBMIT_EXTENSION.equals(request.tool)) {
+                    try {
+                        extensions.checkSubmission(staged);
+                    } catch (Exception ex) {
+                        new Thread(staged::discard, "builder-ext-discard").start();
+                        final String failure = builderMessage(ex);
+                        manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error(failure)));
+                        return;
+                    }
+                    manager.main.post(() -> planBuilderExtension(extensionId, staged, request.reason));
+                } else {
+                    manager.main.post(() -> promptBuilderExtensionTest(extensionId, staged));
+                }
                 return;
             }
-            manager.main.post(() -> planBuilderSkill(extensionId, staged, request.reason));
+            manager.main.post(() -> respondBuilder(extensionId, BuilderTools.error("Unknown Builder tool.")));
         }, "builder-tool").start();
     }
 
@@ -594,6 +655,119 @@ final class SessionRuntime {
         if (save.rejectionNotice != null && !save.rejectionNotice.isEmpty())
             message += "\n\n" + save.rejectionNotice;
         respondBuilder(extensionId, BuilderTools.ok(message));
+    }
+
+    private void planBuilderExtension(final String extensionId, final ExtensionLibrary.Staged staged, String reason) {
+        if (closed || manager.extensions == null) {
+            new Thread(staged::discard, "builder-ext-discard").start();
+            return;
+        }
+        final ExtensionLibrary.PendingSave save;
+        try {
+            save = manager.extensions.planPending("", staged, reason);
+        } catch (Exception ex) {
+            new Thread(staged::discard, "builder-ext-discard").start();
+            respondBuilder(extensionId, BuilderTools.error(builderMessage(ex)));
+            return;
+        }
+        final ExtensionLibrary extensions = manager.extensions;
+        new Thread(() -> {
+            String failure = null;
+            try { save.place(); }
+            catch (Exception ex) { failure = builderMessage(ex); }
+            final String placedError = failure;
+            manager.main.post(() -> commitBuilderExtension(extensionId, extensions, save, placedError));
+        }, "builder-ext-place").start();
+    }
+
+    private void commitBuilderExtension(final String extensionId, final ExtensionLibrary extensions,
+            final ExtensionLibrary.PendingSave save, String placedError) {
+        Store.Extension saved = null;
+        String error = placedError;
+        if (error == null) {
+            try { saved = save.commit(); }
+            catch (Exception ex) { error = builderMessage(ex); }
+        }
+        if (saved == null) {
+            new Thread(save::cleanUp, "builder-ext-clean").start();
+            respondBuilder(extensionId, BuilderTools.error(error));
+            return;
+        }
+        String name = save.staged.manifest.name;
+        manager.syncApprovals();
+        String message = "Submitted extension " + name
+            + " for the owner's approval. It is not available until the owner approves it.";
+        if (save.rejectionNotice != null && !save.rejectionNotice.isEmpty())
+            message += "\n\n" + save.rejectionNotice;
+        respondBuilder(extensionId, BuilderTools.ok(message));
+    }
+
+    private void promptBuilderExtensionTest(final String builderCallId, final ExtensionLibrary.Staged staged) {
+        if (closed || manager.store == null) {
+            new Thread(staged::discard, "builder-ext-discard").start();
+            return;
+        }
+        final MainActivity activity = manager.activity;
+        if (activity == null || activity.isDestroyed() || activity.deleting || !manager.appVisible()
+                || activity.runtime != this) {
+            new Thread(staged::discard, "builder-ext-discard").start();
+            respondBuilder(builderCallId, BuilderTools.error(
+                "Open the Builder session in Agent Lab so the owner can tap to run the test."));
+            return;
+        }
+        final Extensions.Manifest manifest = staged.manifest;
+        final LinkedHashMap<String,String> hashes = Extensions.fileHashes(staged.dir);
+        final Store.ExtensionTest previous = manager.store.extensionTest(manifest.name);
+        final LinkedHashMap<String,String> stored = manager.store.extensionSettings(manifest.name);
+        final List<Skills.Change> changes = Extensions.changedPaths(
+            previous == null ? Collections.<String,String>emptyMap() : previous.files, hashes);
+        final String settingsJson = Extensions.settingsJson(manifest, stored);
+        final String digest = Extensions.settingsDigest(settingsJson);
+        final boolean settingsChanged = previous != null && !digest.equals(previous.settingsDigest);
+        final LinkedHashMap<String,String> form = Extensions.formValues(manifest, stored);
+        final ExtensionsUi.TestRequest request = new ExtensionsUi.TestRequest(
+            manifest.name, manifest.description, manifest, changes, previous == null, settingsChanged,
+            form, previous == null ? 0 : previous.time, previous != null && previous.passed,
+            previous == null ? "" : previous.summary);
+        activity.extensionsUi.promptTest(request, new ExtensionsUi.TestPrompt() {
+            public void cancel() {
+                new Thread(staged::discard, "builder-ext-discard").start();
+                respondBuilder(builderCallId, BuilderTools.error("The owner cancelled the test run."));
+            }
+            public void run(final Map<String,String> rawValues, final ExtensionsUi.TestResultSink sink) {
+                if (closed || engine == null) {
+                    new Thread(staged::discard, "builder-ext-discard").start();
+                    sink.done(false, "The engine is not running.");
+                    respondBuilder(builderCallId, BuilderTools.error("The engine is not running."));
+                    return;
+                }
+                final LinkedHashMap<String,String> normalized;
+                try {
+                    normalized = Extensions.normalizeValues(manifest, rawValues);
+                    manager.store.setExtensionSettings(manifest.name, normalized);
+                } catch (Exception ex) {
+                    new Thread(staged::discard, "builder-ext-discard").start();
+                    String message = builderMessage(ex);
+                    sink.done(false, message);
+                    respondBuilder(builderCallId, BuilderTools.error(message));
+                    return;
+                }
+                final String testDigest = Extensions.settingsDigest(Extensions.settingsJson(manifest, normalized));
+                engine.testExtension(staged.dir, manifest, normalized, (passed, summary) ->
+                    manager.main.post(() -> {
+                        if (manager.store != null) try {
+                            manager.store.saveExtensionTest(manifest.name, hashes, testDigest, passed, summary,
+                                System.currentTimeMillis());
+                        } catch (RuntimeException ignored) {}
+                        new Thread(staged::discard, "builder-ext-discard").start();
+                        sink.done(passed, summary);
+                        if (closed) return;
+                        respondBuilder(builderCallId, passed
+                            ? BuilderTools.ok("Test passed: " + summary)
+                            : BuilderTools.error("Test failed: " + summary));
+                    }));
+            }
+        });
     }
 
     private void submitBuilderProposal(final String extensionId, String reason, List<?> changes) {
@@ -695,6 +869,12 @@ final class SessionRuntime {
         appendEntry("Error", text);
     }
 
+    private void addExtensionNotice(String text) {
+        if (extensionNotices.contains(text)) return;
+        extensionNotices.add(text);
+        appendEntry("Error", text);
+    }
+
     private void loadHistory(JSONArray messages) {
         if (messages == null || running || queued) return;
         ArrayList<Entry> loaded = new ArrayList<>();
@@ -719,6 +899,7 @@ final class SessionRuntime {
         entries.addAll(loaded);
         for (String notice : mcpNotices) appendEntry("Error", notice);
         for (String notice : skillNotices) appendEntry("Error", notice);
+        for (String notice : extensionNotices) appendEntry("Error", notice);
         streamingIndex = -1;
         manager.notifyRuntime(this);
     }

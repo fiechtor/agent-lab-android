@@ -37,10 +37,11 @@ public class MainActivity extends Activity {
     final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
     static final String EXTRA_PROFILE_ID=Launch.EXTRA_PROFILE_ID,EXTRA_SESSION_PATH=Launch.EXTRA_SESSION_PATH,EXTRA_PROFILE_NAME=Launch.EXTRA_PROFILE_NAME;
-    static final String EXTRA_APPROVAL_SKILL="nl.fiechtor.agent.APPROVAL_SKILL",EXTRA_APPROVAL_PROPOSAL="nl.fiechtor.agent.APPROVAL_PROPOSAL";
+    static final String EXTRA_APPROVAL_SKILL="nl.fiechtor.agent.APPROVAL_SKILL",EXTRA_APPROVAL_PROPOSAL="nl.fiechtor.agent.APPROVAL_PROPOSAL",EXTRA_APPROVAL_EXTENSION="nl.fiechtor.agent.APPROVAL_EXTENSION";
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private final SkillsUi skillsUi=new SkillsUi(this);
+    final ExtensionsUi extensionsUi=new ExtensionsUi(this);
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
@@ -49,7 +50,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs, records;
     Store store;
     SessionManager sessions;
-    private SessionRuntime runtime;
+    SessionRuntime runtime;
     private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
     private String currentSessionPath="";
@@ -155,6 +156,7 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
+        sessions.activity=this;
         sessions.phoneScreen.screen=this;
         voice=new VoiceController(this,new VoiceController.Host(){
             public SessionRuntime currentRuntime(){return runtime;}
@@ -327,6 +329,12 @@ public class MainActivity extends Activity {
                 setIntent(cleanIntent());
                 return true;
             }
+            String approvalExtension=intent.getStringExtra(EXTRA_APPROVAL_EXTENSION);
+            if(approvalExtension!=null&&!approvalExtension.isEmpty()){
+                extensionsUi.showApproval(approvalExtension);
+                setIntent(cleanIntent());
+                return true;
+            }
         }
         boolean launchAction=Launch.ACTION_LAUNCH.equals(action)
             ||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
@@ -474,9 +482,10 @@ public class MainActivity extends Activity {
         if(p==null)return "profile";
         return p.documentsFolder==null||p.documentsFolder.isEmpty()?WorkspaceFiles.profileFolderName(p.name):p.documentsFolder;
     }
-    LinearLayout page(String title,Runnable done){
+    LinearLayout page(String title,Runnable done){return page(title,"Done",done);}
+    LinearLayout page(String title,String doneLabel,Runnable done){
         settings=true;base();sessions.setLooking(null);
-        LinearLayout bar=row();pad(bar,20,16);expand(bar,text(title,22,WHITE,true));bar.addView(button("Done",false,done));root.addView(bar);
+        LinearLayout bar=row();pad(bar,20,16);expand(bar,text(title,22,WHITE,true));bar.addView(button(doneLabel,false,done));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         return form;
     }
@@ -486,7 +495,7 @@ public class MainActivity extends Activity {
     private File indexFile(Store.Profile p){return new File(sessionDir(p),".index");}
     private SessionIndex indexFor(Store.Profile p){return SessionIndex.load(indexFile(p));}
     private void saveIndex(Store.Profile p,SessionIndex index){try{index.save(indexFile(p));}catch(IOException ignored){}}
-    private String date(long time){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(time));}
+    String date(long time){return DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(new Date(time));}
     private SessionRuntime currentConfirmationsRuntime(){return runtime!=null&&!runtime.closed?runtime:null;}
     private Confirmations currentConfirmations(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.confirmations;}
     private Ask currentAsks(){SessionRuntime r=currentConfirmationsRuntime();return r==null?null:r.asks;}
@@ -568,6 +577,21 @@ public class MainActivity extends Activity {
             if(after!=null)after.run();
         });
     }
+    void removeExtensionAndQuarantine(String extensionId,Runnable after){
+        if(deleting){toast("Wait for the change to finish");return;}
+        deleting=true;resetConfirmUiState();
+        sessions.restartUsingExtension(extensionId,()->{
+            String error=null;
+            try{sessions.extensions.remove(extensionId,quarantine);}
+            catch(Exception ex){error=ex.getMessage()==null?"The extension could not be removed.":ex.getMessage();}
+            sessions.syncApprovals();
+            deleting=false;
+            if(runtime==null||runtime.closed)openCurrentSelection();
+            else sessions.focus(runtime);
+            if(error!=null)alert("Extension error",error);
+            if(after!=null)after.run();
+        });
+    }
     interface ProposalDone { void done(String error); }
 
     void applyProposal(final Proposals.Proposal proposal, final Set<Integer> selected, final ProposalDone done) {
@@ -581,17 +605,21 @@ public class MainActivity extends Activity {
         deleting = true; resetConfirmUiState();
         final List<String> deleted = Proposals.deletedProfileIds(store, proposal, effective);
         final List<String> removed = Proposals.removedSkillIds(proposal, effective);
-        closeForProposal(deleted, removed, 0, 0, () -> finishProposalApply(proposal, effective, done));
+        final List<String> removedExtensions = Proposals.removedExtensionIds(proposal, effective);
+        closeForProposal(deleted, removed, removedExtensions, 0, 0, 0, () -> finishProposalApply(proposal, effective, done));
     }
 
     private void closeForProposal(final List<String> deleted, final List<String> removed,
-            final int di, final int ri, final Runnable after) {
+            final List<String> removedExtensions, final int di, final int ri, final int ei, final Runnable after) {
         if (di < deleted.size()) {
             sessions.closeProfile(deleted.get(di), true,
-                () -> closeForProposal(deleted, removed, di + 1, ri, after));
+                () -> closeForProposal(deleted, removed, removedExtensions, di + 1, ri, ei, after));
         } else if (ri < removed.size()) {
             sessions.restartUsingSkill(removed.get(ri),
-                () -> closeForProposal(deleted, removed, di, ri + 1, after));
+                () -> closeForProposal(deleted, removed, removedExtensions, di, ri + 1, ei, after));
+        } else if (ei < removedExtensions.size()) {
+            sessions.restartUsingExtension(removedExtensions.get(ei),
+                () -> closeForProposal(deleted, removed, removedExtensions, di, ri, ei + 1, after));
         } else after.run();
     }
 
@@ -600,7 +628,7 @@ public class MainActivity extends Activity {
         String error = null;
         Proposals.Result result = null;
         try {
-            result = Proposals.apply(store, sessions.skills, quarantine, proposal, effective, (s, profile) -> {
+            result = Proposals.apply(store, sessions.skills, sessions.extensions, quarantine, proposal, effective, (s, profile) -> {
                 Map<String,String> extra = new LinkedHashMap<>();
                 extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
                 extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking);
@@ -666,7 +694,7 @@ public class MainActivity extends Activity {
         Store.Provider provider=store.providerFor(active);
         return provider!=null&&provider.keyError;
     }
-    private void showChat(){
+    void showChat(){
         settings=false;base();
         LinearLayout header=row();pad(header,20,16);
         LinearLayout name=column();
@@ -809,6 +837,7 @@ public class MainActivity extends Activity {
         e.setMinLines(4);e.setMaxLines(10);e.setBackground(shape(PANEL,LINE,10));pad(e,13,12);form.addView(e);space(form,14);return e;
     }
     void hideKeyboard(EditText e){((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(e.getWindowToken(),0);}
+    void hideKeyboardIfAny(){View focus=getCurrentFocus();if(focus!=null)((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(focus.getWindowToken(),0);}
 
     private void pickAttachments(){
         if(deleting){toast("Wait for the deletion to finish");return;}
@@ -1001,6 +1030,8 @@ public class MainActivity extends Activity {
         space(form,24);
         skillsUi.settingsSection(form);
         space(form,24);
+        extensionsUi.settingsSection(form);
+        space(form,24);
         quarantineSection(form);
         space(form,24);form.addView(text("Confirmations",19,WHITE,true));space(form,10);
         LinearLayout confirmCard=card();
@@ -1136,6 +1167,7 @@ public class MainActivity extends Activity {
                     public void status(String msg){}
                     public void failure(String msg){}
                     public void skills(SkillCopies copies){}
+                    public void extensions(ExtensionCopies copies){}
                 });
                 test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
                     if(finished)authTesting=false;
@@ -1160,6 +1192,8 @@ public class MainActivity extends Activity {
         final LinkedHashMap<String,String> grantsDraft=new LinkedHashMap<>(existing==null?Grants.defaultGrants():existing.grants);
         final LinkedHashSet<String> skillDraft=new LinkedHashSet<>();
         if(existing!=null)skillDraft.addAll(existing.skills);
+        final LinkedHashSet<String> extensionDraft=new LinkedHashSet<>();
+        if(existing!=null)extensionDraft.addAll(existing.extensions);
         final LinkedHashSet<String> openAreas=new LinkedHashSet<>();
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"New profile":"Profile",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
@@ -1272,6 +1306,7 @@ public class MainActivity extends Activity {
         for(McpServers.Server server:store.serversFor(existing))serverDraft.add(server.id);
         mcpUi.profileSection(form,grantsDraft,serverDraft,existing);
         skillsUi.profileSection(form,skillDraft,existing);
+        extensionsUi.profileSection(form,grantsDraft,extensionDraft,existing);
         form.addView(button("Save profile",true,()->{
             try{
                 String nm=Store.checkName(name.getText().toString());
@@ -1287,13 +1322,16 @@ public class MainActivity extends Activity {
                     publishGuard();
                     store.setProfileServers(saved.id,serverDraft);
                     store.setProfileSkills(saved.id,skillDraft);
+                    store.setProfileExtensions(saved.id,extensionDraft);
                 }else{
                     boolean grantsChanged=!existing.grants.equals(grantsDraft);
                     for(String oldKey:existing.grants.keySet())if(!grantsDraft.containsKey(oldKey))removedGrant=true;
                     for(String oldSkill:existing.skills)if(!skillDraft.contains(oldSkill))removedGrant=true;
+                    for(String oldExt:existing.extensions)if(!extensionDraft.contains(oldExt))removedGrant=true;
                     store.updateProfile(existing.id,nm,pr,pid,md,th,voiceMode[0],voiceChoice[0],voiceLang[0]);
                     store.setProfileServers(existing.id,serverDraft);
                     store.setProfileSkills(existing.id,skillDraft);
+                    store.setProfileExtensions(existing.id,extensionDraft);
                     if(grantsChanged){
                         LinkedHashMap<String,String> changes=new LinkedHashMap<>(grantsDraft);
                         for(String oldKey:existing.grants.keySet())if(!changes.containsKey(oldKey))changes.put(oldKey,"off");
@@ -1430,7 +1468,7 @@ public class MainActivity extends Activity {
         for(Quarantine.Item item:items){
             LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
             r.addView(text(item.label.isEmpty()?"Untitled":item.label,15,WHITE,true));space(r,3);
-            String kindLabel=Quarantine.KIND_PROFILE.equals(item.kind)?"Profile":Quarantine.KIND_SESSION.equals(item.kind)?"Session":"Skill";
+            String kindLabel=Quarantine.KIND_PROFILE.equals(item.kind)?"Profile":Quarantine.KIND_SESSION.equals(item.kind)?"Session":Quarantine.KIND_EXTENSION.equals(item.kind)?"Extension":"Skill";
             r.addView(text(kindLabel+" · "+date(item.time),12,MUTED,false));space(r,8);
             LinearLayout actions=row();
             actions.addView(button("Restore",false,()->restore(item)));
@@ -1445,6 +1483,7 @@ public class MainActivity extends Activity {
     private void restore(Quarantine.Item item){
         if(Quarantine.KIND_PROFILE.equals(item.kind))restoreProfile(item);
         else if(Quarantine.KIND_SKILL.equals(item.kind))restoreSkill(item);
+        else if(Quarantine.KIND_EXTENSION.equals(item.kind))restoreExtension(item);
         else restoreSession(item);
     }
     private void restoreSkill(Quarantine.Item item){
@@ -1454,6 +1493,16 @@ public class MainActivity extends Activity {
             showSettings();
         }catch(Exception ex){
             alert("Restore error",ex.getMessage()==null?"The skill could not be restored.":ex.getMessage());
+            showSettings();
+        }
+    }
+    private void restoreExtension(Quarantine.Item item){
+        try{
+            Store.Extension ext=sessions.extensions.restore(item,quarantine);
+            toast("Restored extension "+ext.displayName()+" to the shared list");
+            showSettings();
+        }catch(Exception ex){
+            alert("Restore error",ex.getMessage()==null?"The extension could not be restored.":ex.getMessage());
             showSettings();
         }
     }
@@ -2089,6 +2138,7 @@ public class MainActivity extends Activity {
         sessions.setLooking(null);
         sessions.setAppVisible(false);
         sessions.focus(null);
+        if(sessions.activity==this)sessions.activity=null;
         super.onDestroy();
     }
 }

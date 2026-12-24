@@ -358,12 +358,14 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS: todo extension loads and returns details.tasks, ask and session tools bridge to the client and their answers reach the model.")
     finally: proc.terminate();proc.wait(timeout=10)
     # Builder tools: the Builder extension registers its own tools and bridges their calls to the app.
-    script["tools"]=["submit_skill","propose_profile_changes"]
+    script["tools"]=["submit_skill","propose_profile_changes","test_extension","submit_extension"]
     script["calls"]=[("submit_skill",{"path":"draft-skill","reason":"Review this skill"}),
-                     ("propose_profile_changes",{"reason":"Tidy profiles","changes":[{"type":"delete_profile","profile":"Work"}]})]
+                     ("propose_profile_changes",{"reason":"Tidy profiles","changes":[{"type":"remove_skill","skill":"Work"}]}),
+                     ("test_extension",{"path":"draft-ext"}),
+                     ("submit_extension",{"path":"draft-ext","reason":"Review this extension"})]
     script["text"]="Builder said: "
     builder_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
-        "--no-extensions","--tools","submit_skill,propose_profile_changes","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-extensions","--tools","submit_skill,propose_profile_changes,test_extension,submit_extension","--no-mcp","--no-skills","--no-prompt-templates",
         "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/builder.js"),"--system-prompt","Use the Builder tools."]
     builder_proc=subprocess.Popen(builder_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     builder_events=queue.Queue()
@@ -392,17 +394,78 @@ with tempfile.TemporaryDirectory() as tmp:
     try:
         send_builder({"id":"boot","type":"get_state"})
         until_builder(lambda e:e.get("id")=="boot")
-        for prompt in ["Submit a skill.","Propose a change."]:
+        for prompt in ["Submit a skill.","Propose a change.","Test an extension.","Submit an extension."]:
             send_builder({"id":"p","type":"prompt","message":prompt})
             until_builder(lambda e:e.get("type")=="agent_settled")
-        assert len(builder_calls)==2,builder_calls
+        assert len(builder_calls)==4,builder_calls
         assert builder_calls[0]=={"tool":"submit_skill","params":{"path":"draft-skill","reason":"Review this skill"}},builder_calls[0]
         assert builder_calls[1]["tool"]=="propose_profile_changes",builder_calls[1]
-        assert builder_calls[1]["params"]["changes"][0]["type"]=="delete_profile",builder_calls[1]
+        assert builder_calls[1]["params"]["changes"][0]["type"]=="remove_skill",builder_calls[1]
+        assert builder_calls[2]=={"tool":"test_extension","params":{"path":"draft-ext"}},builder_calls[2]
+        assert builder_calls[3]=={"tool":"submit_extension","params":{"path":"draft-ext","reason":"Review this extension"}},builder_calls[3]
         ends=[e for e in builder_seen if e.get("type")=="tool_execution_end"]
-        assert len(ends)==2 and all("BUILDER-OK" in json.dumps(e) for e in ends),ends
-        print("PASS: the Builder extension registers submit_skill and propose_profile_changes and bridges their calls to the app.")
+        assert len(ends)==4 and all("BUILDER-OK" in json.dumps(e) for e in ends),ends
+        print("PASS: the Builder extension registers submit_skill, propose_profile_changes, test_extension and submit_extension and bridges their calls to the app.")
     finally: builder_proc.terminate();builder_proc.wait(timeout=10)
+
+    # Extension loader: loads a copied extension with its settings and tool, after the gate.
+    ext_dir=path/"ext-smoke"
+    ext_dir.mkdir()
+    (ext_dir/"index.js").write_text('''import { readFileSync } from "node:fs";
+let units = "none";
+try { units = JSON.parse(readFileSync(process.env.AGENT_LAB_EXTENSION_SETTINGS, "utf8"))["smoke"]["units"] || "none"; } catch (_e) {}
+export default function (pi) {
+  pi.registerTool({
+    name: "smoke_tool", label: "Smoke", description: "Smoke tool",
+    parameters: { type: "object", properties: {} },
+    async execute() { return { content: [{ type: "text", text: "EXT:" + units }], details: {} }; },
+  });
+}
+''')
+    ext_settings=path/"ext-settings.json"
+    ext_settings.write_text(json.dumps({"smoke":{"units":"metric"}}))
+    script["tools"]=["smoke_tool"]
+    script["calls"]=[("smoke_tool",{})]
+    script["text"]="Ext said: "
+    ext_env=dict(env)
+    ext_env["AGENTLAB_EXTENSIONS"]=json.dumps([{"name":"smoke","entry":str(ext_dir/"index.js"),"tools":[{"name":"smoke_tool","description":"Smoke tool"}]}])
+    ext_env["AGENT_LAB_EXTENSION_SETTINGS"]=str(ext_settings)
+    ext_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+        "--no-extensions","--tools","smoke_tool","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/extloader.js"),"--system-prompt","Use the tool."]
+    ext_proc=subprocess.Popen(ext_cmd,cwd=tmp,env=ext_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    ext_events=queue.Queue()
+    def collect_ext():
+        for l in ext_proc.stdout:
+            try: ext_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        ext_events.put(None)
+    threading.Thread(target=collect_ext,daemon=True).start()
+    def send_ext(x):
+        ext_proc.stdin.write(json.dumps(x)+"\n");ext_proc.stdin.flush()
+    ext_seen=[]
+    def until_ext(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=ext_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+ext_proc.stderr.read())
+            ext_seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-gate:v1":
+                send_ext({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"allow":True})})
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_ext({"id":"boot","type":"get_state"})
+        until_ext(lambda e:e.get("id")=="boot")
+        send_ext({"id":"p","type":"prompt","message":"Run the smoke tool."})
+        until_ext(lambda e:e.get("type")=="agent_settled")
+        assert any(e.get("type")=="extension_ui_request" and e.get("method")=="notify"
+                   and str(e.get("message","")).startswith("agentlab-ext:v1:")
+                   and '"ok":true' in str(e.get("message","")) for e in ext_seen), ext_seen
+        assert any(e.get("type")=="tool_execution_end" and "EXT:metric" in json.dumps(e) for e in ext_seen), ext_seen
+        assert any(e.get("type")=="message_update" and "Ext said: EXT:metric" in json.dumps(e) for e in ext_seen), ext_seen
+        print("PASS: the extension loader registers listed tools, reports status and passes settings JSON to the extension.")
+    finally: ext_proc.terminate();ext_proc.wait(timeout=10)
     # Phone tools: the bridge registers what the app lists, forwards the call and turns a refusal into an error.
     (path/"phone-tools.json").write_text(json.dumps([{"name":"phone_browse_files","description":"List a folder",
         "parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]))
