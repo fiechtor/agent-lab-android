@@ -613,6 +613,7 @@ public class MainActivity extends Activity {
                 String notice=Engine.read(getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
                 notice+="\n\nopensec-pi-todo 2.13.2 (Apache-2.0)\n"+Engine.read(getAssets().open("todo/NOTICE"))
                     +"\n\n"+Engine.read(getAssets().open("todo/LICENSE"));
+                notice+="\n\ncc-safety-net 2.11.0 (MIT)\n"+Engine.read(getAssets().open("ccsn/LICENSE"));
                 new AlertDialog.Builder(this).setTitle("Engine licenses").setMessage(notice).setPositiveButton("Close",null).show();
             }
             catch(Exception e){toast("License files are included in APK assets.");}
@@ -980,6 +981,14 @@ public class MainActivity extends Activity {
             showSettings();
         }catch(IOException ex){alert("Restore error",ex.getMessage());}
     }
+    private void confirmShellGrant(Runnable apply,Runnable redraw){
+        new AlertDialog.Builder(this).setTitle("Grant the shell?")
+            .setMessage("A profile with bash is fully trusted. It can reach the provider key, all app data, shared storage, its own grants and the network. There is no sandbox. The command guard catches plain mistakes only; it is not a security boundary.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Grant bash",(d,w)->{apply.run();redraw.run();})
+            .setOnDismissListener(d->redraw.run())
+            .show();
+    }
     private void renderGrantCards(LinearLayout box,LinkedHashMap<String,String> draft,Store.Profile existing,Set<String> openAreas){
         box.removeAllViews();
         for(String area:Grants.areas()){
@@ -1005,11 +1014,16 @@ public class MainActivity extends Activity {
                 col.addView(text(w==0?"Read":"Write",11,MUTED,false));
                 Switch sw=new Switch(this);sw.setChecked(any);
                 sw.setOnCheckedChangeListener((v,checked)->{
-                    for(Grants.Tool t:list){
-                        if(checked){if(draft.get(t.name)==null)draft.put(t.name,t.defaultLevel());}
-                        else draft.remove(t.name);
-                    }
-                    renderGrantCards(box,draft,existing,openAreas);
+                    boolean addingShell=false;
+                    if(checked)for(Grants.Tool t:list)if(draft.get(t.name)==null&&Grants.BASH.equals(t.name))addingShell=true;
+                    Runnable apply=()->{
+                        for(Grants.Tool t:list){
+                            if(checked){if(draft.get(t.name)==null)draft.put(t.name,t.defaultLevel());}
+                            else draft.remove(t.name);
+                        }
+                    };
+                    if(addingShell)confirmShellGrant(apply,()->renderGrantCards(box,draft,existing,openAreas));
+                    else{apply.run();renderGrantCards(box,draft,existing,openAreas);}
                 });
                 col.addView(sw);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.leftMargin=dp(10);head.addView(col,lp);
@@ -1031,7 +1045,12 @@ public class MainActivity extends Activity {
                         TextView chip=text(labels[i],12,selected?INK:MUTED,true);pad(chip,9,6);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
                         if(selected)chip.setBackground(shape(value==null?MUTED:value.equals(Store.GRANT_ASK)?AMBER:GREEN,0,7));
                         else chip.setBackground(shape(BG,0,7));
-                        chip.setOnClickListener(v->{if(value==null)draft.remove(t.name);else draft.put(t.name,value);renderGrantCards(box,draft,existing,openAreas);});
+                        chip.setOnClickListener(v->{
+                            Runnable apply=()->{if(value==null)draft.remove(t.name);else draft.put(t.name,value);};
+                            if(value!=null&&draft.get(t.name)==null&&Grants.BASH.equals(t.name))
+                                confirmShellGrant(apply,()->renderGrantCards(box,draft,existing,openAreas));
+                            else{apply.run();renderGrantCards(box,draft,existing,openAreas);}
+                        });
                         seg.addView(chip);
                     }
                     top.addView(seg);
@@ -1104,7 +1123,7 @@ public class MainActivity extends Activity {
     private void startRulePicker(){
         Confirmations c=currentConfirmations();
         Confirmations.Request pending=c==null?null:c.pending();
-        if(pending==null||pending.canonicalArgs.isEmpty())return;
+        if(pending==null||pending.guarded()||pending.canonicalArgs.isEmpty())return;
         pickingRule=true;pickedArgs.clear();rebuildConfirmSheet();
     }
     private void tickConfirm(){
@@ -1146,6 +1165,7 @@ public class MainActivity extends Activity {
         if(pickingRule)buildRulePicker(sheet,pending);else buildConfirmSheet(sheet,pending);
     }
     private void buildConfirmSheet(LinearLayout sheet,Confirmations.Request g){
+        if(g.guarded()){buildGuardSheet(sheet,g);return;}
         String action=mcpUi.describe(runtime==null?null:store.findProfile(runtime.profileId),g.tool);
         sheet.addView(text("Allow "+action+"?",20,WHITE,true));space(sheet,4);
         sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
@@ -1166,6 +1186,27 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p2=new LinearLayout.LayoutParams(0,-2,1);p2.leftMargin=dp(6);middle.addView(always,p2);
         addFull(sheet,middle,6);
         TextView deny=button("Deny",false,this::denyCurrent);deny.setTextColor(RED);addFull(sheet,deny,4);
+        confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
+    }
+    private void buildGuardSheet(LinearLayout sheet,Confirmations.Request g){
+        sheet.addView(text("Command guard stopped this",20,WHITE,true));space(sheet,4);
+        sheet.addView(text("Tool · "+g.tool,12,MUTED,false));space(sheet,10);
+        if(g.guardReason!=null&&!g.guardReason.isEmpty()){
+            TextView reason=text(g.guardReason,14,AMBER,false);reason.setLineSpacing(dp(2),1f);sheet.addView(reason);space(sheet,8);
+        }
+        if(g.guardRuleId!=null&&!g.guardRuleId.isEmpty()){
+            sheet.addView(text("Guard rule · "+g.guardRuleId,11,MUTED,false));space(sheet,8);
+        }
+        if(g.displayArgs.isEmpty())sheet.addView(text("No arguments.",14,MUTED,false));
+        else for(Map.Entry<String,String> entry:g.displayArgs.entrySet()){
+            sheet.addView(text(entry.getKey(),11,MUTED,true));space(sheet,4);
+            TextView value=text(entry.getValue().isEmpty()?"(empty)":entry.getValue(),16,WHITE,false);
+            value.setTypeface(Typeface.MONOSPACE);value.setTextIsSelectable(true);value.setLineSpacing(dp(2),1f);
+            value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
+        }
+        space(sheet,4);
+        addFull(sheet,button("Deny",true,this::denyCurrent),6);
+        TextView run=button("Run anyway",false,this::allowOnce);run.setTextColor(RED);addFull(sheet,run,4);
         confirmCountdown=text("",12,MUTED,false);confirmCountdown.setGravity(Gravity.CENTER);pad(confirmCountdown,0,8);sheet.addView(confirmCountdown);
     }
     private void buildRulePicker(LinearLayout sheet,Confirmations.Request g){

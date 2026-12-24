@@ -161,6 +161,9 @@ final class Engine {
         env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
         env.put("AGENT_LAB_KEY",keyValue(cfg));
+        File files=prefix.getParentFile();
+        env.put("CC_SAFETY_NET_HOME",ShellGuard.policyDir(files).getPath());
+        env.put("CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY","1");
         return pb;
     }
     interface AuthListener {void update(String message,boolean finished,boolean passed);}
@@ -262,8 +265,12 @@ final class Engine {
                 File home=new File(root,"home"), agent=new File(home,".pi/agent"), cwd=new File(root,"workspace");
                 cwd.mkdirs(); agent.mkdirs();
                 WorkspaceFiles.inbox(cwd); WorkspaceFiles.outbox(cwd);
+                File files=prefix.getParentFile();
+                File guardPolicy=ShellGuard.policyFile(files);
+                put(guardPolicy,ShellGuard.policyJson(new File(app.getApplicationInfo().dataDir),files,app.getPackageName(),cfg.profileId));
                 File gate=new File(agent,"gate.js");
                 copy("gate.js",gate);
+                copyTree("ccsn",new File(agent,"ccsn"));
                 File ask=new File(agent,"ask.js");
                 copy("ask.js",ask);
                 File sessions=new File(agent,"sessions.js");
