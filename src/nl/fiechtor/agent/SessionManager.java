@@ -18,11 +18,13 @@ final class SessionManager {
         void runtimeChanged(SessionRuntime runtime);
         void runtimeDelta(SessionRuntime runtime);
         void sessionsChanged();
+        void runSettled(SessionRuntime runtime);
     }
 
     final Handler main = new Handler(Looper.getMainLooper());
     Context app;
     Store store;
+    boolean storeLoaded;
     private SessionNotifier notifier;
     private AgentService service;
     private boolean serviceStarting;
@@ -70,12 +72,16 @@ final class SessionManager {
 
     private SessionManager() {}
 
-    void init(Context context, Store store) {
+    // A fallback store from a failed load is replaced by the next activity, which tries again.
+    void init(Context context, Store store, boolean loaded) {
         if (app == null) {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
         }
-        this.store = store;
+        if (this.store == null || !storeLoaded) {
+            this.store = store;
+            storeLoaded = loaded;
+        }
     }
 
     void attachObserver(Observer observer) { this.observer = observer; }
@@ -308,6 +314,13 @@ final class SessionManager {
 
     void runFinished(SessionRuntime runtime, boolean failed) {
         if (runtime == null || runtime.closed) return;
+        if (observer != null) observer.runSettled(runtime);
+        else if (app != null) {
+            Store.Profile profile = store == null ? null : store.findProfile(runtime.profileId);
+            String folder = profile != null && profile.documentsFolder != null && !profile.documentsFolder.isEmpty()
+                ? profile.documentsFolder : WorkspaceFiles.profileFolderName(runtime.profileName);
+            Outbox.copyAsync(app, runtime.profileId, folder, null);
+        }
         if (runtime.confirmations.hasPending()) runtime.confirmations.clear();
         if (runtime.asks.hasPending()) runtime.asks.clear();
         boolean looked = isLookingAt(runtime);

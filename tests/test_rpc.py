@@ -68,10 +68,11 @@ with tempfile.TemporaryDirectory() as tmp:
     print("PASS: provider probe verifies actual Authorization header; bad key rejected by HTTP 401.")
     calls.clear();auth_headers.clear()
     (path/"note.txt").write_text("GATE-OK-123\n")
+    (path/"AGENTS.md").write_text("AGENTS-MARKER-431\n")
 
     # Flags mirror Engine.start: gate loaded with -e, only granted tools exposed, --no-mcp.
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
-         "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+         "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates",
          "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked."]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
@@ -113,6 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "GATE-OK-123" in json.dumps(result),result
         assert any(e.get("type")=="message_update" and "Read back:" in json.dumps(e) for e in seen),seen
         assert len(calls)==2,calls
+        assert "AGENTS-MARKER-431" in json.dumps(calls[0]),calls[0]
         assert auth_headers==["Bearer dummy","Bearer dummy"],auth_headers
 
         # Refusal: the gate blocks the call and the agent's tool result carries the reason.
@@ -129,7 +131,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Saved sessions: a run without --no-session writes a session file, and --continue resumes it.
     session_dir=path/"sessions"
     base=[str(executable),"--mode","rpc","--provider","lab","--model","test-model","--session-dir",str(session_dir),
-        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
         "-e",str(root/"assets/gate.js"),"--system-prompt","Reply briefly."]
     def rpc_run(extra,interact):
         child=subprocess.Popen(base+extra,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
@@ -179,7 +181,7 @@ with tempfile.TemporaryDirectory() as tmp:
     script["text"]="Tool said: "
     extensions=[root/"assets/gate.js",root/"assets/ask.js",root/"assets/sessions.js",root/"assets/todo/dist-bun/index.js"]
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
-         "--no-extensions","--tools","ask,search_sessions,read_session,todo","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files"]
+         "--no-extensions","--tools","ask,search_sessions,read_session,todo","--no-mcp","--no-skills","--no-prompt-templates"]
     for extension in extensions: cmd+= ["-e",str(extension)]
     cmd += ["--system-prompt","Use the tools."]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
@@ -267,7 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
     script["text"]="Server said: "
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","mcp__home_assistant__echo,mcp__gone__lost","-e","builtin:mcp","--no-approve",
-         "--no-skills","--no-prompt-templates","--no-context-files","-e",str(root/"assets/gate.js"),"--system-prompt","Use the tools."]
+         "--no-skills","--no-prompt-templates","-e",str(root/"assets/gate.js"),"--system-prompt","Use the tools."]
     proc=subprocess.Popen(cmd,cwd=tmp,env=dict(env,AGENTLAB_MCP_TEST="Bearer mcp-token"),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect_mcp():
