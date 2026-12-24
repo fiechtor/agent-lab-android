@@ -9,6 +9,26 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
   <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+  <uses-permission android:name="android.permission.READ_CALENDAR"/>
+  <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+  <uses-permission android:name="android.permission.READ_CONTACTS"/>
+  <uses-permission android:name="android.permission.WRITE_CONTACTS"/>
+  <uses-permission android:name="android.permission.READ_SMS"/>
+  <uses-permission android:name="android.permission.SEND_SMS"/>
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+  <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+  <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+  <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+  <uses-feature android:name="android.hardware.camera.flash" android:required="false"/>
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN"/>
+      <category android:name="android.intent.category.LAUNCHER"/>
+    </intent>
+  </queries>
   <permission android:name="nl.fiechtor.agent.permission.WAKE_ROUTER" android:protectionLevel="signature|knownSigner" android:knownCerts="d1e9d20c822b21b21d63f688bdcf9af48b2f2356c3d86c05d40732e0af12f567"/>
   <queries>
     <intent><action android:name="android.speech.RecognitionService"/></intent>
@@ -39,6 +59,11 @@
       </intent-filter>
     </activity>
     <provider android:name=".ProfilesProvider" android:authorities="nl.fiechtor.agent.profiles" android:exported="true"/>
+    <service android:name=".PhoneListenerService" android:exported="true" android:label="Agent Lab" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService"/>
+      </intent-filter>
+    </service>
     <service android:name=".AgentService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps running agent sessions alive while the app is in the background or the screen is off, with an ongoing notification and a Stop action."/>
     </service>

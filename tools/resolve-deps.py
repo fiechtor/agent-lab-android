@@ -3,7 +3,9 @@
 Ktor and Netty, as `sha256 url` lines. Run `tools/resolve-deps.py > deps.lock` after adding a module
 and check the diff: it trusts what the repositories serve today."""
 import hashlib, json, re, sys, urllib.request, xml.etree.ElementTree as ET
-MODULES = ["core", "files"]
+MODULES = ["core", "files", "alarms", "location", "apps", "intent", "playback",
+           "notification-listener", "notifications-reply", "settings", "dnd", "flashlight", "web",
+           "calendar", "contacts", "sms"]
 ROOTS = [("com.github.stixez.droid-mcp", "droid-mcp-" + m, "0.20.0") for m in MODULES]
 SKIP = ("io.ktor", "io.netty")
 REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/maven2/", "https://jitpack.io/"]
