@@ -126,6 +126,11 @@ final class SessionManager {
         return sessions.isEmpty() ? null : sessions.get(0).file.getPath();
     }
 
+    SessionRuntime lastRuntime(String profileId) {
+        String last = lastSessionPath(profileId);
+        return last == null ? null : findRuntime(profileId, last);
+    }
+
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);

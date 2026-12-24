@@ -2,7 +2,9 @@ package nl.fiechtor.agent;
 
 import android.app.*;
 import android.content.ClipData;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -34,7 +36,7 @@ import java.util.*;
 public class MainActivity extends Activity {
     final int BG=0xff111415,PANEL=0xff191e20,LINE=0xff30393b,WHITE=0xffeef3f1,MUTED=0xffa0aeac,GREEN=0xffa7e9ca,INK=0xff142b21,RED=0xffffb3ae,AMBER=0xffffd58a,SELECTED=0xff21362c;
     private static final String KEY_WARNING="Stored key unavailable — configure again";
-    static final String EXTRA_PROFILE_ID="nl.fiechtor.agent.PROFILE_ID",EXTRA_SESSION_PATH="nl.fiechtor.agent.SESSION_PATH",EXTRA_PROFILE_NAME="nl.fiechtor.agent.PROFILE_NAME";
+    static final String EXTRA_PROFILE_ID=Launch.EXTRA_PROFILE_ID,EXTRA_SESSION_PATH=Launch.EXTRA_SESSION_PATH,EXTRA_PROFILE_NAME=Launch.EXTRA_PROFILE_NAME;
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private LinearLayout root,chatList,bannerRow;
@@ -69,6 +71,15 @@ public class MainActivity extends Activity {
     private TextView askCountdown;
     private final Runnable askTickRunnable=new Runnable(){public void run(){tickAsk();}};
     private LinearLayout todoBox;
+    private Intent pendingLaunchIntent;
+    private boolean pendingLaunchInitial;
+    private boolean userPresentRegistered;
+    private final java.util.concurrent.ExecutorService shortcutExecutor=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private SessionRuntime pendingWakeRuntime;
+    private String pendingWakePrompt;
+    private final BroadcastReceiver userPresentReceiver=new BroadcastReceiver(){
+        public void onReceive(Context context,Intent intent){if(!isLocked())onUnlocked();}
+    };
     private final SessionManager.Observer sessionObserver=new SessionManager.Observer(){
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
@@ -76,6 +87,7 @@ public class MainActivity extends Activity {
                 if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();}
                 updateBanner();
             }else updateBanner();
+            if(r==pendingWakeRuntime)deliverPendingWakePrompt();
         }
         public void runtimeDelta(SessionRuntime r){
             if(runtime!=r||settings)return;
@@ -86,6 +98,7 @@ public class MainActivity extends Activity {
         }
         public void sessionsChanged(){
             if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
+            if(pendingWakeRuntime!=null&&pendingWakeRuntime.closed)deliverPendingWakePrompt();
             if(runtime!=null&&runtime.closed){runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
             if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();}
@@ -127,40 +140,188 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         sessions.init(this,store,storeLoaded);
         sessions.attachObserver(sessionObserver);
-        Intent launch=getIntent();
-        String launchProfile=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_ID);
-        String launchName=launch==null?null:launch.getStringExtra(EXTRA_PROFILE_NAME);
-        if(launchProfile==null&&launchName!=null){Store.Profile byName=store.findProfileByName(launchName);if(byName!=null)launchProfile=byName.id;else state="Profile not found: "+launchName;}
-        String launchSession=launch==null?null:launch.getStringExtra(EXTRA_SESSION_PATH);
-        if(launchProfile!=null&&store.findProfile(launchProfile)!=null){try{store.setActiveProfile(launchProfile);}catch(Exception ignored){}}
-        else if(launchName!=null&&store.findProfileByName(launchName)==null){/* unknown: show profile list */}
-        Store.Profile launchActive=store.activeProfile();
-        currentSessionPath=launchSession!=null&&sessions.isSessionPath(launchActive==null?"":launchActive.id,launchSession)?launchSession:"";
-        newSessionSelected=false;
-        if(activeKeyUnavailable())state=KEY_WARNING;
-        openCurrentSelection();
-        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED
+        if(isLocked()){
+            Intent launch=getIntent();
+            pendingLaunchIntent=launch==null?null:new Intent(launch);
+            pendingLaunchInitial=true;
+            showChat();
+        }else{
+            boolean handled=handleIncomingLaunch(getIntent(),true);
+            if(!handled){
+                openCurrentSelection();
+                showChat();
+                if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
+            }
+        }
+        scheduleShortcuts();
+    }
+    private boolean isLocked(){
+        android.app.KeyguardManager km=(android.app.KeyguardManager)getSystemService(KEYGUARD_SERVICE);
+        return km!=null&&(km.isKeyguardLocked()||km.isDeviceLocked());
+    }
+    private void askNotificationOnce(){
+        if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED
             &&!records.getBoolean("asked_notifications",false)){
             records.edit().putBoolean("asked_notifications",true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},41);
         }
-        showChat();
-        try{updateShortcuts();}catch(Exception ignored){}
-        if(b==null&&handleShareIntent(getIntent()))setIntent(withoutShare(getIntent()));
     }
-    void updateShortcuts(){
-        if(android.os.Build.VERSION.SDK_INT<25)return;
-        android.content.pm.ShortcutManager sm=getSystemService(android.content.pm.ShortcutManager.class);
-        if(sm==null)return;
-        java.util.List<android.content.pm.ShortcutInfo> list=new java.util.ArrayList<>();
-        for(Store.Profile p:store.profiles){
-            Intent i=new Intent(this,MainActivity.class);i.setAction(Intent.ACTION_VIEW);i.putExtra(EXTRA_PROFILE_NAME,p.name);
-            android.content.pm.ShortcutInfo info=new android.content.pm.ShortcutInfo.Builder(this,"profile:"+p.id)
-                .setShortLabel(p.name).setLongLabel(p.name)
-                .setIntent(i).build();
-            list.add(info);
+    private void onUnlocked(){
+        if(store==null)return;
+        refreshFilesAccessUi();
+        sessions.setAppVisible(true);
+        boolean handledPending=drainPendingLaunch();
+        if(!handledPending){
+            if(!settings&&(runtime==null||runtime.closed)){
+                openCurrentSelection();
+                if(runtime!=null||chatList==null)showChat();
+            }else if(!settings&&runtime!=null)sessions.setLooking(runtime);
         }
-        sm.setDynamicShortcuts(list);
+        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
+        Store.Profile active=store.activeProfile();
+        if(active!=null)copyOutboxFor(active.id,false);
+        askNotificationOnce();
+    }
+    private boolean drainPendingLaunch(){
+        if(isLocked()||pendingLaunchIntent==null||store==null)return false;
+        Intent launch=pendingLaunchIntent;
+        pendingLaunchIntent=null;
+        boolean initial=pendingLaunchInitial;
+        pendingLaunchInitial=false;
+        if(isShareAction(launch.getAction())){
+            if(initial){openCurrentSelection();showChat();}
+            handleShareIntent(launch);
+            setIntent(withoutShare(launch));
+            return true;
+        }
+        boolean handled=handleIncomingLaunch(launch,initial);
+        if(handled)return true;
+        if(initial){openCurrentSelection();showChat();return true;}
+        return false;
+    }
+    private Intent cleanIntent(){
+        Intent clean=new Intent(this,MainActivity.class);
+        clean.setAction(Intent.ACTION_MAIN);
+        clean.addCategory(Intent.CATEGORY_LAUNCHER);
+        return clean;
+    }
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;}
+    private void deliverPendingWakePrompt(){
+        if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
+        SessionRuntime r=pendingWakeRuntime;
+        if(r.closed||(!r.starting&&!r.ready)){
+            String prompt=pendingWakePrompt;
+            clearPendingWakePrompt();
+            if(composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
+            return;
+        }
+        if(!r.ready)return;
+        String prompt=pendingWakePrompt;
+        clearPendingWakePrompt();
+        boolean waited=sessions.submitPrompt(r,prompt);
+        if(waited)toast("3 sessions are running — this prompt waits for a free slot");
+        updateStatus();updateControls();updateBanner();
+    }
+    private boolean handleIncomingLaunch(Intent intent,boolean initial){
+        if(intent==null||store==null)return false;
+        String action=intent.getAction();
+        String token=intent.getStringExtra(Launch.EXTRA_TOKEN);
+        boolean tokenOk=Launch.tokenMatches(LaunchAuth.token(this),token);
+        boolean launchAction=Launch.ACTION_LAUNCH.equals(action)
+            ||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
+        boolean internalWake=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
+        boolean internalShortcut=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_SHORTCUT,false);
+        Launch.Source source=Launch.classify(token!=null,tokenOk,internalWake,internalShortcut,launchAction);
+        if(source==Launch.Source.NONE)return false;
+        Launch.Request request=Launch.request(source,
+            intent.getStringExtra(Launch.EXTRA_PROFILE_NAME),
+            intent.getStringExtra(Launch.EXTRA_PROMPT),
+            source==Launch.Source.PUBLIC?null:intent.getStringExtra(Launch.EXTRA_PROFILE_ID),
+            source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null);
+        if(Launch.isBringForward(request)){
+            if(initial)return false;
+            setIntent(cleanIntent());
+            return true;
+        }
+        clearPendingWakePrompt();
+        Store.Profile profile=Launch.resolve(store,request);
+        if(profile==null){
+            String shown=request.profileName!=null?request.profileName:request.profileId;
+            showSettings();
+            alert("Profile not found",shown==null?"No profile matches this launch.":"No profile named \""+shown+"\".");
+            setIntent(cleanIntent());
+            return true;
+        }
+        try{store.setActiveProfile(profile.id);}catch(Exception ex){toast(ex.getMessage()==null?"Could not select profile":ex.getMessage());}
+        SessionRuntime next;
+        if(Launch.usesExplicitSession(request)&&sessions.isSessionPath(profile.id,request.sessionPath)){
+            next=sessions.openExisting(profile.id,request.sessionPath);
+        }else{
+            boolean lastActive=false;
+            if(source==Launch.Source.WAKE_ROUTER){
+                SessionRuntime last=sessions.lastRuntime(profile.id);
+                lastActive=last!=null&&last.isActive();
+            }
+            next=Launch.opensNewWhenBusy(source,lastActive)?sessions.openNew(profile.id):sessions.openForProfile(profile.id);
+        }
+        if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
+        setRuntime(next);
+        showChat();
+        if(request.prompt!=null){
+            if(Launch.sendsPrompt(request)&&next!=null){
+                pendingWakeRuntime=next;pendingWakePrompt=request.prompt;
+                deliverPendingWakePrompt();
+            }else if(composer!=null){
+                composer.setText(request.prompt);
+                composer.setSelection(composer.getText().length());
+            }
+        }
+        setIntent(cleanIntent());
+        return true;
+    }
+    private void registerUserPresent(){
+        if(userPresentRegistered)return;
+        IntentFilter filter=new IntentFilter(Intent.ACTION_USER_PRESENT);
+        if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(userPresentReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(userPresentReceiver,filter);
+        userPresentRegistered=true;
+    }
+    private void unregisterUserPresent(){
+        if(!userPresentRegistered)return;
+        try{unregisterReceiver(userPresentReceiver);}catch(Exception ignored){}
+        userPresentRegistered=false;
+    }
+    void scheduleShortcuts(){
+        if(android.os.Build.VERSION.SDK_INT<25||store==null)return;
+        if(shortcutExecutor.isShutdown())return;
+        final ArrayList<String[]> entries=new ArrayList<>();
+        for(Store.Profile p:store.profiles)entries.add(new String[]{p.id,p.name});
+        final String token=LaunchAuth.token(this);
+        try{
+            shortcutExecutor.execute(()->applyShortcuts(entries,token));
+        }catch(Exception ignored){}
+    }
+    private void applyShortcuts(ArrayList<String[]> entries,String token){
+        try{
+            Context app=getApplicationContext();
+            android.content.pm.ShortcutManager sm=(android.content.pm.ShortcutManager)app.getSystemService(Context.SHORTCUT_SERVICE);
+            if(sm==null)return;
+            int count=Launch.limit(entries.size(),sm.getMaxShortcutCountPerActivity());
+            ArrayList<android.content.pm.ShortcutInfo> list=new ArrayList<>();
+            for(int i=0;i<count;i++){
+                String[] entry=entries.get(i);
+                Intent launch=new Intent(app,MainActivity.class);
+                launch.setAction(Launch.ACTION_LAUNCH);
+                launch.putExtra(Launch.EXTRA_PROFILE_NAME,entry[1]);
+                launch.putExtra(Launch.EXTRA_PROFILE_ID,entry[0]);
+                launch.putExtra(Launch.EXTRA_TOKEN,token);
+                launch.putExtra(Launch.EXTRA_INTERNAL_SHORTCUT,true);
+                android.content.pm.ShortcutInfo info=new android.content.pm.ShortcutInfo.Builder(app,Launch.shortcutId(entry[0]))
+                    .setShortLabel(entry[1]).setLongLabel(entry[1]).setIntent(launch).build();
+                list.add(info);
+            }
+            sm.setDynamicShortcuts(list);
+        }catch(Exception ignored){}
     }
     int dp(float d){return (int)(d*getResources().getDisplayMetrics().density+.5f);}
     GradientDrawable shape(int color,int border,int radius){
@@ -827,6 +988,7 @@ public class MainActivity extends Activity {
                 }
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
+                scheduleShortcuts();
                 boolean isActive=saved.id.equals(store.activeProfileId);
                 if(isActive)applyProfileChange(saved.id,removedGrant,this::showSettings);
                 else showSettings();
@@ -910,6 +1072,7 @@ public class MainActivity extends Activity {
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
                     store.removeProfile(profile.id);
+                    scheduleShortcuts();
                 }catch(Exception ex){
                     if(item!=null){try{quarantine.restore(item);}catch(IOException ignored){}}
                     deleting=false;
@@ -977,6 +1140,7 @@ public class MainActivity extends Activity {
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
                 alert("Restore error",ex.getMessage());showSettings();return;
             }
+            scheduleShortcuts();
             Store.Profile active=store.activeProfile();
             if(active!=null&&active.id.equals(id)&&(runtime==null||runtime.closed)){
                 newSessionSelected=false;currentSessionPath="";
@@ -1345,9 +1509,18 @@ public class MainActivity extends Activity {
             if(active!=null)copyOutboxFor(active.id,true);
         }
     }
+    @Override protected void onStart(){
+        super.onStart();
+        registerUserPresent();
+    }
     @Override public void onNewIntent(Intent intent){
         super.onNewIntent(intent);
         if(store==null){setIntent(intent);return;}
+        if(isLocked()){
+            pendingLaunchIntent=intent==null?null:new Intent(intent);
+            setIntent(intent);
+            return;
+        }
         if(intent!=null&&isShareAction(intent.getAction())){
             handleShareIntent(intent);
             setIntent(withoutShare(intent));
@@ -1355,30 +1528,20 @@ public class MainActivity extends Activity {
         }
         setIntent(intent);
         if(intent==null)return;
-        String profileId=intent.getStringExtra(EXTRA_PROFILE_ID);
-        String profileName=intent.getStringExtra(EXTRA_PROFILE_NAME);
-        if(profileId==null&&profileName!=null){Store.Profile byName=store.findProfileByName(profileName);if(byName!=null)profileId=byName.id;else{alert("Profile not found",profileName);return;}}
-        String path=intent.getStringExtra(EXTRA_SESSION_PATH);
-        // The ongoing notification only brings the app forward; keep the open session and draft.
-        if(profileId==null&&path==null)return;
-        if(profileId!=null&&store.findProfile(profileId)!=null){try{store.setActiveProfile(profileId);}catch(Exception ignored){}}
-        Store.Profile active=store.activeProfile();
-        currentSessionPath=path!=null&&sessions.isSessionPath(active==null?"":active.id,path)?path:"";
-        newSessionSelected=false;
-        openCurrentSelection();showChat();
+        handleIncomingLaunch(intent,false);
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus&&!isLocked()&&pendingLaunchIntent!=null)onUnlocked();
     }
     @Override protected void onResume(){
         super.onResume();
-        refreshFilesAccessUi();
-        sessions.setAppVisible(true);
-        if(runtime==null||runtime.closed){openCurrentSelection();if(!settings)showChat();}
-        else if(!settings)sessions.setLooking(runtime);
-        if(!settings){syncConfirmationUi();syncAskUi();renderTodo();}
-        Store.Profile active=store==null?null:store.activeProfile();
-        if(active!=null)copyOutboxFor(active.id,false);
+        if(isLocked())return;
+        onUnlocked();
     }
     @Override protected void onStop(){
         super.onStop();
+        unregisterUserPresent();
         sessions.setLooking(null);
         sessions.setAppVisible(false);
     }
@@ -1396,6 +1559,9 @@ public class MainActivity extends Activity {
         if(settings)showChat();else super.onBackPressed();
     }
     @Override protected void onDestroy(){
+        unregisterUserPresent();
+        shortcutExecutor.shutdownNow();
+        clearPendingWakePrompt();
         sessions.detachObserver(sessionObserver);
         uiHandler.removeCallbacks(confirmTickRunnable);
         uiHandler.removeCallbacks(askTickRunnable);
