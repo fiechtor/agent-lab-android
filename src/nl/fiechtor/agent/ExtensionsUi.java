@@ -234,8 +234,10 @@ final class ExtensionsUi {
             try {
                 library.saveSettings(manifest.name, manifest, raw);
                 app.hideKeyboardIfAny();
-                app.toast("Saved settings for " + manifest.name);
-                app.showSettings();
+                app.sessions.restartUsingExtension(extensionId, () -> {
+                    app.toast("Saved settings for " + manifest.name);
+                    app.showSettings();
+                });
             } catch (Exception ex) {
                 app.alert("Settings error", message(ex));
             }
