@@ -1,10 +1,15 @@
 # Libraries in the app's dex
 
 The APK ships these libraries unmodified, compiled to Android's dex format. The pinned files are listed in
-`deps.lock`. All are under the Apache License, Version 2.0, whose text follows this list.
+`deps.lock`. Except for jsoup (MIT, text below), they are under the Apache License, Version 2.0, whose
+text follows this list.
 
-- droid-mcp 0.20.0, `core` and `files` (https://github.com/stixez/droid-mcp):
-  droid-mcp-core-0.20.0, droid-mcp-files-0.20.0
+- droid-mcp 0.20.0, `core`, `files`, `alarms`, `location`, `apps`, `intent`, `playback`,
+  `notification-listener`, `settings`, `dnd`, `flashlight` and `web` (https://github.com/stixez/droid-mcp):
+  droid-mcp-core-0.20.0, droid-mcp-files-0.20.0, droid-mcp-alarms-0.20.0, droid-mcp-location-0.20.0,
+  droid-mcp-apps-0.20.0, droid-mcp-intent-0.20.0, droid-mcp-playback-0.20.0,
+  droid-mcp-notification-listener-0.20.0, droid-mcp-settings-0.20.0, droid-mcp-dnd-0.20.0,
+  droid-mcp-flashlight-0.20.0, droid-mcp-web-0.20.0
 - AndroidX (https://developer.android.com/jetpack/androidx), Copyright The Android Open Source Project:
   annotation-experimental-1.4.1, annotation-jvm-1.8.1, collection-jvm-1.4.2, concurrent-futures-1.1.0,
   core-1.18.0, core-common-2.2.0, core-ktx-1.18.0, core-runtime-2.2.0, core-viewtree-1.0.0, interpolator-1.0.0,
@@ -12,7 +17,7 @@ The APK ships these libraries unmodified, compiled to Android's dex format. The 
   versionedparcelable-1.1.1
 - Kotlin standard library (https://github.com/JetBrains/kotlin), Copyright 2010-2024 JetBrains s.r.o and
   respective authors and developers:
-  kotlin-stdlib-2.4.21
+  kotlin-stdlib-2.4.21, kotlin-stdlib-common-1.9.10
 - kotlinx.coroutines and kotlinx.serialization (https://github.com/Kotlin), Copyright JetBrains s.r.o. and
   contributors:
   kotlinx-coroutines-android-1.11.0, kotlinx-coroutines-core-jvm-1.11.0, kotlinx-serialization-core-jvm-1.13.0,
@@ -21,5 +26,32 @@ The APK ships these libraries unmodified, compiled to Android's dex format. The 
   annotations-23.0.0
 - Guava ListenableFuture (https://github.com/google/guava), Copyright The Guava Authors:
   listenablefuture-1.0
+- Square OkHttp and Okio (https://github.com/square/okhttp, https://github.com/square/okio),
+  Copyright Square, Inc.:
+  okhttp-4.12.1, okio-jvm-3.6.0
 - JSpecify (https://github.com/jspecify/jspecify), Copyright The JSpecify Authors:
   jspecify-1.0.0
+- jsoup (https://jsoup.org/), Copyright (c) 2009-2026 Jonathan Hedley:
+  jsoup-1.24.1
+
+## jsoup MIT License
+
+Copyright (c) 2009-2026 Jonathan Hedley <https://jsoup.org/>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
