@@ -14,7 +14,9 @@ exported `MainActivity`) with:
 The app switches to that profile and opens its last saved session. If the name
 does not match a profile, the app shows an error dialog and the Settings
 profile list; it does not open a different profile. The launch waits until the
-phone is unlocked.
+phone is unlocked; launches received while locked are queued in order and
+processed after unlock. Returning from Recents or restoring after process death
+never replays an already handled launch or re-sends its prompt.
 
 All other extras, including `nl.fiechtor.agent.PROFILE_ID`,
 `nl.fiechtor.agent.SESSION_PATH` and the internal flags, are ignored for a
