@@ -52,6 +52,7 @@ final class ShellGuard {
         rel.add("databases");
         rel.add("files/guard");
         rel.add("files/quarantine");
+        rel.add("files/skills");
         String current = WorkspaceFiles.safeId(profileId);
         rel.add("files/profiles/" + current + "/sessions");
         rel.add("files/profiles/" + current + "/home/.pi/agent");
@@ -71,6 +72,7 @@ final class ShellGuard {
         if (!filesRoot.equals(underData)) {
             out.add(new File(filesRoot, "guard").getPath().replace('\\', '/'));
             out.add(new File(filesRoot, "quarantine").getPath().replace('\\', '/'));
+            out.add(new File(filesRoot, "skills").getPath().replace('\\', '/'));
             out.add(new File(filesRoot, "profiles/" + current + "/sessions").getPath().replace('\\', '/'));
             out.add(new File(filesRoot, "profiles/" + current + "/home/.pi/agent").getPath().replace('\\', '/'));
             for (String name : other) out.add(new File(filesRoot, "profiles/" + name).getPath().replace('\\', '/'));

@@ -24,8 +24,12 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.
   - `PhoneTools.java`: pure-Java catalog of the phone tools (name, area, Android access, confirmation wording) and the checks on their arguments.
   - `PhoneTargets.java`: pure-Java lookup details and change checks for phone tools that act on one notification, calendar event or contact.
-  - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it, including the All files and notification listener settings screens.
-  - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas, reads their targets and runs a call; its nested `PhoneNotificationService` is the notification listener Android binds for the notification tools.
+  - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it, including special-access settings screens.
+  - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas, reads their targets and runs a call.
+  - `Skills.java`: pure-Java `SKILL.md` validation, exact skill snapshots, zip extraction and diffs.
+  - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
+  - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
+  - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, and the skill picks in the profile editor.
   - `EngineFiles.java`: pure-Java engine `models.json`, `settings.json` and tool filter flags.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
@@ -34,7 +38,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionNotifier.java`: notification channels and builders for running, finished and waiting-confirmation/ask notices.
   - `SessionWake.java`: pure-Java wake-lock policy (acquire, periodic renewal, idempotent release).
   - `AtomicFiles.java`: pure-Java temp-file and atomic-rename writes for engine assets and config.
-  - `Quarantine.java`: pure-Java quarantine for deleted profiles and sessions; moves, restores, purges, measures, and never follows symlinks.
+  - `Quarantine.java`: pure-Java quarantine for deleted profiles, sessions and removed skills; moves, restores, purges, measures, and never follows symlinks.
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `SecretStore.java`: Keystore encryption of provider keys.
@@ -45,7 +49,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes and wake-lock policy; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks and skill quarantine; run in CI.
 
 ## Where things are
 
@@ -70,7 +74,7 @@ tools/smoke.sh          # tests/test_rpc.py against the pinned Pi-Bolt, download
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
