@@ -10,18 +10,23 @@ final class Grants {
     static final String ASK_TAG = "agentlab-ask:v1";
     static final String SESSIONS_TAG = "agentlab-sessions:v1";
     static final String ALLOW = "allow", ASK = "ask", BLOCK = "block";
+    static final String BASH = "bash";
 
     static final class Tool {
         final String name, area, description;
-        final boolean write;
+        final boolean write, grantedByDefault;
         private final String defaultGrant;
         Tool(String name, String area, String description, boolean write) {
-            this(name, area, description, write, write ? Store.GRANT_ASK : Store.GRANT_ALLOW);
+            this(name, area, description, write, write ? Store.GRANT_ASK : Store.GRANT_ALLOW, true);
         }
         // Some tools default to Allow even though they change something, as the spec says.
         Tool(String name, String area, String description, boolean write, String defaultGrant) {
+            this(name, area, description, write, defaultGrant, true);
+        }
+        // A new high-trust tool is off until granted, while its chosen default level stays Ask.
+        Tool(String name, String area, String description, boolean write, String defaultGrant, boolean grantedByDefault) {
             this.name = name; this.area = area; this.description = description; this.write = write;
-            this.defaultGrant = defaultGrant;
+            this.defaultGrant = defaultGrant; this.grantedByDefault = grantedByDefault;
         }
         String defaultLevel() { return defaultGrant; }
     }
@@ -33,6 +38,7 @@ final class Grants {
         new Tool("ls", "Workspace files", "List workspace folders", false),
         new Tool("write", "Workspace files", "Create or overwrite a file", true),
         new Tool("edit", "Workspace files", "Change a file in place", true),
+        new Tool(BASH, "Shell", "Run shell commands on the phone; fully trusted", true, Store.GRANT_ASK, false),
         new Tool("ask", "Asking", "Ask you a question and wait for the answer", false),
         new Tool("todo", "Todo list", "Keep the session's task list", true, Store.GRANT_ALLOW),
         new Tool("search_sessions", "Sessions", "Search this profile's other sessions", false),
@@ -59,7 +65,7 @@ final class Grants {
 
     static LinkedHashMap<String,String> defaultGrants() {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
-        for (Tool t : CATALOG) out.put(t.name, t.defaultLevel());
+        for (Tool t : CATALOG) if (t.grantedByDefault) out.put(t.name, t.defaultLevel());
         return out;
     }
 
@@ -204,6 +210,18 @@ final class Grants {
             if (value == null ? e.getValue() != null : !value.equals(e.getValue())) return false;
         }
         return !rule.args.isEmpty();
+    }
+
+    // Parses the gate's optional guard claim. Absent means unguarded; a malformed claim is an
+    // error so the caller refuses the call instead of silently auto-allowing it.
+    static String[] guardFields(boolean claimed, Object guard) {
+        if (!claimed) return null;
+        if (!(guard instanceof Map)) throw new IllegalArgumentException("Malformed guard.");
+        Map<?,?> map = (Map<?,?>) guard;
+        Object ruleId = map.get("ruleId"), reason = map.get("reason");
+        if (!(ruleId instanceof String) || !(reason instanceof String))
+            throw new IllegalArgumentException("Malformed guard.");
+        return new String[]{(String) ruleId, (String) reason};
     }
 
     static final class Decision {
