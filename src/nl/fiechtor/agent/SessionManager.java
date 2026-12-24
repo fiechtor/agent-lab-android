@@ -125,9 +125,11 @@ final class SessionManager {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
         if (provider == null || provider.keyError || profile.model == null || profile.model.isEmpty()) return null;
-        return new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
+        Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
+        config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
+        return config;
     }
 
     boolean canConfigure(String profileId) {
@@ -403,6 +405,14 @@ final class SessionManager {
         }
         if (!idle.isEmpty()) removeRuntimes(idle, false, true, after);
         else if (after != null) main.post(after);
+    }
+
+    // A changed or deleted MCP server ends every session whose engine was started with it, running,
+    // waiting or idle, so its old address and token are not used again.
+    void restartUsing(String serverId, Runnable after) {
+        ArrayList<SessionRuntime> list = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) if (r.usesServer(serverId)) list.add(r);
+        removeRuntimes(list, false, true, after);
     }
 
     private void removeRuntimes(List<SessionRuntime> list, boolean notifyFinish, boolean wait, final Runnable after) {
