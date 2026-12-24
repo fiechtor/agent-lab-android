@@ -435,7 +435,10 @@ final class ExtensionLibrary {
     LinkedHashMap<String,String> saveSettings(String name, Extensions.Manifest manifest,
             Map<String,String> raw) throws Exception {
         LinkedHashMap<String,String> normalized = Extensions.normalizeValues(manifest, raw);
-        store.setExtensionSettings(name, normalized);
+        LinkedHashMap<String,String> merged = new LinkedHashMap<>(store.extensionSettings(name));
+        for (Extensions.Setting setting : manifest.settings) merged.remove(setting.key);
+        merged.putAll(normalized);
+        store.setExtensionSettings(name, merged);
         return normalized;
     }
 

@@ -1150,7 +1150,8 @@ final class Store {
         if (!extensionSettings.containsKey(name) && !next.isEmpty())
             w.put("extension_settings_names", joinNames(extensionSettings.keySet(), name));
         w.commit(bytes);
-        extensionSettings.put(name, next);
+        if (next.isEmpty()) extensionSettings.remove(name);
+        else extensionSettings.put(name, next);
     }
 
     private void readExtensionTests() {
@@ -1435,7 +1436,10 @@ final class Store {
         if (clearTest) removeExtensionTestIn(w, settingsName);
         w.commit(bytes);
         copyExtensionFields(desired, existing);
-        if (settingsName != null && !settingsName.isEmpty()) extensionSettings.put(settingsName, next);
+        if (settingsName != null && !settingsName.isEmpty()) {
+            if (next.isEmpty()) extensionSettings.remove(settingsName);
+            else extensionSettings.put(settingsName, next);
+        }
         if (clearTest) extensionTests.remove(settingsName);
         return existing;
     }
