@@ -514,6 +514,12 @@ public class StoreTest {
         equal("allow", reloaded.grantFor(again, "read"), "grant survives reload");
         equal("ask", reloaded.grantFor(again, "ls"), "bulk grant survives reload");
         check(reloaded.grantFor(again, "write") == null, "removed grant stays off after reload");
+
+        // The web tools default to Ask, but a saved Allow grant stays Allow.
+        store.setGrant(profile.id, "phone_web_search", "allow");
+        Store webReloaded = Store.load(bytes, secrets, null);
+        equal("allow", webReloaded.grantFor(webReloaded.findProfile(profile.id), "phone_web_search"),
+            "saved Allow grant for a web tool survives reload");
     }
 
     static void rulesLifecycle() throws Exception {

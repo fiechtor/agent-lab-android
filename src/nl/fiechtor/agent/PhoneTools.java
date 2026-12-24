@@ -110,6 +110,13 @@ final class PhoneTools {
 
     static boolean isPhone(String name) { return name != null && name.startsWith(PREFIX); }
 
+    // Web tools count as reading, but ask by default: a fetched address can carry private data out.
+    static String defaultLevel(Tool t) {
+        if (t.name.equals(PREFIX + "web_search") || t.name.equals(PREFIX + "fetch_webpage"))
+            return Store.GRANT_ASK;
+        return t.write ? Store.GRANT_ASK : Store.GRANT_ALLOW;
+    }
+
     // The confirmation's title, worded for what this call will do. Arguments are the typed values
     // that will run, so the wording follows droid-mcp's own type checks.
     static String question(String name, Map<String,?> args) {
@@ -152,7 +159,19 @@ final class PhoneTools {
         }
         if (name.equals(PREFIX + "set_flashlight_brightness") && isZero(args.get("level")))
             return "Turn the flashlight off?";
+        if (name.equals(PREFIX + "web_search")) {
+            String query = shown(args.get("query"));
+            if (!query.isEmpty()) return "Search the web for \u201c" + query + "\u201d?";
+        }
+        if (name.equals(PREFIX + "fetch_webpage")) {
+            String url = shown(args.get("url"));
+            if (!url.isEmpty()) return "Fetch this address?\n" + url;
+        }
         return t.question;
+    }
+
+    private static String shown(Object value) {
+        return value == null ? "" : Grants.display(Grants.canonical(value));
     }
 
     private static String lower(Object value) {
