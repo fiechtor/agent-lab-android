@@ -30,6 +30,8 @@ final class SessionManager {
     private boolean serviceStarting;
     private Observer observer;
     private boolean appVisible;
+    final PhoneAccess phoneScreen = new PhoneAccess(this);
+    final AccessWait phoneAccess = new AccessWait(phoneScreen);
     private String lookingId;
     private String focusedId;
     private static final class ShownConfirm {
@@ -243,6 +245,14 @@ final class SessionManager {
         syncAskNotifications();
         ensureTicker();
         notifySessions();
+    }
+
+    boolean appVisible() { return appVisible; }
+
+    // AccessWait with the deadline ticked: it fails a call nobody answered.
+    void needAccess(Object owner, java.util.List<String> access, int timeoutSeconds, AccessWait.Done done) {
+        phoneAccess.need(owner, access, timeoutSeconds, done);
+        main.postDelayed(phoneAccess::tick, timeoutSeconds * 1000L + 50);
     }
 
     void setAppVisible(boolean visible) {

@@ -26,7 +26,8 @@ final class Grants {
         String defaultLevel() { return defaultGrant; }
     }
 
-    static final Tool[] CATALOG = {
+    // The engine's own tools; CATALOG adds the phone tools to them.
+    private static final Tool[] ENGINE = {
         new Tool("read", "Workspace files", "Read a file in the workspace", false),
         new Tool("grep", "Workspace files", "Search files in the workspace", false),
         new Tool("find", "Workspace files", "Find files by name in the workspace", false),
@@ -38,6 +39,14 @@ final class Grants {
         new Tool("search_sessions", "Sessions", "Search this profile's other sessions", false),
         new Tool("read_session", "Sessions", "Read one of this profile's sessions, a part at a time", false)
     };
+
+    static final Tool[] CATALOG = catalog();
+
+    private static Tool[] catalog() {
+        ArrayList<Tool> out = new ArrayList<>(Arrays.asList(ENGINE));
+        for (PhoneTools.Tool t : PhoneTools.CATALOG) out.add(new Tool(t.name, t.area, t.description, t.write));
+        return out.toArray(new Tool[0]);
+    }
 
     static Tool tool(String name) {
         if (name == null) return null;
@@ -59,7 +68,8 @@ final class Grants {
 
     static LinkedHashMap<String,String> defaultGrants() {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
-        for (Tool t : CATALOG) out.put(t.name, t.defaultLevel());
+        // A new profile gets no phone tool: the owner switches those on, which asks for the Android access.
+        for (Tool t : ENGINE) out.put(t.name, t.defaultLevel());
         return out;
     }
 

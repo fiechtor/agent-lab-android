@@ -14,8 +14,15 @@ final class Confirmations {
     static final class Request {
         final String id, tool;
         final LinkedHashMap<String,String> canonicalArgs, displayArgs;
+        // Set for a phone tool the app is about to run, null for the gate's question about a call.
+        final Map<String,Object> phoneArgs;
+        Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs, Map<String,Object> phoneArgs) {
+            this.id = id; this.tool = tool; this.phoneArgs = phoneArgs;
+            this.canonicalArgs = canonicalArgs == null ? new LinkedHashMap<String,String>() : canonicalArgs;
+            this.displayArgs = displayArgs == null ? new LinkedHashMap<String,String>() : displayArgs;
+        }
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
-            this.id = id; this.tool = tool;
+            this.id = id; this.tool = tool; this.phoneArgs = null;
             this.canonicalArgs = canonicalArgs == null ? new LinkedHashMap<String,String>() : canonicalArgs;
             this.displayArgs = displayArgs == null ? new LinkedHashMap<String,String>() : displayArgs;
         }
@@ -51,7 +58,15 @@ final class Confirmations {
         while (!queue.isEmpty()) {
             Request request = queue.poll();
             if (profile == null) { responder.answer(request, false, "No agent profile is active."); continue; }
-            String pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
+            // Phone tools are checked when they run, so the gate only holds back what is not granted.
+            if (request.phoneArgs == null && PhoneTools.isPhone(request.tool)) {
+                boolean granted = PhoneTools.tool(request.tool) != null && profile.grants.containsKey(request.tool);
+                responder.answer(request, granted, granted ? null : "This profile is not granted the " + request.tool + " tool.");
+                continue;
+            }
+            String pathError;
+            if (request.phoneArgs == null) pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
+            else pathError = PhoneTools.tool(request.tool) == null ? "Unknown phone tool." : PhoneTools.problem(request.canonicalArgs);
             if (pathError != null) { responder.answer(request, false, pathError); continue; }
             Grants.Decision decision = Grants.check(profile, request.tool, request.canonicalArgs, sessionAllowed);
             if (Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
@@ -100,6 +115,11 @@ final class Confirmations {
         pending = null;
         responder.answer(request, false, reason == null || reason.isEmpty() ? DENY_REASON : reason);
         drain();
+    }
+
+    // Refuses everything that waits, for a reply the owner stopped.
+    void denyAll(String reason) {
+        while (pending != null) deny(reason);
     }
 
     void clear() {
