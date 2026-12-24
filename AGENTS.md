@@ -23,8 +23,9 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the tool-list client.
   - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.
   - `PhoneTools.java`: pure-Java catalog of the phone tools (name, area, Android access, confirmation wording) and the checks on their arguments.
-  - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it.
-  - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas and runs a call.
+  - `PhoneTargets.java`: pure-Java lookup details and change checks for phone tools that act on one notification, calendar event or contact.
+  - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it, including special-access settings screens.
+  - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas, reads their targets and runs a call.
   - `Skills.java`: pure-Java `SKILL.md` validation, exact skill snapshots, zip extraction and diffs.
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
   - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
