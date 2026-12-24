@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0](https://github.com/fiechtor/agent-lab-android/compare/v0.6.0...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* add notification, calendar, contacts and SMS phone tools ([0d29dd5](https://github.com/fiechtor/agent-lab-android/commit/0d29dd5989fd4e7dae29bcc457321047e9054540))
+* add the built-in Builder, skill approvals and profile proposals ([#53](https://github.com/fiechtor/agent-lab-android/issues/53)) ([2f16955](https://github.com/fiechtor/agent-lab-android/commit/2f16955c387984349c8c094b5ff5c4250909f538))
+* add the built-in Builder, skill approvals and profile proposals ([#53](https://github.com/fiechtor/agent-lab-android/issues/53)) ([0e841e1](https://github.com/fiechtor/agent-lab-android/commit/0e841e1524e5dfbb2acf42393e86084703829fb0))
+* add voice mode bar, hands-free view and spoken confirmations ([7f66b88](https://github.com/fiechtor/agent-lab-android/commit/7f66b8880f4c1255c3e3743d6d92fb78acf71add))
+
+
+### Bug Fixes
+
+* address Builder review findings ([#53](https://github.com/fiechtor/agent-lab-android/issues/53)) ([f3305ae](https://github.com/fiechtor/agent-lab-android/commit/f3305ae79d5101e0b9f988eb357c4434b907cb7d))
+* check Builder skill readability off the UI thread ([#53](https://github.com/fiechtor/agent-lab-android/issues/53)) ([ad777e5](https://github.com/fiechtor/agent-lab-android/commit/ad777e56e273976ec3c4b1a534e7c90cf1cf8a87))
+* clarify missing recognizer and clear stale voice captions ([#50](https://github.com/fiechtor/agent-lab-android/issues/50)) ([fd86882](https://github.com/fiechtor/agent-lab-android/commit/fd8688299264b2b231852406e9e88774e057f90d))
+* refuse notification screen actions from the background ([#45](https://github.com/fiechtor/agent-lab-android/issues/45)) ([f8af65f](https://github.com/fiechtor/agent-lab-android/commit/f8af65f9a375e1476fc8a1afdfac1a7d23faeefd))
+* refuse unreadable Builder skill files and keep saved pending files ([#53](https://github.com/fiechtor/agent-lab-android/issues/53)) ([7e6e851](https://github.com/fiechtor/agent-lab-android/commit/7e6e851faf13d25681111eb1e9e930d1167429e8))
+* show repeating event duration and keep multiline notification text ([#45](https://github.com/fiechtor/agent-lab-android/issues/45)) ([0dafb11](https://github.com/fiechtor/agent-lab-android/commit/0dafb11a364c63f3daac036b77a2fe8a9c27cdf2))
+
 ## [0.6.0](https://github.com/fiechtor/agent-lab-android/compare/v0.5.0...v0.6.0) (2026-12-24)
 
 
