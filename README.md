@@ -75,6 +75,7 @@ The engine runs directly from Android's nativeLibraryDir (APK extraction), with 
 ## Upstream licenses / corresponding source
 Pi-Bolt: MIT, upstream copyright notices included inside the APK under assets/engine/licenses/. The engine links a modified JavaScriptCore (LGPL-2.0); GNU C Library and GNU Bash are shipped as separate native files.
 The vendored todo extension, opensec-pi-todo 2.13.2, is Apache-2.0; its LICENSE and NOTICE ship in the APK under assets/todo/ and are shown with the other third-party notices in Settings.
+The libraries in `deps.lock` (droid-mcp and what it needs) are Apache-2.0; `licenses/LIBRARIES.md` and `licenses/Apache-2.0` ship in the APK and are shown there too.
 
 Every release of this project attaches the corresponding source next to the APK:
 - `pi-bolt-android-engine-sources.tar`: glibc and bash, with patches and build scripts, as published for [Android 0.7.2](https://github.com/opensec-git/Pi-Bolt/releases/tag/android-v0.7.2).

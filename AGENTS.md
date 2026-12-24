@@ -85,7 +85,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 
 ## Gotchas
 
-- A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
+- A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock` and list each new library in `licenses/LIBRARIES.md`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
 - `tests/test_rpc.py` also has its own copy of the `phone-tools.json` shape that `DroidTools.definitions` writes.
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, `ask.js`, `sessions.js` and the `todo/` tree.
