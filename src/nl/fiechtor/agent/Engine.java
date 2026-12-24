@@ -234,6 +234,14 @@ final class Engine {
         File[] children=f.listFiles();if(children!=null)for(File c:children)removeTree(c);f.delete();
     }
     // One test run of a draft extension in a separate process without the provider key.
+    // A test status line is draft-controlled output: only manifest tool names may reach a result.
+    private static ArrayList<String> safeToolNames(Extensions.Manifest manifest, List<String> names) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if (names != null) for (String name : names)
+            if (name != null && manifest.tool(name) != null) out.add(name);
+        return new ArrayList<>(out);
+    }
+
     interface ExtensionTestDone { void done(boolean passed, String summary); }
     void testExtension(final File draftDir, final Extensions.Manifest manifest,
             final Map<String,String> values, final ExtensionTestDone callback) {
@@ -315,13 +323,15 @@ final class Engine {
                 if (status != null) {
                     if (status.ok && status.missing.isEmpty()) {
                         passed = true;
-                        summary = "Loaded and registered " + status.registered.size() + " tool"
-                            + (status.registered.size() == 1 ? "" : "s")
-                            + (status.registered.isEmpty() ? "." : ": " + String.join(", ", status.registered) + ".");
+                        ArrayList<String> safeRegistered = safeToolNames(manifest, status.registered);
+                        summary = "Loaded and registered " + safeRegistered.size() + " tool"
+                            + (safeRegistered.size() == 1 ? "" : "s")
+                            + (safeRegistered.isEmpty() ? "." : ": " + String.join(", ", safeRegistered) + ".");
                     } else if (status.ok) {
                         passed = false;
-                        summary = "Manifest lists " + String.join(", ", status.missing)
-                            + " but the extension did not register " + (status.missing.size() == 1 ? "it" : "them") + ".";
+                        ArrayList<String> safeMissing = safeToolNames(manifest, status.missing);
+                        summary = "Manifest lists " + String.join(", ", safeMissing)
+                            + " but the extension did not register " + (safeMissing.size() == 1 ? "it" : "them") + ".";
                     } else {
                         passed = false;
                         summary = "The extension failed to load.";

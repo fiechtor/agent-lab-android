@@ -445,6 +445,11 @@ public class ExtensionsTest {
         String v2Digest = updated.digest;
         equal("live-key", store.extensionSettings("weather").get("api_key"), "update keeps dropped key for previous version");
         equal("tok", store.extensionSettings("weather").get("token"), "update saves newly added setting");
+        Extensions.Manifest m2 = Extensions.inspect(library.approvedDir(approved.id));
+        library.saveSettings("weather", m2, Collections.singletonMap("token", "tok2"));
+        equal("live-key", store.extensionSettings("weather").get("api_key"),
+            "settings screen keeps dropped key for previous version");
+        equal("tok2", store.extensionSettings("weather").get("token"), "settings screen updates current key");
         check(v2Digest != null && !v2Digest.equals(v1Digest), "update records new digest");
         equal(v1Digest, updated.previousDigest, "update keeps previous digest");
         check(store.extensionTest("weather") == null, "approval clears stored draft test values");
@@ -488,6 +493,30 @@ public class ExtensionsTest {
             Collections.singletonMap("x", "secret"), 7000);
         library.rejectPending(pendingBad.id, "Not wanted");
         check(store.extensionTest("bad") == null, "rejection clears stored draft test values");
+
+        File emptySrc = extension(tempDir(tmp, "iso-empty"), "empty", "empty", "empty_tool");
+        write(new File(emptySrc, "manifest.json"), manifest("empty", "Empty settings",
+            tool("empty_tool", "Run empty_tool"),
+            "{\"key\":\"api_key\",\"label\":\"API key\",\"type\":\"secret\",\"required\":true}"));
+        write(new File(emptySrc, "index.js"), "export default function (pi) {}\n");
+        ExtensionLibrary.Staged stagedEmpty = library.stage(emptySrc);
+        ExtensionLibrary.PendingSave saveEmpty = library.planPending("", stagedEmpty, "Empty");
+        saveEmpty.place();
+        Store.Extension pendingEmpty = saveEmpty.commit();
+        saveEmpty.cleanUp();
+        Store.Extension emptyApproved = library.approvePending(pendingEmpty.id, pendingEmpty.pendingVersion,
+            Collections.<String,String>emptyMap());
+        check(store.extensionSettings("empty").isEmpty(), "approval with empty settings keeps no map entry");
+        Extensions.Manifest emptyManifest = Extensions.inspect(library.approvedDir(emptyApproved.id));
+        library.saveSettings("empty", emptyManifest, Collections.singletonMap("api_key", "later"));
+        Store reloadedEmpty = load(bytes, secrets);
+        equal("later", reloadedEmpty.extensionSettings("empty").get("api_key"),
+            "settings entered after empty approval survive reload");
+        store.setExtensionSettings("empty", Collections.<String,String>emptyMap());
+        store.setExtensionSettings("empty", Collections.singletonMap("api_key", "later2"));
+        Store reloadedAgain = load(bytes, secrets);
+        equal("later2", reloadedAgain.extensionSettings("empty").get("api_key"),
+            "settings cleared then re-entered survive reload");
     }
 
     static void builderToolsAndProposals(File tmp) throws Exception {

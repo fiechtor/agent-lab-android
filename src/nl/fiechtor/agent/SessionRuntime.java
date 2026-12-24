@@ -734,14 +734,9 @@ final class SessionRuntime {
         final List<Skills.Change> changes = Extensions.changedPaths(
             previous == null ? Collections.<String,String>emptyMap() : previous.files, hashes);
         final List<Skills.FilePreview> previewChanges = Extensions.draftPreviews(changes, filePreviews);
-        final String digest = Extensions.settingsDigest(
-            Extensions.settingsJson(manifest, Collections.<String,String>emptyMap()));
-        final boolean settingsChanged = previous != null && !digest.equals(previous.settingsDigest);
-        // Draft test forms start from manifest defaults only; live or earlier owner-typed values
-        // are never prefilled into unapproved code.
         final LinkedHashMap<String,String> form = Extensions.formValues(manifest, Collections.<String,String>emptyMap());
         final ExtensionsUi.TestRequest request = new ExtensionsUi.TestRequest(
-            manifest.name, manifest.description, manifest, previewChanges, previous == null, settingsChanged,
+            manifest.name, manifest.description, manifest, previewChanges, previous == null, false,
             form, previous == null ? 0 : previous.time, previous != null && previous.passed,
             previous == null ? "" : previous.summary);
         activity.extensionsUi.promptTest(request, new ExtensionsUi.TestPrompt() {
