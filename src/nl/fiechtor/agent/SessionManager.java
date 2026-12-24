@@ -126,6 +126,16 @@ final class SessionManager {
         return sessions.isEmpty() ? null : sessions.get(0).file.getPath();
     }
 
+    // Pi writes a new session's file only once a reply arrives. One still on its first reply is
+    // nevertheless the profile's last session.
+    SessionRuntime unsavedActive(String profileId) {
+        SessionRuntime found = null;
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && profileId.equals(r.profileId) && r.isActive()
+                    && (r.sessionPath == null || !new File(r.sessionPath).isFile())) found = r;
+        return found;
+    }
+
     SessionRuntime lastRuntime(String profileId) {
         String last = lastSessionPath(profileId);
         return last == null ? null : findRuntime(profileId, last);

@@ -113,6 +113,16 @@ final class Launch {
         return source == Source.WAKE_ROUTER && lastSessionActive;
     }
 
+    enum Delivery { WAIT, SEND, FILL }
+
+    // A Wake Router prompt waits until the engine is ready and the session's history is in, because
+    // history that arrives during a reply is not shown. A session that failed to start keeps the
+    // prompt in the message box.
+    static Delivery delivery(boolean closed, boolean starting, boolean ready, boolean historyLoaded) {
+        if (closed || (!starting && !ready)) return Delivery.FILL;
+        return ready && historyLoaded ? Delivery.SEND : Delivery.WAIT;
+    }
+
     static boolean usesExplicitSession(Request request) {
         return request != null && request.source == Source.NOTIFICATION && request.sessionPath != null;
     }

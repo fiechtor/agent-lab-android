@@ -27,7 +27,7 @@
         <data android:mimeType="*/*"/>
       </intent-filter>
     </activity>
-    <activity android:name=".WakeRouterActivity" android:exported="true" android:permission="nl.fiechtor.agent.permission.WAKE_ROUTER" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+    <activity android:name=".WakeRouterActivity" android:exported="true" android:permission="nl.fiechtor.agent.permission.WAKE_ROUTER" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" android:theme="@android:style/Theme.Translucent.NoTitleBar">
       <intent-filter>
         <action android:name="nl.fiechtor.agent.action.WAKE_LAUNCH"/>
         <category android:name="android.intent.category.DEFAULT"/>

@@ -22,7 +22,7 @@ public class WakeRouterActivity extends Activity {
     private void forward(Intent incoming) {
         Intent out = new Intent(this, MainActivity.class);
         out.setAction(Launch.ACTION_LAUNCH);
-        out.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        out.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (incoming != null) {
             String name = incoming.getStringExtra(Launch.EXTRA_PROFILE_NAME);
             String prompt = incoming.getStringExtra(Launch.EXTRA_PROMPT);
