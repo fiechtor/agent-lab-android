@@ -44,11 +44,36 @@ final class Store {
             this.args = new LinkedHashMap<>(args);
         }
     }
+    static final class Skill {
+        final String id;
+        String name = "", description = "";
+        String currentVersion = "", previousVersion = "", pendingVersion = "";
+        String pendingReason = "";
+        long pendingTime;
+        int nextVersion = 1;
+        String rejectedName = "", rejectedReason = "", rejectionNote = "";
+        long rejectedTime;
+        Skill(String id) { this.id = id; }
+        Skill copy() {
+            Skill s = new Skill(id);
+            s.name = name; s.description = description;
+            s.currentVersion = currentVersion; s.previousVersion = previousVersion;
+            s.pendingVersion = pendingVersion; s.pendingReason = pendingReason; s.pendingTime = pendingTime;
+            s.nextVersion = nextVersion;
+            s.rejectedName = rejectedName; s.rejectedReason = rejectedReason;
+            s.rejectionNote = rejectionNote; s.rejectedTime = rejectedTime;
+            return s;
+        }
+        boolean approved() { return !currentVersion.isEmpty(); }
+        boolean pending() { return !pendingVersion.isEmpty(); }
+    }
     static final class Profile {
         final String id;
         String name, systemPrompt, providerId, model, thinking, documentsFolder;
         final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
         final ArrayList<Rule> rules = new ArrayList<>();
+        // Skill ids picked for this profile, in the order picked.
+        final LinkedHashSet<String> skills = new LinkedHashSet<>();
         Profile(String id, String name, String systemPrompt, String providerId, String model, String thinking) {
             this(id, name, systemPrompt, providerId, model, thinking, "");
         }
@@ -86,6 +111,8 @@ final class Store {
     // deleted profile's folder is not reused and restore gives the profile its own folder back.
     final LinkedHashMap<String,String> profileFolders = new LinkedHashMap<>();
     final ArrayList<McpServers.Server> mcpServers = new ArrayList<>();
+    // The shared skill list. Skill files live outside the workspace; SkillLibrary owns them.
+    final ArrayList<Skill> skills = new ArrayList<>();
     // Profile id to the ids of the MCP servers it has picked.
     private final HashMap<String,LinkedHashSet<String>> profileServers = new HashMap<>();
     String activeProfileId = "";
@@ -130,6 +157,8 @@ final class Store {
     private static String keyErrorKey(String id) { return field(id, "key_error"); }
     private static String grantsKey(String id) { return "profile." + id + ".grants"; }
     private static String rulesKey(String id) { return "profile." + id + ".rules"; }
+    private static String profileSkillsKey(String id) { return "profile." + id + ".skills"; }
+    private static String skillKey(String id, String name) { return "skill." + id + "." + name; }
     private static String b64(String s) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(s.getBytes(StandardCharsets.UTF_8));
     }
@@ -225,6 +254,7 @@ final class Store {
     }
 
     private void read() {
+        readSkills();
         String pids = bytes.get("provider_ids", "");
         if (!pids.isEmpty()) for (String id : pids.split(",")) {
             if (id.isEmpty()) continue;
@@ -257,6 +287,7 @@ final class Store {
                 profileFolders.get(id));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
+            readProfileSkills(profile);
             profiles.add(profile);
         }
         readMcp();
@@ -642,15 +673,17 @@ final class Store {
         }
         Profile profile = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(),
             providerId, checkModel(model), normalizeThinking(thinking), folder);
-        // The grants, rules and server picks of a deleted profile stay stored under its id.
+        // The grants, rules, skill picks and server picks of a deleted profile stay stored under its id.
         decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
         profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
+        readProfileSkills(profile);
         readProfileServers(profile);
         Write w = new Write();
         putProfile(w, profile);
         w.put("profile_folders", encodeProfileFolders(profileFolders));
         putGrants(w, profile);
         putRules(w, profile);
+        w.put(profileSkillsKey(id), String.join(",", profile.skills));
         ArrayList<Profile> all = new ArrayList<>(profiles);
         all.add(profile);
         w.put("profile_ids", joinProfileIds(all));
@@ -660,6 +693,175 @@ final class Store {
         profiles.add(profile);
         if (first) activeProfileId = profile.id;
         return profile;
+    }
+
+    // ---- Skills: one shared list, picked per profile ----
+
+    private void readSkills() {
+        String ids = bytes.get("skill_ids", "");
+        if (!ids.isEmpty()) for (String id : ids.split(",")) {
+            if (id.isEmpty() || findSkill(id) != null) continue;
+            Skill s = new Skill(id);
+            s.name = bytes.get(skillKey(id, "name"), "");
+            s.description = bytes.get(skillKey(id, "description"), "");
+            s.currentVersion = bytes.get(skillKey(id, "current"), "");
+            s.previousVersion = bytes.get(skillKey(id, "previous"), "");
+            s.pendingVersion = bytes.get(skillKey(id, "pending"), "");
+            s.pendingReason = bytes.get(skillKey(id, "pending_reason"), "");
+            s.pendingTime = parseLong(bytes.get(skillKey(id, "pending_time"), "0"));
+            s.nextVersion = Math.max(1, parseInt(bytes.get(skillKey(id, "next_version"), "1"), 1));
+            s.rejectedName = bytes.get(skillKey(id, "rejected_name"), "");
+            s.rejectedReason = bytes.get(skillKey(id, "rejected_reason"), "");
+            s.rejectionNote = bytes.get(skillKey(id, "rejected_note"), "");
+            s.rejectedTime = parseLong(bytes.get(skillKey(id, "rejected_time"), "0"));
+            skills.add(s);
+        }
+    }
+
+    private static long parseLong(String value) {
+        try { return Long.parseLong(value); } catch (NumberFormatException e) { return 0; }
+    }
+    private static int parseInt(String value, int fallback) {
+        try { return Integer.parseInt(value); } catch (NumberFormatException e) { return fallback; }
+    }
+
+    private void readProfileSkills(Profile profile) {
+        profile.skills.clear();
+        String ids = bytes.get(profileSkillsKey(profile.id), "");
+        if (ids.isEmpty()) return;
+        for (String id : ids.split(",")) {
+            if (id.isEmpty()) continue;
+            Skill skill = findSkill(id);
+            if (skill != null && skill.approved()) profile.skills.add(id);
+        }
+    }
+
+    Skill findSkill(String id) {
+        if (id == null) return null;
+        for (Skill s : skills) if (s.id.equals(id)) return s;
+        return null;
+    }
+
+    List<Skill> skillsFor(Profile profile) {
+        ArrayList<Skill> out = new ArrayList<>();
+        if (profile == null) return out;
+        for (String id : profile.skills) {
+            Skill s = findSkill(id);
+            if (s != null && s.approved()) out.add(s);
+        }
+        return out;
+    }
+
+    List<String> profilesUsingSkill(String skillId) {
+        ArrayList<String> out = new ArrayList<>();
+        if (skillId == null) return out;
+        for (Profile p : profiles) if (p.skills.contains(skillId)) out.add(p.id);
+        return out;
+    }
+
+    private void putSkillFields(Write w, Skill s) {
+        w.put(skillKey(s.id, "name"), s.name == null ? "" : s.name);
+        w.put(skillKey(s.id, "description"), s.description == null ? "" : s.description);
+        w.put(skillKey(s.id, "current"), s.currentVersion == null ? "" : s.currentVersion);
+        w.put(skillKey(s.id, "previous"), s.previousVersion == null ? "" : s.previousVersion);
+        w.put(skillKey(s.id, "pending"), s.pendingVersion == null ? "" : s.pendingVersion);
+        w.put(skillKey(s.id, "pending_reason"), s.pendingReason == null ? "" : s.pendingReason);
+        w.put(skillKey(s.id, "pending_time"), String.valueOf(s.pendingTime));
+        w.put(skillKey(s.id, "next_version"), String.valueOf(Math.max(1, s.nextVersion)));
+        w.put(skillKey(s.id, "rejected_name"), s.rejectedName == null ? "" : s.rejectedName);
+        w.put(skillKey(s.id, "rejected_reason"), s.rejectedReason == null ? "" : s.rejectedReason);
+        w.put(skillKey(s.id, "rejected_note"), s.rejectionNote == null ? "" : s.rejectionNote);
+        w.put(skillKey(s.id, "rejected_time"), String.valueOf(s.rejectedTime));
+    }
+    private void copySkillFields(Skill from, Skill to) {
+        to.name = from.name; to.description = from.description;
+        to.currentVersion = from.currentVersion; to.previousVersion = from.previousVersion;
+        to.pendingVersion = from.pendingVersion; to.pendingReason = from.pendingReason; to.pendingTime = from.pendingTime;
+        to.nextVersion = from.nextVersion;
+        to.rejectedName = from.rejectedName; to.rejectedReason = from.rejectedReason;
+        to.rejectionNote = from.rejectionNote; to.rejectedTime = from.rejectedTime;
+    }
+    private static String joinSkillIds(List<Skill> list, Skill extra) {
+        StringBuilder b = new StringBuilder();
+        for (Skill s : list) { if (b.length() > 0) b.append(','); b.append(s.id); }
+        if (extra != null) { if (b.length() > 0) b.append(','); b.append(extra.id); }
+        return b.toString();
+    }
+
+    // Adds a new skill record (when add is true) or replaces an existing one in one commit.
+    Skill saveSkill(Skill desired, boolean add) {
+        if (desired == null || desired.id == null || desired.id.isEmpty())
+            throw new IllegalArgumentException("Skill not found.");
+        Skill existing = findSkill(desired.id);
+        if (add && existing != null) throw new IllegalArgumentException("Skill already exists.");
+        if (!add && existing == null) throw new IllegalArgumentException("Skill not found.");
+        Write w = new Write();
+        putSkillFields(w, desired);
+        if (add) w.put("skill_ids", joinSkillIds(skills, desired));
+        w.commit(bytes);
+        if (add) {
+            skills.add(desired);
+            return desired;
+        }
+        copySkillFields(desired, existing);
+        return existing;
+    }
+
+    // Removes a skill record and its picks from every profile in one commit.
+    Skill removeSkill(String id) {
+        Skill existing = findSkill(id);
+        if (existing == null) throw new IllegalArgumentException("Skill not found.");
+        ArrayList<Skill> remaining = new ArrayList<>();
+        for (Skill s : skills) if (!s.id.equals(id)) remaining.add(s);
+        Write w = new Write();
+        for (String name : new String[]{"name", "description", "current", "previous", "pending", "pending_reason",
+                "pending_time", "next_version", "rejected_name", "rejected_reason", "rejected_note", "rejected_time"})
+            w.remove(skillKey(id, name));
+        w.put("skill_ids", joinSkillIds(remaining, null));
+        for (Profile p : profiles) {
+            if (!p.skills.contains(id)) continue;
+            LinkedHashSet<String> next = new LinkedHashSet<>(p.skills);
+            next.remove(id);
+            w.put(profileSkillsKey(p.id), String.join(",", next));
+        }
+        // Deleted profiles keep their picks under their id; a restore must not bring this one back.
+        for (String profileId : profileFolders.keySet()) {
+            if (findProfile(profileId) != null) continue;
+            LinkedHashSet<String> next = new LinkedHashSet<>(Arrays.asList(bytes.get(profileSkillsKey(profileId), "").split(",")));
+            if (next.remove(id)) w.put(profileSkillsKey(profileId), String.join(",", next));
+        }
+        w.commit(bytes);
+        skills.remove(existing);
+        for (Profile p : profiles) p.skills.remove(id);
+        return existing;
+    }
+
+    // Puts a quarantined skill record back under its id. Its profile picks are not restored.
+    Skill restoreSkill(Skill skill) {
+        if (skill == null || skill.id == null || skill.id.isEmpty() || findSkill(skill.id) != null)
+            throw new IllegalArgumentException("Skill already exists.");
+        Write w = new Write();
+        putSkillFields(w, skill);
+        w.put("skill_ids", joinSkillIds(skills, skill));
+        w.commit(bytes);
+        skills.add(skill);
+        return skill;
+    }
+
+    void setProfileSkills(String profileId, Collection<String> ids) {
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        LinkedHashSet<String> next = new LinkedHashSet<>();
+        if (ids != null) for (String id : ids) {
+            Skill skill = findSkill(id);
+            if (skill != null && skill.approved()) next.add(id);
+        }
+        if (next.equals(profile.skills)) return;
+        Write w = new Write();
+        w.put(profileSkillsKey(profileId), String.join(",", next));
+        w.commit(bytes);
+        profile.skills.clear();
+        profile.skills.addAll(next);
     }
 
     // ---- MCP servers: one shared list, picked per profile ----

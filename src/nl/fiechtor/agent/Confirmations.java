@@ -48,11 +48,18 @@ final class Confirmations {
     private long deadlineMs;
     private Store.Profile profile;
     private String workspace, homeDir;
+    private final ArrayList<String> readRoots = new ArrayList<>();
     private int timeoutSeconds = Store.DEFAULT_CONFIRM_TIMEOUT;
 
     Confirmations(Clock clock, Responder responder) {
         this.clock = clock;
         this.responder = responder;
+    }
+
+    // Folders outside the workspace that this session's read-only file tools may use.
+    void readRoots(Collection<String> roots) {
+        readRoots.clear();
+        readRoots.addAll(roots);
     }
 
     void enqueue(Request request, Store.Profile activeProfile, String workspacePath, String homePath, int timeout) {
@@ -76,7 +83,7 @@ final class Confirmations {
                 continue;
             }
             String pathError;
-            if (request.phoneArgs == null) pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir);
+            if (request.phoneArgs == null) pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir, readRoots);
             else pathError = PhoneTools.tool(request.tool) == null ? "Unknown phone tool." : PhoneTools.problem(request.canonicalArgs);
             if (pathError != null) { responder.answer(request, false, pathError); continue; }
             Grants.Decision decision = Grants.check(profile, request.tool, request.canonicalArgs, sessionAllowed);
