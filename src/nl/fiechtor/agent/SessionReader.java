@@ -83,7 +83,7 @@ final class SessionReader {
         if (message == null) return out;
         Object role = message.get("role");
         if ("user".equals(role)) {
-            String text = text(message.get("content")).trim();
+            String text = Voice.ownerText(text(message.get("content"))).trim();
             if (!text.isEmpty()) out.add(new Entry("You", text));
             return out;
         }

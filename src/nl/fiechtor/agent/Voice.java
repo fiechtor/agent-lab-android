@@ -42,14 +42,18 @@ final class Voice {
         return trimmed.length() <= MAX_VOICE_NAME ? trimmed : trimmed.substring(0, MAX_VOICE_NAME);
     }
 
-    // Appended to every profile's system prompt at engine start. System prompts live in the
-    // store, so the voice rules are combined when the engine is launched.
-    static String engineSystemPrompt(String base) {
-        String prompt = base == null ? "" : base.trim();
-        String rules = "Messages that begin with \"" + SPOKEN_PREFIX + "\" were spoken aloud by the owner, so write the reply to be heard. "
+    // Appended with --append-system-prompt at engine start, so an empty profile system prompt
+    // still keeps Pi's default preamble, tools and docs.
+    static String voiceRules() {
+        return "Messages that begin with \"" + SPOKEN_PREFIX + "\" were spoken aloud by the owner, so write the reply to be heard. "
             + "End a reply to a spoken message with a <speak> block of one or two short sentences: only that block is read aloud and captioned. "
             + "Tool calls and their results are never read aloud.";
-        return prompt.isEmpty() ? rules : prompt + "\n\n" + rules;
+    }
+
+    // The owner-facing text of a user message, without the marker that tells the engine it was spoken.
+    static String ownerText(String text) {
+        if (text == null) return "";
+        return text.startsWith(SPOKEN_PREFIX) ? text.substring(SPOKEN_PREFIX.length()) : text;
     }
 
     static String enginePrompt(String text, boolean spoken) {
@@ -66,24 +70,89 @@ final class Voice {
             String cleaned = firstSentences(cleanSpoken(block), 2);
             if (!cleaned.isEmpty()) return cleaned;
         }
-        return firstSentences(stripCode(reply), 2);
+        return firstSentences(stripCode(withoutSpeakBlocks(reply)), 2);
     }
 
     // The reply as shown in the chat. The machine-facing <speak> block is hidden; if the reply
     // held nothing else, its spoken words are shown instead.
     static String chatText(String reply) {
         if (reply == null) return "";
-        String without = SPEAK_BLOCK.matcher(reply).replaceAll(" ").trim();
+        String without = withoutSpeakBlocks(reply);
         if (!without.isEmpty()) return without;
         return spokenText(reply);
     }
 
+    private static String withoutSpeakBlocks(String reply) {
+        if (reply == null) return "";
+        List<Block> blocks = speakBlocks(reply);
+        if (blocks.isEmpty()) return reply.trim();
+        StringBuilder out = new StringBuilder();
+        int at = 0;
+        for (Block b : blocks) {
+            if (b.start > at) out.append(reply, at, b.start);
+            out.append(' ');
+            at = b.end;
+        }
+        if (at < reply.length()) out.append(reply, at, reply.length());
+        return out.toString().trim();
+    }
+
     static String speakBlock(String reply) {
-        if (reply == null) return null;
-        java.util.regex.Matcher m = SPEAK_BLOCK.matcher(reply);
-        String last = null;
-        while (m.find()) last = m.group(1);
-        return last;
+        List<Block> blocks = speakBlocks(reply);
+        return blocks.isEmpty() ? null : blocks.get(blocks.size() - 1).content;
+    }
+
+    private static final class Block {
+        final int start, end;
+        final String content;
+        Block(int start, int end, String content) { this.start = start; this.end = end; this.content = content; }
+    }
+
+    // Complete <speak> tags paired in order outside code. A lone opening tag in prose is
+    // replaced by the next real opening tag, so a mention never captures the reply after it.
+    private static List<Block> speakBlocks(String reply) {
+        ArrayList<Block> blocks = new ArrayList<>();
+        if (reply == null || reply.isEmpty()) return blocks;
+        List<int[]> code = codeRanges(reply);
+        java.util.regex.Matcher m = TAG.matcher(reply);
+        int openTag = -1, openContent = -1;
+        while (m.find()) {
+            if (inside(m.start(), code)) continue;
+            if (m.group().startsWith("</")) {
+                if (openTag >= 0) {
+                    blocks.add(new Block(openTag, m.end(), reply.substring(openContent, m.start())));
+                    openTag = -1; openContent = -1;
+                }
+            } else {
+                openTag = m.start();
+                openContent = m.end();
+            }
+        }
+        return blocks;
+    }
+
+    private static boolean inside(int position, List<int[]> ranges) {
+        for (int[] range : ranges) if (position >= range[0] && position < range[1]) return true;
+        return false;
+    }
+
+    private static List<int[]> codeRanges(String text) {
+        ArrayList<int[]> ranges = new ArrayList<>();
+        int i = 0, n = text.length();
+        while (i < n) {
+            if (text.startsWith("```", i)) {
+                int end = text.indexOf("```", i + 3);
+                int stop = end < 0 ? n : end + 3;
+                ranges.add(new int[]{i, stop});
+                i = stop;
+            } else if (text.charAt(i) == '`') {
+                int end = text.indexOf('`', i + 1);
+                if (end < 0) { i++; continue; }
+                ranges.add(new int[]{i, end + 1});
+                i = end + 1;
+            } else i++;
+        }
+        return ranges;
     }
 
     private static String cleanSpoken(String text) {
@@ -218,8 +287,8 @@ final class Voice {
         return normalizeMode(profileDefault);
     }
 
-    private static final java.util.regex.Pattern SPEAK_BLOCK =
-        java.util.regex.Pattern.compile("(?is)<speak\\b[^>]*>(.*?)</speak\\s*>");
+    private static final java.util.regex.Pattern TAG =
+        java.util.regex.Pattern.compile("(?is)<speak\\b[^>]*>|</speak\\s*>");
     private static final java.util.regex.Pattern FENCE =
         java.util.regex.Pattern.compile("(?s)```.*?```");
 }

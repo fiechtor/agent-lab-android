@@ -17,14 +17,14 @@ final class AndroidSpeaker implements VoiceIO.Output {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextToSpeech tts;
     private boolean ready;
-    private boolean initStarted;
+    private boolean initStarted, initFailed, offlineVoice;
     private int ttsGeneration;
     private String engine = "", language = Voice.DEFAULT_LANGUAGE, voiceName = "";
     private String pendingText;
-    private Runnable pendingDone;
+    private VoiceIO.Input.SpeakDone pendingDone;
     private long utteranceSeq;
     private String currentUtterance;
-    private Runnable currentDone;
+    private VoiceIO.Input.SpeakDone currentDone;
 
     AndroidSpeaker(Context context) { app = context.getApplicationContext(); }
 
@@ -46,18 +46,22 @@ final class AndroidSpeaker implements VoiceIO.Output {
             ready = false;
             if (wantedEngine != null && !wantedEngine.isEmpty() && engine.equals(wantedEngine)) {
                 engine = "";
+                initFailed = false;
                 create("");
-            } else failPending();
+            } else {
+                initFailed = true;
+                failPending();
+            }
             return;
         }
     }
 
     private void failPending() {
         String text = pendingText;
-        Runnable done = pendingDone;
+        VoiceIO.Input.SpeakDone done = pendingDone;
         pendingText = null; pendingDone = null;
         // Without a usable engine, let the caller leave the speaking state.
-        if (text != null && done != null) done.run();
+        if (text != null && done != null) done.done(false);
     }
 
     private void onInit(int gen, int status, String wantedEngine) {
@@ -66,35 +70,40 @@ final class AndroidSpeaker implements VoiceIO.Output {
             ready = false;
             if (wantedEngine != null && !wantedEngine.isEmpty() && engine.equals(wantedEngine)) {
                 engine = "";
+                initFailed = false;
                 create("");
-            } else failPending();
+            } else {
+                initFailed = true;
+                failPending();
+            }
             return;
         }
+        initFailed = false;
         ready = true;
         try {
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 public void onStart(String utteranceId) {}
-                public void onDone(String utteranceId) { main.post(() -> finishUtterance(utteranceId)); }
-                public void onError(String utteranceId) { main.post(() -> finishUtterance(utteranceId)); }
-                public void onStop(String utteranceId, boolean interrupted) { main.post(() -> finishUtterance(utteranceId)); }
+                public void onDone(String utteranceId) { main.post(() -> finishUtterance(utteranceId, true)); }
+                public void onError(String utteranceId) { main.post(() -> finishUtterance(utteranceId, false)); }
+                public void onStop(String utteranceId, boolean interrupted) { main.post(() -> finishUtterance(utteranceId, false)); }
             });
         } catch (RuntimeException ignored) {}
         applyLanguageVoice();
         if (pendingText != null && !pendingText.isEmpty()) {
             String text = pendingText;
-            Runnable done = pendingDone;
+            VoiceIO.Input.SpeakDone done = pendingDone;
             pendingText = null;
             pendingDone = null;
             speak(text, done);
         }
     }
 
-    private void finishUtterance(String id) {
+    private void finishUtterance(String id, boolean ok) {
         if (id == null || !id.equals(currentUtterance)) return;
-        Runnable done = currentDone;
+        VoiceIO.Input.SpeakDone done = currentDone;
         currentUtterance = null;
         currentDone = null;
-        if (done != null) done.run();
+        if (done != null) done.done(ok);
     }
 
     @Override public boolean ready() { return ready; }
@@ -114,14 +123,17 @@ final class AndroidSpeaker implements VoiceIO.Output {
     }
 
     private void applyLanguageVoice() {
+        offlineVoice = false;
         if (!ready || tts == null) return;
         try {
             Locale locale = Locale.forLanguageTag(language);
             tts.setLanguage(locale);
             android.speech.tts.Voice chosen = pickVoice(locale, voiceName);
-            if (chosen != null) tts.setVoice(chosen);
+            if (chosen == null) return;
+            tts.setVoice(chosen);
             tts.setSpeechRate(1.0f);
             tts.setPitch(1.0f);
+            offlineVoice = true;
         } catch (RuntimeException ignored) {}
     }
 
@@ -153,26 +165,31 @@ final class AndroidSpeaker implements VoiceIO.Output {
         } catch (RuntimeException e) { return false; }
     }
 
-    @Override public void speak(String text, Runnable done) {
-        if (text == null || text.trim().isEmpty()) { if (done != null) done.run(); return; }
-        if (!initStarted) init();
+    @Override public void speak(String text, VoiceIO.Input.SpeakDone done) {
+        if (text == null || text.trim().isEmpty()) { if (done != null) done.done(true); return; }
+        if (!initStarted || initFailed) {
+            initFailed = false; initStarted = false;
+            init();
+        }
+        if (initFailed && !ready) { if (done != null) done.done(false); return; }
         if (!ready || tts == null) {
             pendingText = text;
             pendingDone = done;
             return;
         }
+        if (!offlineVoice) { if (done != null) done.done(false); return; }
         if (currentDone != null && currentUtterance != null) {
-            Runnable old = currentDone;
+            VoiceIO.Input.SpeakDone old = currentDone;
             currentDone = null;
             currentUtterance = null;
-            old.run();
+            old.done(false);
         }
         currentUtterance = "voice-" + (++utteranceSeq);
         currentDone = done;
         int result;
         try { result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance); }
         catch (RuntimeException e) { result = TextToSpeech.ERROR; }
-        if (result == TextToSpeech.ERROR) finishUtterance(currentUtterance);
+        if (result == TextToSpeech.ERROR) finishUtterance(currentUtterance, false);
     }
 
     @Override public void stop() {

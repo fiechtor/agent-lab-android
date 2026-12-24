@@ -15,6 +15,7 @@ interface VoiceIO {
             void onLevel(float rms);
         }
         interface ModelCallback { void status(int state, String message); }
+        interface SpeakDone { void done(boolean spoken); }
         boolean available();
         void start(String language, Listener listener);
         void stop();
@@ -27,7 +28,7 @@ interface VoiceIO {
         boolean ready();
         void setEngine(String engine);
         void setLanguageVoice(String language, String voiceName);
-        void speak(String text, Runnable done);
+        void speak(String text, Input.SpeakDone done);
         void stop();
         void shutdown();
         List<String> voices(String language);
