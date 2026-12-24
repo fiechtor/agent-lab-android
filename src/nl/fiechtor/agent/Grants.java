@@ -31,7 +31,8 @@ final class Grants {
         String defaultLevel() { return defaultGrant; }
     }
 
-    static final Tool[] CATALOG = {
+    // The engine's own tools; CATALOG adds the phone tools to them.
+    private static final Tool[] ENGINE = {
         new Tool("read", "Workspace files", "Read a file in the workspace", false),
         new Tool("grep", "Workspace files", "Search files in the workspace", false),
         new Tool("find", "Workspace files", "Find files by name in the workspace", false),
@@ -44,6 +45,15 @@ final class Grants {
         new Tool("search_sessions", "Sessions", "Search this profile's other sessions", false),
         new Tool("read_session", "Sessions", "Read one of this profile's sessions, a part at a time", false)
     };
+
+    static final Tool[] CATALOG = catalog();
+
+    private static Tool[] catalog() {
+        ArrayList<Tool> out = new ArrayList<>(Arrays.asList(ENGINE));
+        for (PhoneTools.Tool t : PhoneTools.CATALOG)
+            out.add(new Tool(t.name, t.area, t.description, t.write, t.write ? Store.GRANT_ASK : Store.GRANT_ALLOW, false));
+        return out.toArray(new Tool[0]);
+    }
 
     static Tool tool(String name) {
         if (name == null) return null;
@@ -65,6 +75,7 @@ final class Grants {
 
     static LinkedHashMap<String,String> defaultGrants() {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
+        // Phone tools and bash have grantedByDefault=false: the owner switches those on.
         for (Tool t : CATALOG) if (t.grantedByDefault) out.put(t.name, t.defaultLevel());
         return out;
     }
@@ -96,6 +107,32 @@ final class Grants {
         StringBuilder b = new StringBuilder();
         writeCanonical(b, value);
         return b.toString();
+    }
+
+    // The value the phone tool will see, chosen so its String.valueOf matches the sheet.
+    static Object normalizedArg(Object value) {
+        if (value == null) return null;
+        if (value instanceof CharSequence || value instanceof Character) return value.toString();
+        if (value instanceof Boolean) return value;
+        if (value instanceof Number) {
+            Number n = (Number) value;
+            if (n instanceof BigDecimal) {
+                BigDecimal d = ((BigDecimal) n).stripTrailingZeros();
+                if (d.scale() <= 0) {
+                    try { return d.toBigIntegerExact(); } catch (ArithmeticException ignored) {}
+                }
+                return n.toString().equals(canonical(value)) ? n : canonical(value);
+            }
+            if (n instanceof Double || n instanceof Float) {
+                double d = n.doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) return canonical(value);
+                if (d == Math.rint(d) && Math.abs(d) < 1e15) return (long) d;
+                return n.toString().equals(canonical(value)) ? n : canonical(value);
+            }
+            return n;
+        }
+        // Objects and arrays reach droid-mcp through String.valueOf; pass the same text shown.
+        return canonical(value);
     }
 
     private static void writeCanonical(StringBuilder b, Object value) {
@@ -171,7 +208,8 @@ final class Grants {
         b.append('"');
     }
 
-    static String display(String canonical) {
+    // The exact string a quoted canonical argument stands for; paths use this.
+    static String decode(String canonical) {
         if (canonical == null) return "";
         if (canonical.length() >= 2 && canonical.charAt(0) == '"' && canonical.charAt(canonical.length() - 1) == '"') {
             StringBuilder b = new StringBuilder();
@@ -200,6 +238,35 @@ final class Grants {
             return b.toString();
         }
         return canonical;
+    }
+
+    // What the confirmation sheet shows: decoded, with control and bidi characters removed.
+    static String display(String canonical) {
+        String text = decode(canonical);
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (unsafeDisplayChar(c)) continue;
+            b.append(c);
+        }
+        return b.toString();
+    }
+
+    private static boolean unsafeDisplayChar(char c) {
+        if (Character.isISOControl(c)) return true;
+        if (c == '\u061C' || c == '\u200E' || c == '\u200F') return true;
+        if (c >= '\u202A' && c <= '\u202E') return true;
+        if (c >= '\u2066' && c <= '\u2069') return true;
+        return c == '\u2028' || c == '\u2029';
+    }
+
+    static final int SHEET_MAX_CHARS = 4000;
+    static String clipForSheet(String shown) {
+        if (shown == null) return "";
+        if (shown.length() <= SHEET_MAX_CHARS) return shown;
+        int end = SHEET_MAX_CHARS;
+        if (end > 0 && Character.isHighSurrogate(shown.charAt(end - 1))) end--;
+        return shown.substring(0, end) + "\n[cut off after " + end + " characters; " + shown.length() + " in all]";
     }
 
     static boolean ruleMatches(Store.Rule rule, String tool, Map<String,String> args) {

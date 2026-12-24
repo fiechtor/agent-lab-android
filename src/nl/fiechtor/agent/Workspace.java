@@ -23,7 +23,7 @@ final class Workspace {
         } else {
             String canonical = canonicalArgs.get("path");
             if (!isJsonString(canonical)) return "The path for the " + tool + " tool must be text inside this profile's workspace.";
-            raw = Grants.display(canonical);
+            raw = Grants.decode(canonical);
             if (raw.isEmpty() && !required) raw = ".";
         }
         if (cwd == null || cwd.isEmpty()) return "The workspace is not ready, so the " + tool + " tool cannot run.";

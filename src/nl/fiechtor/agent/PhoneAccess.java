@@ -1,0 +1,58 @@
+package nl.fiechtor.agent;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.SystemClock;
+import android.provider.Settings;
+
+// The Android side of AccessWait: what is granted, and which dialog or settings screen asks for it.
+// Access names other than PhoneTools.ALL_FILES are runtime permission names.
+final class PhoneAccess implements AccessWait.Host {
+    static final int REQUEST = 45;
+
+    private final SessionManager sessions;
+    // The activity that can show a request; null without one.
+    Activity screen;
+
+    PhoneAccess(SessionManager sessions) { this.sessions = sessions; }
+
+    @Override public boolean granted(String access) {
+        Context app = sessions.app;
+        if (PhoneTools.ALL_FILES.equals(access)) return Outbox.hasAllFilesAccess(app);
+        return app.checkSelfPermission(access) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override public boolean visible() { return sessions.appVisible(); }
+
+    @Override public boolean request(String access) {
+        Activity activity = screen;
+        if (activity == null) return false;
+        if (PhoneTools.ALL_FILES.equals(access)) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + activity.getPackageName())), REQUEST);
+                    return true;
+                } catch (Exception ignored) {}
+                try {
+                    activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQUEST);
+                    return true;
+                } catch (Exception e) { return false; }
+            }
+            access = android.Manifest.permission.WRITE_EXTERNAL_STORAGE;
+        }
+        activity.requestPermissions(new String[]{access}, REQUEST);
+        return true;
+    }
+
+    @Override public String label(String access) {
+        if (PhoneTools.ALL_FILES.equals(access)) return "All files access";
+        return access.substring(access.lastIndexOf('.') + 1).replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
+    }
+
+    @Override public long nowMs() { return SystemClock.elapsedRealtime(); }
+}

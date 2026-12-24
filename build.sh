@@ -33,22 +33,52 @@ else
   test -s build/engine-pack/lib/arm64-v8a/libpibolt.so
   test -s build/engine-pack/assets/engine/manifest.json
 fi
+# The libraries (droid-mcp and what it needs), each pinned by hash in deps.lock.
+# tools/resolve-deps.py rewrites the list.
+mkdir -p build/deps
+while read -r sha url; do
+  f=build/deps/${url##*/}
+  if [ ! -f "$f" ]; then curl -fsSL --retry 2 -o "$f.tmp" "$url"; mv "$f.tmp" "$f"; fi
+  echo "$sha  $f" | sha256sum -c --quiet
+done < deps.lock
+# Dexing them takes about a minute, so it is done once per dependency list and dexer (ADR 0001).
+DEPS_OUT=build/deps-out/$( { cat deps.lock; "$BT/d8" --version; } | sha256sum | cut -c1-16)
+if [ ! -f "$DEPS_OUT/done" ]; then
+  rm -rf build/deps-out
+  mkdir -p "$DEPS_OUT/jars" "$DEPS_OUT/dex"
+  while read -r sha url; do
+    file=${url##*/}
+    case $file in
+      *.aar) unzip -p "build/deps/$file" classes.jar > "$DEPS_OUT/jars/${file%.aar}.jar" ;;
+      *) cp "build/deps/$file" "$DEPS_OUT/jars/" ;;
+    esac
+  done < deps.lock
+  "$BT/d8" --release --min-api 28 --lib "$ANDROID" --output "$DEPS_OUT/dex" "$DEPS_OUT"/jars/*.jar
+  touch "$DEPS_OUT/done"
+fi
+CP=$(printf '%s:' "$DEPS_OUT"/jars/*.jar)
 rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
 cp -a assets/. build/combined-assets/
 cp -a build/engine-pack/assets/. build/combined-assets/
+# Notices for the libraries, shown in Settings.
+mkdir -p build/combined-assets/licenses
+cp licenses/LIBRARIES.md licenses/Apache-2.0 build/combined-assets/licenses/
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A build/combined-assets --version-code "$VERSION_CODE" --version-name "$VERSION" --replace-version -o build/base.apk build/res.zip
 if command -v javac >/dev/null; then
-  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID:$BT/core-lambda-stubs.jar" -d build/classes $(find src -name '*.java')
+  javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID:$BT/core-lambda-stubs.jar" -classpath "$CP" -d build/classes $(find src -name '*.java')
 else
   : "${ECJ_JAR:?Set ECJ_JAR when javac is unavailable}"
-  java -jar "$ECJ_JAR" -encoding UTF-8 -source 8 -target 8 -proc:none -classpath "$ANDROID" -d build/classes $(find src -name '*.java')
+  java -jar "$ECJ_JAR" -encoding UTF-8 -source 8 -target 8 -proc:none -classpath "$ANDROID:$CP" -d build/classes $(find src -name '*.java')
 fi
 (cd build/classes && zip -qr ../classes.jar .)
 "$BT/d8" --min-api 28 --lib "$ANDROID" --output build/dex build/classes.jar
 cp build/base.apk build/unsigned.apk
-(cd build/dex && zip -q ../unsigned.apk classes.dex)
+# The app's own dex comes first; the libraries' follow as classes2.dex and on.
+n=2
+for dex in "$DEPS_OUT"/dex/classes*.dex; do cp "$dex" "build/dex/classes$n.dex"; n=$((n+1)); done
+(cd build/dex && zip -q ../unsigned.apk classes*.dex)
 (cd build/engine-pack && zip -qr ../unsigned.apk lib)
 "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
 if [ ! -f "$KEYSTORE" ]; then
