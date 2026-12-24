@@ -52,11 +52,34 @@ Network from this Mac, no key, so the request is rejected before any model runs:
 
 Laya routing at threshold 0.8: **15 of 22 right, only 4 of 10 commands acted on, 1 wrong action** ("Turn off the kitchen light in an hour" switched it off now). "Turn on the kitchen light" itself scores 0.68 and would go to the LLM. Two other wordings of the intent question, tried by hand, scored 16 of 22 with 1 or 2 wrong actions; thresholds of 0.9 gave no wrong actions but handled only 1 or 2 commands.
 
+## Results with hosted models (2026-12-24)
+
+Same Mac, **not the phone**; mock Home Assistant; "Turn on the kitchen light", 10 runs (engine: 5 starts). Medians in ms from prompt to switch; engine cold start (about 290 to 380 ms) not included. Routing is scored once over the 22 utterances at threshold 0.8.
+
+| Decision model, one request | To switch | Right | Wrong actions |
+| - | - | - | - |
+| OpenRouter `typesafe/jev-1.16` | 167 | 21 | 1 |
+| OpenRouter `cloudflare/clef-2` | 211 | 21 | 1 |
+| OpenRouter `liquid/d1.3` | 252 | 21 | 1 |
+| OpenRouter `google/gemini-decision-2` | 255 | 22 | 0 |
+| OpenCode `jev-1.16` | 271 | 22 | 0 |
+| OpenCode `jev-1.13-free` | 274 | 22 | 0 |
+| OpenRouter `cloudflare/clef-flash` | 310 | 21 | 1 |
+
+| LLM tool call | Direct | Through the engine |
+| - | - | - |
+| OpenRouter `deepseek/deepseek-v4.1-flash` | 438 | 682 |
+| OpenCode `deepseek-v4.1-flash-fast` | 620 | 651 (p90 7599) |
+| OpenRouter `openai/gpt-6-luna` | 574 | 754 |
+| OpenRouter `anthropic/claude-haiku-5.5` | 701 | 846 |
+
+Every wrong action was "Turn off the kitchen light in an hour", switched off at once. A two-request chain took about 1.5 to 2 times as long as one request.
+
 ## What this does and does not show
 
 - Shown: on the same machine a 421M decision model switches about 3 to 7 times sooner than a 0.8B LLM calling a tool.
 - Shown: stock Laya is not accurate enough to route on.
-- **Not shown:** anything about hosted decision models against the hosted LLM the app uses, which is the question that decides go or no-go. No key was available.
-- **Not measured:** real Home Assistant, anything on the phone (network, engine start, on-device models), a second on-device model, and the OpenRouter and OpenCode request code against the real services (written from their docs).
+- Shown: from the Mac, hosted decision models switch about 2 to 5 times sooner than a hosted LLM through the engine, depending on the pair.
+- **Not measured:** real Home Assistant, anything on the phone (network, engine start, on-device models), and a second on-device model.
 
 The direct LLM path turns reasoning off on OpenRouter. The engine path sends what the app sends today, no reasoning setting, so a reasoning model uses its provider's default. If that is why the engine path is slow, changing it is a cheaper fix than routing.
