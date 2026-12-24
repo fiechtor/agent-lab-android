@@ -183,6 +183,8 @@ final class SessionRuntime {
     private void runPhoneTool(final Confirmations.Request request) {
         final int run = runNumber;
         PhoneTools.Tool tool = PhoneTools.tool(request.tool);
+        if (tool == null) { answerPhone(request.id, false, "Unknown phone tool."); return; }
+        if (!running || stopping) { answerPhone(request.id, false, "The owner stopped this reply."); return; }
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
         manager.needAccess(this, tool.access, timeout, error -> {
             if (closed || !ready) return;
@@ -367,18 +369,22 @@ final class SessionRuntime {
                 String tool = payload.optString("tool", "");
                 Object raw = plain(payload.opt("args"));
                 Map<?,?> rawArgs = raw instanceof Map ? (Map<?,?>) raw : Collections.emptyMap();
-                LinkedHashMap<String,String> canonical = Grants.canonicalArgs(rawArgs);
+                Map<String,Object> phoneArgs = null;
+                LinkedHashMap<String,String> canonical;
+                if (phone) {
+                    phoneArgs = new LinkedHashMap<>();
+                    for (Map.Entry<?,?> entry : rawArgs.entrySet())
+                        phoneArgs.put(String.valueOf(entry.getKey()), Grants.normalizedArg(entry.getValue()));
+                    canonical = Grants.canonicalArgs(phoneArgs);
+                } else {
+                    canonical = Grants.canonicalArgs(rawArgs);
+                }
                 LinkedHashMap<String,String> display = new LinkedHashMap<>();
                 for (Map.Entry<String,String> entry : canonical.entrySet()) display.put(entry.getKey(), Grants.display(entry.getValue()));
                 Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
                 String workspace = engine != null ? engine.workspaceFor(profileId) : null;
                 String home = engine != null ? engine.homeFor(profileId) : null;
                 int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
-                Map<String,Object> phoneArgs = null;
-                if (phone) {
-                    phoneArgs = new LinkedHashMap<>();
-                    for (Map.Entry<?,?> entry : rawArgs.entrySet()) phoneArgs.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
                 confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display, phoneArgs), profile, workspace, home, timeout);
                 manager.confirmationChanged(this);
                 return;

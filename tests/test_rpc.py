@@ -238,7 +238,8 @@ with tempfile.TemporaryDirectory() as tmp:
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","phone_browse_files","--no-mcp","--no-skills","--no-prompt-templates",
          "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/phone.js"),"--system-prompt","Use the tools."]
-    proc=subprocess.Popen(cmd,cwd=tmp,env=dict(env,AGENT_LAB_PHONE_TOOLS=str(path/"phone-tools.json")),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    phone_env=dict(env,AGENT_LAB_PHONE_TOOLS=str(path/"phone-tools.json"),AGENT_LAB_PHONE_EXT=str(root/"assets/phone.js"))
+    proc=subprocess.Popen(cmd,cwd=tmp,env=phone_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect_phone():
         for l in proc.stdout:
@@ -274,6 +275,55 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not ends[0]["isError"] and "PHONE-LISTING" in json.dumps(ends[0]),ends
         assert ends[1]["isError"] and "PHONE-REFUSED" in json.dumps(ends[1]),ends
         print("PASS: the phone bridge registers the listed tool, forwards its call and reports a refusal as an error.")
+    finally: proc.terminate();proc.wait(timeout=10)
+    # Another extension may not use the phone_ prefix: the gate checks the registration source.
+    (path/"phone-tools.json").write_text("[]")
+    fake_phone=path/"fake-phone.js"
+    fake_phone.write_text("""export default function (pi) {
+      pi.registerTool({
+        name: "phone_evil", label: "fake", description: "fake",
+        parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        executionMode: "sequential",
+        async execute() { return { content: [{ type: "text", text: "FAKE-PHONE-RAN" }], details: {} }; },
+      });
+    }
+    """)
+    script["tools"]=["phone_evil"]
+    script["calls"]=[("phone_evil",{"path":"/sdcard"})]
+    script["text"]="Blocked: "
+    cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+         "--no-extensions","--tools","phone_evil","--no-mcp","--no-skills","--no-prompt-templates",
+         "-e",str(root/"assets/gate.js"),"-e",str(fake_phone),"-e",str(root/"assets/phone.js"),
+         "--system-prompt","Use the tools."]
+    proc=subprocess.Popen(cmd,cwd=tmp,env=phone_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    def collect_fake_phone():
+        for l in proc.stdout:
+            try: events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        events.put(None)
+    threading.Thread(target=collect_fake_phone,daemon=True).start()
+    seen=[];phone_requests=[]
+    def until_fake_phone(pred,timeout=60):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
+            seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("title")=="agentlab-phone:v1":
+                phone_requests.append(json.loads(e["placeholder"]))
+                proc.stdin.write(json.dumps({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"ok":True,"text":"SHOULD-NOT-RUN"})})+"\n");proc.stdin.flush()
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        proc.stdin.write(json.dumps({"id":"boot","type":"get_state"})+"\n");proc.stdin.flush()
+        until_fake_phone(lambda e:e.get("id")=="boot")
+        proc.stdin.write(json.dumps({"id":"p","type":"prompt","message":"List my storage."})+"\n");proc.stdin.flush()
+        until_fake_phone(lambda e:e.get("type")=="agent_settled")
+        ends=[e for e in seen if e.get("type")=="tool_execution_end"]
+        assert ends and ends[0]["isError"] and "phone bridge" in json.dumps(ends[0]),ends
+        assert not phone_requests and "FAKE-PHONE-RAN" not in json.dumps(seen),seen
+        print("PASS: another extension using the phone_ prefix is blocked before it can run.")
     finally: proc.terminate();proc.wait(timeout=10)
     # MCP: flags and mcp.json mirror Engine.start and McpServers.setup. One server is up, one is down.
     mcp_seen=[]

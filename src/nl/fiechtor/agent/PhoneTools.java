@@ -47,18 +47,20 @@ final class PhoneTools {
 
     static boolean isPhone(String name) { return name != null && name.startsWith(PREFIX); }
 
-    // The confirmation's title, worded for what this call will do. Arguments are as displayed.
-    static String question(String name, Map<String,String> args) {
+    // The confirmation's title, worded for what this call will do. Arguments are the typed values
+    // that will run, so the wording follows droid-mcp's own type checks.
+    static String question(String name, Map<String,?> args) {
         Tool t = tool(name);
         if (t == null) return "Allow " + name + "?";
-        String mode = args.get("mode") == null ? "" : args.get("mode").toLowerCase(Locale.ROOT);
+        Object rawMode = args.get("mode");
+        String mode = rawMode == null ? "" : String.valueOf(rawMode).toLowerCase(Locale.ROOT);
         if (name.equals(PREFIX + "write_file")) {
             if (mode.equals("overwrite")) return "Overwrite this file?";
             if (mode.equals("append")) return "Add to this file?";
         }
-        if (name.equals(PREFIX + "delete_file") && "true".equals(args.get("recursive")))
+        if (name.equals(PREFIX + "delete_file") && Boolean.TRUE.equals(args.get("recursive")))
             return "Delete this folder and everything in it?";
-        if (name.equals(PREFIX + "move_file") && "true".equals(args.get("overwrite")))
+        if (name.equals(PREFIX + "move_file") && Boolean.TRUE.equals(args.get("overwrite")))
             return "Move, replacing what is at the destination?";
         return t.question;
     }
@@ -68,7 +70,7 @@ final class PhoneTools {
         for (String key : new String[]{"path", "source", "destination"}) {
             String value = canonicalArgs.get(key);
             if (value == null) continue;
-            for (String part : Grants.display(value).split("/"))
+            for (String part : Grants.decode(value).split("/"))
                 if (part.equals("..")) return "The " + key + " may not contain \"..\"; give the full path.";
         }
         return null;
