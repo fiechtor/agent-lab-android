@@ -49,6 +49,8 @@ final class VoiceController {
     private boolean confirmVoiceAllowed = true, confirmTapRequired;
     private int listenGeneration, speechGeneration;
     private int ignoredRunNumber = -1;
+    private SessionRuntime queuedMutedRuntime;
+    private int queuedMutedRunNumber = -1;
     private boolean keepScreenOn;
 
     private LinearLayout barSlot, fullContainer;
@@ -289,6 +291,7 @@ final class VoiceController {
         confirmReadId = null; askReadId = null; confirmVoiceAllowed = true; confirmTapRequired = false;
         pendingListen = false; pendingListenFor = null; afterPermission = null;
         launchAutoListenPending = false; ignoredRunNumber = -1; listenTargetId = null;
+        queuedMutedRuntime = null; queuedMutedRunNumber = -1;
         applyKeepScreenOn();
         clearViews();
     }
@@ -299,8 +302,16 @@ final class VoiceController {
     }
 
     void onLeave() {
-        SessionRuntime runtime = host.currentRuntime();
-        if (runtime != null && runtime.running && ignoredRunNumber < 0) ignoredRunNumber = runtime.runNumber;
+        if (active) {
+            SessionRuntime runtime = host.currentRuntime();
+            if (runtime != null) {
+                if (runtime.running && ignoredRunNumber < 0) ignoredRunNumber = runtime.runNumber;
+                else if (runtime.queued) {
+                    queuedMutedRuntime = runtime;
+                    queuedMutedRunNumber = runtime.runNumber;
+                }
+            }
+        }
         left = true;
         launchAutoListenPending = false;
         stopListening();
@@ -318,6 +329,34 @@ final class VoiceController {
     void onResume() {
         left = false;
         applyKeepScreenOn();
+        if (!active) { render(); return; }
+        SessionRuntime r = host.currentRuntime();
+        Confirmations.Request c = r == null ? null : r.confirmations.pending();
+        Ask.Request a = r == null ? null : r.asks.pending();
+        if (c != null) {
+            if (confirmReadId != null && confirmReadId.equals(c.id)) {
+                state = VoiceTurns.State.CONFIRMING;
+                reading = false;
+                notice = confirmTapRequired ? "Tap Allow or Deny" : "Tap Allow or Deny, or tap the mic";
+                render();
+            } else onConfirmation(c);
+            return;
+        }
+        if (a != null) {
+            if (askReadId != null && askReadId.equals(a.id)) {
+                state = VoiceTurns.State.ASKING;
+                reading = false;
+                notice = "Tap to answer, or use the sheet";
+                render();
+            } else onAsk(a);
+            return;
+        }
+        if ((state == VoiceTurns.State.CONFIRMING || state == VoiceTurns.State.ASKING || state == VoiceTurns.State.THINKING)
+                && (r == null || (!r.running && !r.queued))) {
+            state = VoiceTurns.State.IDLE;
+            reading = false;
+            notice = "";
+        }
         render();
     }
 
@@ -329,8 +368,20 @@ final class VoiceController {
         try { main.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); } catch (RuntimeException ignored) {}
     }
 
+    private void trackQueuedMute() {
+        if (queuedMutedRuntime == null) return;
+        SessionRuntime r = queuedMutedRuntime;
+        if (r.closed || (!r.queued && !r.running && r.runNumber == queuedMutedRunNumber)) {
+            queuedMutedRuntime = null; queuedMutedRunNumber = -1;
+        } else if (r.running && r.runNumber == queuedMutedRunNumber + 1) {
+            ignoredRunNumber = r.runNumber;
+            queuedMutedRuntime = null; queuedMutedRunNumber = -1;
+        }
+    }
+
     void onRuntimeChanged() {
         if (!active) return;
+        trackQueuedMute();
         if (launchAutoListenPending && view == VoiceTurns.View.FULL && !left) {
             SessionRuntime runtime = host.currentRuntime();
             if (runtime == null || runtime.closed || (!runtime.ready && !runtime.starting)) {
@@ -544,8 +595,16 @@ final class VoiceController {
         if (purpose == ListenFor.CONFIRM) {
             SessionRuntime r = host.currentRuntime();
             Confirmations.Request pending = r == null ? null : r.confirmations.pending();
-            if (pending == null || listenTargetId == null || !listenTargetId.equals(confirmReadId)
-                    || !listenTargetId.equals(pending.id)) return;
+            if (pending == null) { settleAfterResolution(); return; }
+            if (listenTargetId == null || !listenTargetId.equals(confirmReadId)
+                    || !listenTargetId.equals(pending.id)) {
+                boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+                    pending.tool, pending.displayArgs, pending.guarded());
+                confirmTapRequired = tap; confirmVoiceAllowed = !tap;
+                reading = false; state = VoiceTurns.State.CONFIRMING;
+                notice = tap ? "Tap Allow or Deny" : "Tap Allow or Deny, or tap the mic";
+                render(); return;
+            }
             boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
                 pending.tool, pending.displayArgs, pending.guarded());
             confirmTapRequired = tap; confirmVoiceAllowed = !tap;
@@ -567,8 +626,13 @@ final class VoiceController {
         if (purpose == ListenFor.ASK) {
             SessionRuntime r = host.currentRuntime();
             Ask.Request pending = r == null ? null : r.asks.pending();
-            if (pending == null || listenTargetId == null || !listenTargetId.equals(askReadId)
-                    || !listenTargetId.equals(pending.id)) return;
+            if (pending == null) { settleAfterResolution(); return; }
+            if (listenTargetId == null || !listenTargetId.equals(askReadId)
+                    || !listenTargetId.equals(pending.id)) {
+                reading = false; state = VoiceTurns.State.ASKING;
+                notice = "Tap to answer, or use the sheet";
+                render(); return;
+            }
             String choice = VoiceCommands.matchingChoice(heard, pending.choices);
             host.voiceAnswerAsk(pending, choice != null ? choice : heard);
             reading = false; state = VoiceTurns.State.THINKING; notice = ""; render();
@@ -605,6 +669,12 @@ final class VoiceController {
 
     void onRunFinished(SessionRuntime runtime) {
         if (!active || runtime == null || runtime != host.currentRuntime()) return;
+        if (queuedMutedRuntime == runtime) {
+            if (!runtime.running && runtime.runNumber == queuedMutedRunNumber + 1) {
+                ignoredRunNumber = runtime.runNumber;
+            }
+            queuedMutedRuntime = null; queuedMutedRunNumber = -1;
+        }
         if (ignoredRunNumber >= 0 && runtime.runNumber == ignoredRunNumber) {
             ignoredRunNumber = -1;
             if (state == VoiceTurns.State.THINKING) {
@@ -790,6 +860,29 @@ final class VoiceController {
 
     // ---- the mic button ----
 
+    private void listenForConfirmation(Confirmations.Request pending) {
+        if (confirmReadId == null || !confirmReadId.equals(pending.id)) {
+            onConfirmation(pending);
+            return;
+        }
+        boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+            pending.tool, pending.displayArgs, pending.guarded());
+        confirmTapRequired = tap; confirmVoiceAllowed = !tap;
+        if (tap) {
+            state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render();
+            return;
+        }
+        requestListen(ListenFor.CONFIRM);
+    }
+
+    private void listenForAsk(Ask.Request ask) {
+        if (askReadId == null || !askReadId.equals(ask.id)) {
+            onAsk(ask);
+            return;
+        }
+        requestListen(ListenFor.ASK);
+    }
+
     void tapMic() {
         if (!active) { openBar(); return; }
         if (state == VoiceTurns.State.LISTENING) {
@@ -814,13 +907,8 @@ final class VoiceController {
             Confirmations.Request pending = after == null ? null : after.confirmations.pending();
             Ask.Request ask = after == null ? null : after.asks.pending();
             left = false;
-            if (pending != null) {
-                boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
-                    pending.tool, pending.displayArgs, pending.guarded());
-                confirmTapRequired = tap; confirmVoiceAllowed = !tap;
-                if (tap) { state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render(); return; }
-                requestListen(ListenFor.CONFIRM);
-            } else if (ask != null) requestListen(ListenFor.ASK);
+            if (pending != null) listenForConfirmation(pending);
+            else if (ask != null) listenForAsk(ask);
             else requestListen(ListenFor.PROMPT);
             return;
         }
@@ -829,16 +917,18 @@ final class VoiceController {
         Confirmations.Request pending = r == null ? null : r.confirmations.pending();
         Ask.Request ask = r == null ? null : r.asks.pending();
         if (pending != null) {
-            boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
-                pending.tool, pending.displayArgs, pending.guarded());
-            confirmTapRequired = tap; confirmVoiceAllowed = !tap;
-            if (tap) {
-                state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render();
-                host.voiceToast("Tap Allow or Deny for this confirmation.");
-                return;
+            if (confirmReadId == null || !confirmReadId.equals(pending.id)) {
+                onConfirmation(pending);
+            } else {
+                boolean tap = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
+                    pending.tool, pending.displayArgs, pending.guarded());
+                confirmTapRequired = tap; confirmVoiceAllowed = !tap;
+                if (tap) {
+                    state = VoiceTurns.State.CONFIRMING; notice = "Tap Allow or Deny"; render();
+                    host.voiceToast("Tap Allow or Deny for this confirmation.");
+                } else requestListen(ListenFor.CONFIRM);
             }
-            requestListen(ListenFor.CONFIRM);
-        } else if (ask != null) requestListen(ListenFor.ASK);
+        } else if (ask != null) listenForAsk(ask);
         else requestListen(ListenFor.PROMPT);
     }
 }
