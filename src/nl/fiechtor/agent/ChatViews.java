@@ -166,9 +166,9 @@ final class ChatViews {
             header.setText((item.expanded ? "▾ " : "▸ ") + h.text);
             header.setTextColor(h.tone == ChatModel.Header.TROUBLE ? host.RED
                 : h.tone == ChatModel.Header.WAITING ? host.AMBER : host.MUTED);
-            sync(steps, item.expanded ? views(grouped) : new ArrayList<>());
+            sync(steps, item.expanded ? views(grouped, true) : new ArrayList<>());
             steps.setVisibility(item.expanded ? View.VISIBLE : View.GONE);
-            sync(answer, views(item.answer()));
+            sync(answer, views(item.answer(), false));
             ArrayList<View> failures = new ArrayList<>();
             for (int i = 0; i < item.errors.size(); i++) {
                 View old = errors.getChildAt(i);
@@ -182,7 +182,7 @@ final class ChatViews {
             sync(errors, failures);
         }
 
-        private List<View> views(List<ChatModel.Part> wanted) {
+        private List<View> views(List<ChatModel.Part> wanted, boolean grouped) {
             ArrayList<View> out = new ArrayList<>();
             for (ChatModel.Part part : wanted) {
                 PartView view = parts.get(part);
@@ -191,6 +191,7 @@ final class ChatViews {
                         : part.kind == ChatModel.Part.THINKING ? new ThinkingView(part) : new TextPartView(part);
                     parts.put(part, view);
                 }
+                view.root.setTag(grouped ? "step" : null);
                 view.update();
                 out.add(view.root);
             }
@@ -208,16 +209,17 @@ final class ChatViews {
         abstract void update();
     }
 
+    // Reply text is Markdown, in and outside the group. MarkdownView throttles its own re-parsing.
     private final class TextPartView extends PartView {
-        private final TextView body = plain("", 15, host.WHITE);
-        private String shown;
+        private final MarkdownView body = new MarkdownView(host);
         TextPartView(ChatModel.Part part) {
             super(part);
             root.addView(body, block(host.dp(6)));
         }
         void update() {
-            String text = Voice.chatText(part.text());
-            if (!text.equals(shown)) body.setText(shown = text);
+            // The same view moves into the group once a call follows the text.
+            body.copyable(root.getTag() == null);
+            body.setMarkdown(part.text());
         }
     }
 

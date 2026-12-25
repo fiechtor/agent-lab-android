@@ -7,6 +7,11 @@ MODULES = ["core", "files", "alarms", "location", "apps", "intent", "playback",
            "notification-listener", "notifications-reply", "settings", "dnd", "flashlight", "web",
            "calendar", "contacts", "sms"]
 ROOTS = [("com.github.stixez.droid-mcp", "droid-mcp-" + m, "0.20.0") for m in MODULES]
+# Markdown replies (commonmark-java, BSD-2-Clause) and its GFM table, strikethrough and task-list
+# extensions. No autolink extension: it needs org.nibor.autolink; bare URLs are matched in Markdown.java.
+ROOTS += [("org.commonmark", a, "0.33.0") for a in (
+    "commonmark", "commonmark-ext-gfm-tables", "commonmark-ext-gfm-strikethrough",
+    "commonmark-ext-task-list-items")]
 SKIP = ("io.ktor", "io.netty")
 REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/maven2/", "https://jitpack.io/"]
 # Gradle would align these through constraints; this resolver does not read them.
