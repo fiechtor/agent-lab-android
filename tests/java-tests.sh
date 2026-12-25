@@ -27,6 +27,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/BuilderTools.java \
   src/nl/fiechtor/agent/Voice.java \
   src/nl/fiechtor/agent/Markdown.java \
+  src/nl/fiechtor/agent/MarkdownDiff.java \
   src/nl/fiechtor/agent/VoiceCommands.java \
   src/nl/fiechtor/agent/VoiceTurns.java \
   src/nl/fiechtor/agent/Store.java \

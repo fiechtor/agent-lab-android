@@ -121,10 +121,12 @@ final class MarkdownView extends LinearLayout {
         String prepared;
         try { prepared = Markdown.prepare(source); }
         catch (Throwable e) { prepared = source; }
+        footer.setVisibility(prepared.trim().isEmpty() ? GONE : VISIBLE);
         List<Markdown.Block> parsed;
         String fallback = null;
         try { parsed = Markdown.parsePrepared(prepared); }
         catch (Throwable e) { parsed = null; fallback = prepared; }
+        if (fallback == null && parsed.isEmpty()) fallback = "…";
         if (fallback != null) {
             ArrayList<String> newKeys = new ArrayList<>();
             newKeys.add("fallback:" + fallback);
@@ -139,11 +141,8 @@ final class MarkdownView extends LinearLayout {
     private void sync(ArrayList<String> newKeys, List<Markdown.Block> newBlocks, String fallback) {
         ArrayList<View> oldViews = new ArrayList<>(views);
         int oldSize = keys.size(), newSize = newKeys.size();
-        int prefix = 0;
-        while (prefix < oldSize && prefix < newSize && keys.get(prefix).equals(newKeys.get(prefix))) prefix++;
-        int suffix = 0;
-        while (suffix < oldSize - prefix && suffix < newSize - prefix
-                && keys.get(oldSize - 1 - suffix).equals(newKeys.get(newSize - 1 - suffix))) suffix++;
+        MarkdownDiff.Plan plan = MarkdownDiff.plan(keys, newKeys);
+        int prefix = plan.prefix, suffix = plan.suffix;
         for (int i = oldSize - suffix - 1; i >= prefix; i--) blocks.removeView(oldViews.get(i));
         ArrayList<View> merged = new ArrayList<>();
         for (int i = 0; i < prefix; i++) merged.add(oldViews.get(i));

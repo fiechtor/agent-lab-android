@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
 // the Android view layer draws this model with its own views and Spannables. No HTML or images
 // are ever interpreted or fetched.
 final class Markdown {
-    private static final int MAX_DEPTH = 24, MAX_VISUAL_NODES = 700;
+    private static final int MAX_DEPTH = 24, MAX_VISUAL_NODES = 2000;
     private static final Parser PARSER = Parser.builder()
         .extensions(Arrays.asList(
             TablesExtension.create(),
@@ -411,7 +411,7 @@ final class Markdown {
         int at = 0;
         while (m.find()) {
             int start = m.start(), end = m.end();
-            while (end > start && ".,;:!?)]}".indexOf(literal.charAt(end - 1)) >= 0) end--;
+            end = trimUrlEnd(literal, start, end);
             if (end <= start) continue;
             String url = safeUrl(literal.substring(start, end));
             if (url == null) continue;
@@ -422,6 +422,25 @@ final class Markdown {
             at = end;
         }
         if (at < literal.length()) b.add(literal.substring(at), st);
+    }
+
+    // Trailing sentence punctuation is not part of a bare URL; a closing parenthesis is kept
+    // when it balances one inside the URL, as in https://x.example/a_(b).
+    private static int trimUrlEnd(String text, int start, int end) {
+        while (end > start) {
+            char c = text.charAt(end - 1);
+            if (".,;:!?]}".indexOf(c) >= 0) { end--; continue; }
+            if (c == ')') {
+                int open = 0, close = 0;
+                for (int i = start; i < end; i++) {
+                    if (text.charAt(i) == '(') open++;
+                    else if (text.charAt(i) == ')') close++;
+                }
+                if (close > open) { end--; continue; }
+            }
+            break;
+        }
+        return end;
     }
 
     private static String plainText(Node node) {
@@ -466,23 +485,30 @@ final class Markdown {
         Matcher m = SPEAK_TAG.matcher(reply);
         List<int[]> remove = new ArrayList<>();
         List<Boolean> complete = new ArrayList<>();
-        int open = -1;
+        int open = -1, outerOpen = -1;
         boolean hadComplete = false;
         while (m.find()) {
             if (inside(m.start(), code)) continue;
             if (m.group().startsWith("</")) {
                 if (open >= 0) {
-                    remove.add(new int[]{open, m.end()});
+                    int start = open;
+                    // A reply that begins with an unclosed <speak> and opens another before
+                    // closing hides the whole outer block; a prose mention after text stays.
+                    if (outerOpen != open && blankBefore(reply, outerOpen)) start = outerOpen;
+                    remove.add(new int[]{start, m.end()});
                     complete.add(Boolean.TRUE);
                     open = -1;
+                    outerOpen = -1;
                     hadComplete = true;
                 }
             } else {
+                if (open < 0) outerOpen = m.start();
                 open = m.start();
             }
         }
         if (open >= 0) {
-            remove.add(new int[]{open, reply.length()});
+            int start = outerOpen != open && blankBefore(reply, outerOpen) ? outerOpen : open;
+            remove.add(new int[]{start, reply.length()});
             complete.add(Boolean.FALSE);
         }
         Matcher partial = SPEAK_PARTIAL.matcher(reply);
@@ -504,6 +530,11 @@ final class Markdown {
         String shown = out.toString().trim();
         if (shown.isEmpty() && hadComplete) return Voice.spokenText(reply);
         return shown;
+    }
+
+    private static boolean blankBefore(String text, int position) {
+        for (int i = 0; i < position; i++) if (!Character.isWhitespace(text.charAt(i))) return false;
+        return true;
     }
 
     private static boolean inside(int position, List<int[]> ranges) {
