@@ -632,7 +632,7 @@ public class MainActivity extends Activity {
             result = Proposals.apply(store, sessions.skills, sessions.extensions, quarantine, proposal, effective, (s, profile) -> {
                 Map<String,String> extra = new LinkedHashMap<>();
                 extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
-                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking);
+                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking); extra.put("schema", Store.SCHEMA);
                 Quarantine.Item item = quarantine.put(profileDir(profile), Quarantine.KIND_PROFILE, profile.name, extra);
                 try { s.removeProfile(profile.id); }
                 catch (Exception ex) {
