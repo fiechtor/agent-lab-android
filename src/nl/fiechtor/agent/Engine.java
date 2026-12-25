@@ -150,7 +150,7 @@ final class Engine {
     private static String keyValue(Config cfg){return cfg.key.isEmpty()?"no-key":cfg.key;}
     static void configure(File agent,Config cfg) throws Exception {
         String session=cfg.provider.equals("OpenCode Go")?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
-        put(new File(agent,"models.json"),EngineFiles.modelsJson(cfg.provider,cfg.base,cfg.model,session));
+        put(new File(agent,"models.json"),EngineFiles.modelsJson(cfg.provider,cfg.base,cfg.model,session,cfg.thinking));
         put(new File(agent,"settings.json"),EngineFiles.settingsJson(cfg.model,cfg.thinking));
     }
     static String safeId(String id){
@@ -255,7 +255,7 @@ final class Engine {
                 File home = new File(test, "home"); home.mkdirs();
                 File agent = new File(home, ".pi/agent"); agent.mkdirs();
                 File cwd = new File(test, "workspace"); cwd.mkdirs();
-                put(new File(agent, "models.json"), EngineFiles.modelsJson("Custom", "https://127.0.0.1:1", "test-model", null));
+                put(new File(agent, "models.json"), EngineFiles.modelsJson("Custom", "https://127.0.0.1:1", "test-model", null, "off"));
                 put(new File(agent, "settings.json"), EngineFiles.settingsJson("test-model", Store.DEFAULT_THINKING));
                 File wrapper = new File(agent, "extloader.js");
                 copy("extloader.js", wrapper);
@@ -440,6 +440,8 @@ final class Engine {
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider","lab","--model",cfg.model,
+                    // A saved session otherwise resumes at the level it recorded, not the profile's.
+                    "--thinking",Store.normalizeThinking(cfg.thinking),
                     "--no-extensions"));
                 if(cfg.mcp.json!=null)put(new File(agent,"mcp.json"),cfg.mcp.json);
                 cmd.addAll(EngineFiles.toolArgs(cfg.tools, cfg.mcp.json!=null));

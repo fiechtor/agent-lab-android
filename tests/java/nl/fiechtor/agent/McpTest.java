@@ -405,6 +405,7 @@ public class McpTest {
             if (key.startsWith(builderFields)) bytes.map.remove(key);
         equal("f,builder", bytes.map.get("profile_ids"), "Builder is appended to the profile list");
         bytes.map.put("profile_ids", "f");
+        before.put("schema", "4");
         equal(before, bytes.map, "existing fields are not rewritten");
         check(folderEntry != null && !folderEntry.isEmpty(), "export folder is assigned on upgrade");
         equal("Work", store.findProfile("f").documentsFolder, "upgraded profile gets its export folder");

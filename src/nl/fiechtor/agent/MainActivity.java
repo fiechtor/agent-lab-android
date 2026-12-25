@@ -1416,7 +1416,7 @@ public class MainActivity extends Activity {
                 try{
                     Map<String,String> extra=new LinkedHashMap<>();
                     extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
-                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);
+                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
                     extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
@@ -1511,7 +1511,8 @@ public class MainActivity extends Activity {
         try{
             quarantine.restore(item);
             try{
-                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"),
+                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),
+                    Store.savedThinking(item.extra("thinking"),item.extra("schema")),
                     item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"));
             }catch(Exception ex){
                 // Put the files back so a failed record write does not orphan them.
