@@ -92,8 +92,13 @@ assert x.plan(*answers("B:30%", brightness=none), 0.8) is None, "a missing value
 assert x.plan(*answers("B:30%", brightness={"value": 300}), 0.8) is None, "so does one out of range"
 low = {"type": "extract_number", "value": 30, "confidence": 0.5}
 assert x.plan(*answers("B:30%", brightness=low), 0.8) is None, "so does one read with low confidence"
-assert x.plan(*answers("B:off", duration={"value": 600, "confidence": 0.1}), 0.8) is None, "an unsure time still counts as one"
-assert x.plan(*answers("B:off", duration={"value": 600}), 0.8) is None, "so does a time that nothing uses"
+assert x.plan(*answers("B:off", duration={"value": 600, "confidence": 0.1}), 0.8, "off in ten minutes") is None, "an unsure time still counts as one"
+assert x.plan(*answers("B:off", duration={"value": 600}), 0.8, "bedroom off") == x.effects("B:off"), "no number said: the value is not waited for"
+made_up = {"type": "extract_number", "value": 0, "confidence": 0.99}
+assert x.plan(*answers("B:off", brightness=made_up), 0.8, "bedroom off, one light") == x.effects("B:off"), "an invented 0% is ignored"
+assert "F_action" not in x.decision_for(None, "kitchen off") and "F_action" in x.decision_for("fan on", "and off again")
+assert x.plan(*answers("B:off", duration={"value": 600}), 0.8,
+              "kitchen off in ten minutes") is None, "so does a time that nothing uses"
 assert x.plan(answers("K:off@in=600")[0], None, 0.8) is None, "a decision model alone cannot time anything"
 assert x.plan(answers("K:off")[0], None, 0.8) == x.effects("K:off")
 assert x.plan(answers("K:off")[0], None, 0.999) is None

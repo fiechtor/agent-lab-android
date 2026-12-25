@@ -198,6 +198,37 @@ DECISION["scene"] = choice("Which scene should be started because of the new utt
 DECISION["other_when"] = choice("When does the new temperature or the scene apply?", **WHEN)
 DECISION["day"] = choice("Which day does the new utterance ask for?", today="Today, tonight, or no day is named",
                          tomorrow="Tomorrow", other="Any other day, or a repeating day")
+for key in LIGHTS:
+    DECISION[key + "_action"]["criteria"]["unchanged"] = \
+        "Leave it as it is: the new utterance does not mean this light. 'All', 'everything' and 'the rest' cover the lights."
+for key, name in (("F", "the fan (Dutch: ventilator)"), ("P", "the coffee machine or its plug (Dutch: koffiemachine)")):
+    DECISION[key + "_action"]["criteria"]["unchanged"] = (
+        f"Leave it as it is. It changes only if the new utterance, or the command it follows up, means {name}. "
+        "Naming a room, lights, 'everything' or 'the rest' does not.")
+DECISION["climate"]["criteria"]["none"] = "No heating temperature is asked for. Switching lights or devices on or off, or a brightness, is never heating"
+DECISION["scene"]["criteria"]["none"] = "No scene: neither movie night, dinner nor reading is asked for"
+
+# These are only asked about when a word for them is said. The app would take the words from Home Assistant's names and aliases.
+NAMED = {"F": r"\bfan\b|ventilator", "P": r"coffee|koffie", "climate": r"heat|thermostat|radiator|degree|graad|graden|verwarming",
+         "scene": r"movie|dinner|reading"}
+
+
+def decision_for(prev, utterance):
+    """The questions for one command. A follow-up also counts the words of the command it follows."""
+    text = f"{prev or ''} {utterance}"
+    named = {k for k, words in NAMED.items() if re.search(words, text, re.I)}
+    if re.search(r"^\D*make that \d", utterance, re.I):
+        named.add("climate")
+    q = dict(DECISION)
+    for k in ("F", "P"):
+        if k not in named:
+            del q[k + "_action"], q[k + "_when"]
+    for k in ("climate", "scene"):
+        if k not in named:
+            del q[k]
+    if not named & {"climate", "scene"}:
+        del q["other_when"]
+    return q
 
 REFER = " Read it from the new utterance. Only if the new utterance refers back without stating one ('same for', 'and the'), read it from the previous command."
 EXTRACTION = {
@@ -240,6 +271,11 @@ CUE = re.compile(r"\d\s*[ap]\.?m\b|\b[ap]\.m\.|\b(morning|afternoon|evening|toni
                  r"\b(0\d|1[3-9]|2[0-3])[:.]\d\d\b", re.I)
 
 
+NUMBER = re.compile(r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|hundred|"
+                    r"half|quarter|full|percent|seconds?|minutes?|hours?|noon|midnight|tonight|tomorrow|morning|afternoon|evening|night|later|"
+                    r"een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|elf|twaalf|kwart|uur|minuten|minuut|straks|vanavond|vannacht|morgen)\b", re.I)
+
+
 def resolve(clock, utterance, prev, tomorrow):
     """HH:MM -> the moment meant. 'Quarter past seven' without am or pm is the next one; tomorrow, the morning one."""
     h, m = map(int, clock.split(":"))
@@ -268,16 +304,24 @@ def plan(decision, values, t, utterance="", prev=None):
             return None
         wanted = {}  # target -> (action, when)
         for key in SWITCHABLE:
+            if key + "_action" not in decision:  # not named, so not asked
+                continue
             action = sure(key + "_action")
             if action != "unchanged":
                 wanted[key] = (action, sure(key + "_when"))
-        climate, scene = sure("climate"), sure("scene")
+        climate, scene = (sure(k) if k in decision else "none" for k in ("climate", "scene"))
         for key in ([climate] if climate != "none" else []) + ([scene] if scene != "none" else []):
             wanted[key] = ("temperature" if key in CLIMATE else "on", sure("other_when"))
         if not wanted:
             return None
+        needs = any(a in ("brightness", "temperature") or w != "now" for a, w in wanted.values())
         answered = values or {}
+        if not needs and not NUMBER.search(utterance):
+            answered = {}  # nothing to read: the app would not wait for the extraction model
         values = {n: read_value(n, answered.get(n)) for n in EXTRACTION}
+        # Clairic invents "0%" or "100%" beside a plain off or on
+        if values["brightness"] in (0, 100) and not any(a == "brightness" for a, _ in wanted.values()):
+            values["brightness"] = None
         later = any(w == "later" for _, w in wanted.values())
         day = sure("day") if later else "today"
         if day == "other":
@@ -354,13 +398,14 @@ def run_arm(label, requests):
     """requests: [(model, questions)], sent in parallel for each case. -> (one record per case, why it was given up or None)"""
     records = []
     with cf.ThreadPoolExecutor(len(requests)) as pool:
-        def send(text):
+        def send(prev, utterance):
             t = now()
-            replies = [f.result() for f in [pool.submit(m.ask, text, q) for m, q in requests]]
+            replies = [f.result() for f in [pool.submit(m.ask, state(prev, utterance), q(prev, utterance) if callable(q) else q)
+                                            for m, q in requests]]
             return {"wall_ms": round(ms(t, now()), 1), "replies": replies}
-        send(state(None, "hello"))  # warm-up: open the connections, not counted
+        send(None, "hello")  # warm-up: open the connections, not counted
         for i, (_, prev, utterance, _) in enumerate(CASES):
-            records.append(send(state(prev, utterance)))
+            records.append(send(prev, utterance))
             # three refusals in a row at the start: the model does not take this request, so do not send the rest
             if i == 2 and all(any(400 <= (r.get("status") or 0) < 500 for r in rec["replies"]) for rec in records):
                 why = next(r["error"] for r in records[0]["replies"] if "error" in r)
@@ -539,7 +584,7 @@ def main(argv=None):
     for dname, dmake in decision:
         for ename, emake in extraction:
             label = f"{dname} + {ename.split(' ', 1)[1]}"
-            records, why = ran(label, [(dmake(), DECISION), (emake(), EXTRACTION)])
+            records, why = ran(label, [(dmake(), decision_for), (emake(), EXTRACTION)])
             answered = lambda i: [r["replies"][i] for r in records if "ms" in r["replies"][i]]
             # the decision model alone and the extraction model alone are read from the first pair that ran them
             if dname not in seen_alone and not why:
@@ -552,12 +597,12 @@ def main(argv=None):
             arm(label, records, why, 0, 1, [r["wall_ms"] for r in records if all("ms" in x for x in r["replies"])],
                 [r["replies"] for r in records])
         if dname not in seen_alone:  # every pair was given up, most likely for the extraction model
-            records, why = ran(f"{dname} alone", [(dmake(), DECISION)])
+            records, why = ran(f"{dname} alone", [(dmake(), decision_for)])
             arm(f"{dname} alone", records, why, 0, None, [r["wall_ms"] for r in records if "ms" in r["replies"][0]],
                 [r["replies"] for r in records])
     for name, make in single:
         label = f"{name} single request"
-        records, why = ran(label, [(make(), {**DECISION, **EXTRACTION})])
+        records, why = ran(label, [(make(), lambda p, u: {**decision_for(p, u), **EXTRACTION})])
         arm(label, records, why, 0, 0, [r["wall_ms"] for r in records if "ms" in r["replies"][0]], [r["replies"] for r in records])
         if not why:
             alone(name, "single request", records, 0)
