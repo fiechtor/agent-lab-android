@@ -7,13 +7,26 @@ while read -r _ url; do
   name=${url##*/}; name=${name%.[aj]ar}
   grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
 done < deps.lock
+# commonmark-java jars for the Markdown parser tests, pinned in deps.lock.
+mkdir -p build/test-deps
+while read -r sha url; do
+  case "$url" in
+    */org/commonmark/*)
+      f=build/test-deps/${url##*/}
+      if [ ! -f "$f" ]; then curl -fsSL --retry 2 -o "$f.tmp" "$url"; mv "$f.tmp" "$f"; fi
+      python3 -c 'import hashlib,sys; h,f=sys.argv[1],sys.argv[2]; assert hashlib.sha256(open(f,"rb").read()).hexdigest()==h, f+" hash mismatch"' "$sha" "$f"
+      ;;
+  esac
+done < deps.lock
+CP=$(printf '%s:' build/test-deps/*.jar)
 mkdir -p build/java-test-classes
 rm -f build/java-test-classes/nl/fiechtor/agent/*.class
-javac -d build/java-test-classes \
+javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/Builder.java \
   src/nl/fiechtor/agent/Proposals.java \
   src/nl/fiechtor/agent/BuilderTools.java \
   src/nl/fiechtor/agent/Voice.java \
+  src/nl/fiechtor/agent/Markdown.java \
   src/nl/fiechtor/agent/VoiceCommands.java \
   src/nl/fiechtor/agent/VoiceTurns.java \
   src/nl/fiechtor/agent/Store.java \
@@ -62,7 +75,8 @@ javac -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SkillsTest.java \
   tests/java/nl/fiechtor/agent/BuilderTest.java \
   tests/java/nl/fiechtor/agent/ExtensionsTest.java \
-  tests/java/nl/fiechtor/agent/VoiceTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest; do
-  java -cp build/java-test-classes "nl.fiechtor.agent.$suite"
+  tests/java/nl/fiechtor/agent/VoiceTest.java \
+  tests/java/nl/fiechtor/agent/MarkdownTest.java
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest MarkdownTest; do
+  java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done

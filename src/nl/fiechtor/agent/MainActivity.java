@@ -45,7 +45,8 @@ public class MainActivity extends Activity {
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
-    private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
+    private TextView status,modelLabel,send,stop,bannerLabel;
+    private View currentAssistant;
     private EditText composer;
     private SharedPreferences prefs, records;
     Store store;
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
         public void runtimeDelta(SessionRuntime r){
             if(runtime!=r||settings)return;
             if(r.streamingIndex>=0&&currentAssistant!=null&&selectedMessage==r.streamingIndex){
-                currentAssistant.setText(displayEntry(r.entries.get(r.streamingIndex)));
+                updateEntryView(currentAssistant,r.entries.get(r.streamingIndex));
                 if(scroll!=null)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
             }else renderChat();
         }
@@ -790,14 +791,25 @@ public class MainActivity extends Activity {
     private static String displayEntry(SessionRuntime.Entry e){
         return e!=null&&"Assistant".equals(e.role)?Voice.chatText(e.text):(e==null?"":e.text);
     }
+    private void updateEntryView(View target,SessionRuntime.Entry e){
+        if(target instanceof MarkdownView)((MarkdownView)target).setMarkdown(e==null?"":e.text);
+        else if(target instanceof TextView)((TextView)target).setText(displayEntry(e));
+    }
     private void addRow(SessionRuntime.Entry e,int idx){
         LinearLayout card=column();pad(card,14,12);
         boolean user=e.role.equals("You"),tool=e.role.startsWith("Tool");
         card.setBackground(shape(user?SELECTED:PANEL,user?0:LINE,12));
         card.addView(text(e.role,12,tool||user?GREEN:MUTED,true));space(card,7);
-        String shown=displayEntry(e);
-        TextView body=text(shown.isEmpty()?"…":shown,15,e.role.equals("Error")?RED:WHITE,false);
-        body.setTextIsSelectable(true);body.setLineSpacing(dp(2),1f);card.addView(body);
+        View body;
+        if("Assistant".equals(e.role)){
+            body=MarkdownView.render(this,e.text);
+        }else{
+            String shown=displayEntry(e);
+            TextView tv=text(shown.isEmpty()?"…":shown,15,e.role.equals("Error")?RED:WHITE,false);
+            tv.setTextIsSelectable(true);tv.setLineSpacing(dp(2),1f);
+            body=tv;
+        }
+        card.addView(body,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(10);if(user)params.leftMargin=dp(24);
         chatList.addView(card,params);
         if(idx==selectedMessage)currentAssistant=body;
