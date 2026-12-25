@@ -165,6 +165,6 @@ The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build
 
 ## Planning
 
-Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`. The spec for the next version is in `docs/spec/`.
+Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`. The spec for the built version is in `docs/spec/`, and for what follows it in `docs/spec/next/`.
 
 The wake router, which will launch agent profiles, is a separate project in `wakework-router-android`, a sibling of the main checkout.
