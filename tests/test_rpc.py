@@ -352,7 +352,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for prompt in ["Create a task.","Ask me.","Search my sessions."]:
             send_extension({"id":"p","type":"prompt","message":prompt})
             until_extension(lambda e:e.get("type")=="agent_settled")
-        assert ask_requests and ask_requests[0]["toolCallId"] and ask_requests[0]["question"]=="Which colour?" and ask_requests[0]["choices"]==["Red","Blue"],ask_requests
+        assert ask_requests and ask_requests[0]["toolCallId"] in [e["toolCallId"] for e in seen if e.get("type")=="tool_execution_start" and e.get("toolName")=="ask"] and ask_requests[0]["question"]=="Which colour?" and ask_requests[0]["choices"]==["Red","Blue"],ask_requests
         assert session_requests and session_requests[0]["tool"]=="search_sessions" and session_requests[0]["params"]["query"]=="pineapple",session_requests
         todo_end=next(e for e in seen if e.get("type")=="tool_execution_end" and e.get("toolName")=="todo")
         assert todo_end["result"]["details"]["tasks"][0]["subject"]=="Book the train",todo_end

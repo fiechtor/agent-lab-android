@@ -466,7 +466,7 @@ final class SessionRuntime {
                                 if (closed || !ready) return;
                                 if (!running || stopping || run != runNumber) { refusePhone(reqId, "The owner stopped this reply."); return; }
                                 if (resolved.error != null || resolved.target == null) {
-                                    answerPhone(reqId, false, resolved.error == null ? "The target could not be found." : resolved.error);
+                                    refusePhone(reqId, resolved.error == null ? "The target could not be found." : resolved.error);
                                     return;
                                 }
                                 Store.Profile current = manager.store == null ? null : manager.store.findProfile(profileId);
@@ -530,7 +530,7 @@ final class SessionRuntime {
     // validated against the store and kept pending until the owner reviews them.
     private void handleBuilderTool(final String extensionId, String payloadText) {
         if (!Builder.isBuiltinId(profileId) || manager.store == null || manager.skills == null) {
-            respondBuilder(extensionId, BuilderTools.error("Only the built-in Builder can use this tool."));
+            respondBuilder(extensionId, BuilderTools.error(ChatModel.REFUSED + "Only the built-in Builder can use this tool."));
             return;
         }
         final String workspace = engine != null ? engine.workspaceFor(profileId) : null;
