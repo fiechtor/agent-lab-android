@@ -13,7 +13,7 @@ final class EngineFiles {
         b.append("      \"authHeader\": true,\n");
         if ("OpenCode Go".equals(preset) && openCodeSession != null && !openCodeSession.isEmpty())
             b.append("      \"headers\": {\"x-opencode-session\": ").append(quote(openCodeSession)).append("},\n");
-        b.append("      \"models\": [{\"id\": ").append(quote(model)).append(", \"name\": ").append(quote(model)).append("}]\n");
+        b.append("      \"models\": [{\"id\": ").append(quote(model)).append(", \"name\": ").append(quote(model)).append(", \"reasoning\": true}]\n");
         b.append("    }\n  }\n}");
         return b.toString();
     }

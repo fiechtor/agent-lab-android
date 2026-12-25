@@ -44,7 +44,7 @@ server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 with tempfile.TemporaryDirectory() as tmp:
     path=pathlib.Path(tmp)
-    (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"AGENT_LAB_KEY","models":[{"id":"test-model"}]}}}))
+    (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"AGENT_LAB_KEY","models":[{"id":"test-model","reasoning":True}]}}}))
     env=os.environ.copy();env.update(HOME=tmp,PI_CODING_AGENT_DIR=tmp,AGENT_LAB_KEY="dummy")
     executable=args.binary.resolve()
     auth=[str(executable),"auth","check","--provider","lab","--model","test-model","--json","--credentials","--no-refresh"]
