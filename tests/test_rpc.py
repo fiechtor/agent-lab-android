@@ -44,7 +44,7 @@ server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 with tempfile.TemporaryDirectory() as tmp:
     path=pathlib.Path(tmp)
-    (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"AGENT_LAB_KEY","models":[{"id":"test-model"}]}}}))
+    (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"AGENT_LAB_KEY","models":[{"id":"test-model","reasoning":True}]}}}))
     env=os.environ.copy();env.update(HOME=tmp,PI_CODING_AGENT_DIR=tmp,AGENT_LAB_KEY="dummy")
     executable=args.binary.resolve()
     auth=[str(executable),"auth","check","--provider","lab","--model","test-model","--json","--credentials","--no-refresh"]
@@ -109,6 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
         send({"id":"prompt-1","type":"prompt","message":"Read note.txt with the read tool."})
         until(lambda e:e.get("type")=="agent_settled")
         assert gate_requests and gate_requests[0]["tool"]=="read" and gate_requests[0]["args"]["path"]=="note.txt",gate_requests
+        assert gate_requests[0]["toolCallId"]==next(e for e in seen if e.get("type")=="tool_execution_start")["toolCallId"],gate_requests
         assert any(e.get("type")=="tool_execution_start" and e.get("toolName")=="read" for e in seen),seen
         result=next(e for e in seen if e.get("type")=="tool_execution_end")
         assert "GATE-OK-123" in json.dumps(result),result
@@ -122,7 +123,7 @@ with tempfile.TemporaryDirectory() as tmp:
         send({"id":"prompt-2","type":"prompt","message":"Try reading note.txt again."})
         until(lambda e:e.get("type")=="agent_settled")
         assert len(gate_requests)==2,gate_requests
-        assert any("Denied by smoke test" in json.dumps(e) for e in seen),seen
+        assert any("Refused: Denied by smoke test" in json.dumps(e) for e in seen),seen
         assert len(calls)==4,calls
         print("PASS: real Pi-Bolt boot, gate ready handshake, only read exposed, gate confirms and blocks with reason, tool result returned, second provider turn, streamed reply and agent_settled.")
         print("Gate requests:",json.dumps(gate_requests))
@@ -163,12 +164,14 @@ with tempfile.TemporaryDirectory() as tmp:
     rpc_run([],lambda send,until,seen:(send({"id":"p1","type":"prompt","message":"Remember the word pineapple."}),until(lambda e:e.get("type")=="agent_settled")))
     saved=list(session_dir.rglob("*.jsonl"))
     assert len(saved)==1,saved
-    resumed=rpc_run(["--continue"],lambda send,until,seen:(send({"id":"history","type":"get_messages"}),until(lambda e:e.get("id")=="history")))
+    resumed=rpc_run(["--continue"],lambda send,until,seen:(send({"id":"history","type":"get_entries"}),until(lambda e:e.get("id")=="history")))
     history=next(e for e in resumed if e.get("id")=="history")
     assert history["success"],history
-    blob=json.dumps(history["data"]["messages"])
+    entries=history["data"]["entries"]
+    assert history["data"]["leafId"] in [e["id"] for e in entries] and all("parentId" in e for e in entries),history
+    blob=json.dumps([e.get("message") for e in entries])
     assert "pineapple" in blob,blob
-    print("PASS: engine saves a session file and --continue resumes it with its messages.")
+    print("PASS: engine saves a session file and --continue resumes it with its entries.")
 
     # Skills: explicit --skill paths still load when --no-skills is passed, mirroring Engine.start.
     skill_dir=path/"skills"/"marker-skill"
@@ -349,7 +352,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for prompt in ["Create a task.","Ask me.","Search my sessions."]:
             send_extension({"id":"p","type":"prompt","message":prompt})
             until_extension(lambda e:e.get("type")=="agent_settled")
-        assert ask_requests and ask_requests[0]["question"]=="Which colour?" and ask_requests[0]["choices"]==["Red","Blue"],ask_requests
+        assert ask_requests and ask_requests[0]["toolCallId"] in [e["toolCallId"] for e in seen if e.get("type")=="tool_execution_start" and e.get("toolName")=="ask"] and ask_requests[0]["question"]=="Which colour?" and ask_requests[0]["choices"]==["Red","Blue"],ask_requests
         assert session_requests and session_requests[0]["tool"]=="search_sessions" and session_requests[0]["params"]["query"]=="pineapple",session_requests
         todo_end=next(e for e in seen if e.get("type")=="tool_execution_end" and e.get("toolName")=="todo")
         assert todo_end["result"]["details"]["tasks"][0]["subject"]=="Book the train",todo_end
@@ -518,7 +521,8 @@ export default function (pi) {
         for prompt in ["List my storage.","List the private folder."]:
             send_phone({"id":"p","type":"prompt","message":prompt})
             until_phone(lambda e:e.get("type")=="agent_settled")
-        assert phone_calls[0]=={"tool":"phone_browse_files","args":{"path":"/sdcard"}},phone_calls
+        starts=[e for e in seen if e.get("type")=="tool_execution_start"]
+        assert phone_calls[0]=={"tool":"phone_browse_files","toolCallId":starts[0]["toolCallId"],"args":{"path":"/sdcard"}},phone_calls
         ends=[e for e in seen if e.get("type")=="tool_execution_end"]
         assert not ends[0]["isError"] and "PHONE-LISTING" in json.dumps(ends[0]),ends
         assert ends[1]["isError"] and "PHONE-REFUSED" in json.dumps(ends[1]),ends
@@ -646,7 +650,7 @@ export default function (pi) {
         if not warned(): until_mcp(lambda e:bool(warned()))
         warning=warned()[0]["message"]
         assert "gone: failed" in warning and "home-assistant" not in warning and "planted" not in warning,warning
-        assert gates==[{"tool":"mcp__home_assistant__echo","args":{"word":"kiwi"}}],gates
+        assert gates==[{"tool":"mcp__home_assistant__echo","toolCallId":"call_mcp__home_assistant__echo","args":{"word":"kiwi"}}],gates
         assert any(e.get("type")=="tool_execution_end" and "ECHO kiwi" in json.dumps(e) for e in seen),seen
         assert all(auth=="Bearer mcp-token" for _,auth,_ in mcp_seen),mcp_seen
         allow["value"]=False;script["calls"]=[("mcp__home_assistant__echo",{"word":"plum"})];del seen[:]
@@ -679,4 +683,31 @@ export default function (pi) {
     assert carried and set(carried)=={None},carried
     target.shutdown();redirect.shutdown()
     print("PASS: the engine drops Authorization on a redirect to another origin.")
+    # Thinking level: models.json, settings.json and --thinking mirror EngineFiles and Engine.start.
+    # "off" must send no reasoning field at all; every other level is sent unclamped.
+    def thinking_request(level,openrouter,extra):
+        model={"id":"test-model"}
+        if level!="off": model.update(reasoning=True,thinkingLevelMap={"xhigh":"xhigh","max":"max"})
+        # The engine picks OpenRouter's request format from its URL; this fake needs to be told.
+        if openrouter: model["compat"]={"thinkingFormat":"openrouter"}
+        (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"$AGENT_LAB_KEY","authHeader":True,"models":[model]}}}))
+        (path/"settings.json").write_text(json.dumps({"defaultProvider":"lab","defaultModel":"test-model","defaultThinkingLevel":level}))
+        calls.clear()
+        run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model","--thinking",level,
+            "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+            "--system-prompt","Reply OK.",*extra,"Reply OK."],cwd=tmp,env=env,text=True,capture_output=True,timeout=60)
+        assert run.returncode==0 and len(calls)==1,(level,run.stdout,run.stderr)
+        sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking")}
+        want={} if level=="off" else {"reasoning":{"effort":level}} if openrouter else {"reasoning_effort":level}
+        assert sent==want,(level,openrouter,extra,sent)
+        if level=="off": assert calls[0]["messages"][0]["role"]=="system",calls[0]["messages"][0]
+    for openrouter in (False,True):
+        for level in ("off","minimal","low","medium","high","xhigh","max"):
+            thinking_request(level,openrouter,["--no-session"])
+    # A resumed session takes the profile's current level, not the one it was saved with.
+    for first,then in (("off","high"),("medium","off"),("medium","low")):
+        saved_at=["--session-dir",str(path/f"sessions-{first}-{then}")]
+        thinking_request(first,True,saved_at)
+        thinking_request(then,True,saved_at+["--continue"])
+    print("PASS: the provider gets no reasoning field for off and the chosen level otherwise, also in a resumed session.")
 server.shutdown()

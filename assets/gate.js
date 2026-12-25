@@ -9,6 +9,11 @@ const READY = "agentlab-gate:ready";
 const PHONE_PREFIX = "phone_";
 const PHONE_EXT = process.env.AGENT_LAB_PHONE_EXT || "";
 
+// The chat tells a refused call from a failed one by this prefix, also in a reopened session.
+function refuse(reason) {
+  return { block: true, reason: reason.startsWith("Refused: ") ? reason : "Refused: " + reason };
+}
+
 function guardHit(event, ctx) {
   if (event.toolName !== "bash") return null;
   const command = event.input && typeof event.input.command === "string" ? event.input.command : "";
@@ -44,7 +49,7 @@ export default function (pi) {
   pi.on("tool_call", async (event, ctx) => {
     if (typeof event.toolName === "string" && event.toolName.startsWith(PHONE_PREFIX)) {
       if (!ownedByPhoneBridge(event.toolName)) {
-        return { block: true, reason: "Only Agent Lab's phone bridge may use the phone_ prefix." };
+        return refuse("Only Agent Lab's phone bridge may use the phone_ prefix.");
       }
       // The bridge asks the app for the grant, confirmation and Android access when the tool runs.
       return undefined;
@@ -52,24 +57,24 @@ export default function (pi) {
     let answer;
     try {
       const guard = guardHit(event, ctx);
-      const payload = { tool: event.toolName, args: event.input ?? {} };
+      const payload = { tool: event.toolName, toolCallId: event.toolCallId, args: event.input ?? {} };
       if (guard) payload.guard = guard;
       answer = await ctx.ui.input(GATE, JSON.stringify(payload));
     } catch (e) {
-      return { block: true, reason: "The gate could not reach the app, so the call was refused." };
+      return refuse("The gate could not reach the app, so the call was refused.");
     }
     if (typeof answer !== "string" || answer.length === 0) {
-      return { block: true, reason: "The owner did not answer, so the call was refused." };
+      return refuse("The owner did not answer, so the call was refused.");
     }
     let decision;
     try { decision = JSON.parse(answer); } catch (e) {
-      return { block: true, reason: "The gate received an invalid answer, so the call was refused." };
+      return refuse("The gate received an invalid answer, so the call was refused.");
     }
     if (decision && decision.allow === true) return undefined;
     const reason = decision && typeof decision.reason === "string" && decision.reason
       ? decision.reason
       : "The call was refused.";
-    return { block: true, reason };
+    return refuse(reason);
   });
 
   pi.on("session_start", async (event, ctx) => {

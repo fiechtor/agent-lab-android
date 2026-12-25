@@ -8,16 +8,10 @@ import java.util.*;
 // One running or open session: its engine, chat entries, confirmations and run state.
 // All mutable state is touched on the main thread.
 final class SessionRuntime {
-    static final class Entry {
-        final String role;
-        String text;
-        Entry(String role, String text) { this.role = role; this.text = text; }
-    }
-
     final String id = UUID.randomUUID().toString();
     final SessionManager manager;
     final String profileId, profileName;
-    final ArrayList<Entry> entries = new ArrayList<>();
+    final ChatModel chat = new ChatModel(this::redact);
     final Confirmations confirmations;
     final Ask asks;
     List<Todos.Task> todoTasks = new ArrayList<>();
@@ -25,7 +19,6 @@ final class SessionRuntime {
 
     String sessionPath;
     String status = "";
-    int streamingIndex = -1;
     boolean ready, starting, gateReady, bootOk, closed;
     boolean historyLoaded;
     boolean queued, running, stopping;
@@ -60,6 +53,7 @@ final class SessionRuntime {
             new Ask.Responder() {
                 public void answer(Ask.Request request, String answer, boolean cancelled) {
                     if (closed || engine == null) return;
+                    waiting(request.callId, false);
                     if (cancelled) engine.cancelExtension(request.id);
                     else engine.respondExtension(request.id, answer);
                 }
@@ -123,8 +117,8 @@ final class SessionRuntime {
             }, "timeout-engine").start();
             starting = false;
             ready = false;
-            if (bootOk) { status = "Gate not loaded"; appendEntry("Error", "The gate extension did not load, so the session did not start."); }
-            else { status = "Startup timeout"; appendEntry("Error", "Pi-Bolt did not respond to the runtime check within 60 seconds."); }
+            if (bootOk) { status = "Gate not loaded"; chat.notice("The gate extension did not load, so the session did not start."); }
+            else { status = "Startup timeout"; chat.notice("Pi-Bolt did not respond to the runtime check within 60 seconds."); }
             manager.notifyRuntime(SessionRuntime.this);
         }, 60000);
     }
@@ -132,8 +126,7 @@ final class SessionRuntime {
     void queuePrompt(String text) { queuePrompt(text, false); }
 
     void queuePrompt(String text, boolean spoken) {
-        streamingIndex = -1;
-        entries.add(new Entry("You", text));
+        chat.owner(text);
         manager.recordTitle(this, text);
         queued = true;
         queuedPrompt = text;
@@ -145,9 +138,8 @@ final class SessionRuntime {
     void startPrompt(String text, boolean append) { startPrompt(text, append, false); }
 
     void startPrompt(String text, boolean append, boolean spoken) {
-        streamingIndex = -1;
         if (append) {
-            entries.add(new Entry("You", text));
+            chat.owner(text);
             manager.recordTitle(this, text);
         }
         queued = false;
@@ -202,7 +194,7 @@ final class SessionRuntime {
         queuedPrompt = null;
         queuedSpoken = false;
         status = "Engine ready";
-        appendEntry("Error", "Stopped before it ran.");
+        chat.notice("Stopped before it ran.");
     }
 
     void failQueued(String reason) {
@@ -210,48 +202,60 @@ final class SessionRuntime {
         queuedPrompt = null;
         queuedSpoken = false;
         status = "Engine error";
-        appendEntry("Error", reason);
+        chat.notice(reason);
     }
 
     void answerGate(Confirmations.Request request, boolean allow, String reason) {
+        waiting(request.callId, false);
         if (request.phoneArgs != null) {
             if (allow) runPhoneTool(request);
-            else answerPhone(request.id, false, reason);
+            else refusePhone(request.id, reason);
         } else if (engine != null) engine.respondExtension(request.id, gateAnswer(allow, reason));
+    }
+
+    private void waiting(String callId, boolean waiting) {
+        chat.waiting(callId, waiting);
+        manager.notifyRuntime(this);
     }
 
     // The call passed the grant and confirmation check: get the Android access it needs, then run it.
     private void runPhoneTool(final Confirmations.Request request) {
         final int run = runNumber;
         PhoneTools.Tool tool = PhoneTools.tool(request.tool);
-        if (tool == null) { answerPhone(request.id, false, "Unknown phone tool."); return; }
-        if (!running || stopping) { answerPhone(request.id, false, "The owner stopped this reply."); return; }
+        if (tool == null) { refusePhone(request.id, "Unknown phone tool."); return; }
+        if (!running || stopping) { refusePhone(request.id, "The owner stopped this reply."); return; }
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
+        waiting(request.callId, true);
         manager.needAccess(this, tool.access, timeout, error -> {
             if (closed || !ready) return;
-            if (error != null) { answerPhone(request.id, false, error); return; }
+            waiting(request.callId, false);
+            if (error != null) { refusePhone(request.id, error); return; }
             // The wait can outlast the reply or the grant.
             Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
-            if (!running || stopping || run != runNumber) { answerPhone(request.id, false, "The owner stopped this reply."); return; }
+            if (!running || stopping || run != runNumber) { refusePhone(request.id, "The owner stopped this reply."); return; }
             if (profile == null || !profile.grants.containsKey(request.tool)) {
-                answerPhone(request.id, false, "This profile is not granted the " + request.tool + " tool.");
+                refusePhone(request.id, "This profile is not granted the " + request.tool + " tool.");
                 return;
             }
             new Thread(() -> {
                 String text;
                 boolean ok = true;
+                boolean changed = false;
                 try {
                     Map<String,Object> callArgs = request.phoneArgs;
                     if (request.phoneTarget != null) {
                         PhoneTargets.Result now = PhoneTargets.resolve(request.tool, request.phoneArgs, DroidTools.source(manager.app));
                         if (now.error != null || now.target == null || !now.target.snapshot.equals(request.phoneTarget.snapshot))
+                        {
+                            changed = true;
                             throw new Exception(PhoneTargets.changedMessage(request.tool, now));
+                        }
                         if (now.target.callArgs != null) callArgs = now.target.callArgs;
                     }
                     text = DroidTools.call(manager.app, request.tool, callArgs);
                 } catch (Throwable e) { ok = false; text = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
                 final boolean done = ok;
-                final String result = PhoneTools.clip(text);
+                final String result = (changed ? ChatModel.REFUSED : "") + PhoneTools.clip(text);
                 manager.main.post(() -> { if (!closed && ready) answerPhone(request.id, done, result); });
             }, "phone-tool").start();
         });
@@ -263,6 +267,12 @@ final class SessionRuntime {
         catch (JSONException e) { engine.cancelExtension(id); }
     }
 
+    // The app did not let the call run. The prefix is saved with the session, unlike any state.
+    private void refusePhone(String id, String reason) {
+        String why = reason == null ? "The call was refused." : reason;
+        answerPhone(id, false, why.startsWith(ChatModel.REFUSED) ? why : ChatModel.REFUSED + why);
+    }
+
     private static String gateAnswer(boolean allow, String reason) {
         try {
             JSONObject d = new JSONObject();
@@ -272,10 +282,6 @@ final class SessionRuntime {
         } catch (Exception e) { return allow ? "{\"allow\":true}" : "{\"allow\":false}"; }
     }
 
-    private void appendEntry(String role, String text) {
-        entries.add(new Entry(role, text));
-    }
-
     private void handle(JSONObject e) {
         String type = e.optString("type");
         if ("extension_ui_request".equals(type)) { handleExtensionUi(e); return; }
@@ -283,7 +289,7 @@ final class SessionRuntime {
             String id = e.optString("id");
             if ("history".equals(id)) {
                 JSONObject data = e.optJSONObject("data");
-                if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("messages"));
+                if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("entries"), data.optString("leafId"));
                 historyLoaded = true;
                 manager.notifyRuntime(this);
                 return;
@@ -326,14 +332,13 @@ final class SessionRuntime {
                 if (e.optBoolean("success")) { bootOk = true; maybeReady(); }
                 else {
                     starting = false; ready = false; status = "Engine check failed";
-                    appendEntry("Error", redact(e.optString("error")));
+                    chat.notice(redact(e.optString("error")));
                     manager.notifyRuntime(this);
                 }
                 return;
             }
             if (!e.optBoolean("success") && "prompt".equals(e.optString("command"))) {
-                streamingIndex = -1;
-                appendEntry("Error", redact(e.optString("error")));
+                chat.notice(redact(e.optString("error")));
                 if (running) {
                     running = false; stopping = false; status = "Engine ready";
                     lastRunFailed = true;
@@ -345,39 +350,22 @@ final class SessionRuntime {
             }
             return;
         }
+        if (!type.startsWith("message_") && !type.startsWith("tool_execution_") && !"agent_settled".equals(type)) return;
+        boolean changed = chat.event((Map<?,?>) plain(e));
         if ("message_update".equals(type)) {
-            JSONObject update = e.optJSONObject("assistantMessageEvent");
-            if (update != null && "text_delta".equals(update.optString("type"))) appendDelta(update.optString("delta"));
+            if (changed) manager.notifyDelta(this);
         } else if ("message_end".equals(type)) {
             JSONObject msg = e.optJSONObject("message");
-            if (msg != null && "assistant".equals(msg.optString("role"))) {
-                String err = msg.optString("errorMessage", "");
-                String complete = content(msg);
-                if (streamingIndex < 0 && !complete.isEmpty()) {
-                    streamingIndex = entries.size();
-                    entries.add(new Entry("Assistant", complete));
-                }
-                if (!err.isEmpty()) {
-                    streamingIndex = -1;
-                    lastRunFailed = true;
-                    appendEntry("Error", redact(err));
-                }
-                streamingIndex = -1;
-                manager.notifyRuntime(this);
-            }
+            if (msg != null && !msg.optString("errorMessage", "").isEmpty()) lastRunFailed = true;
+            if (changed) manager.notifyRuntime(this);
         } else if ("tool_execution_start".equals(type)) {
-            streamingIndex = -1;
-            appendEntry("Tool · " + e.optString("toolName"), String.valueOf(e.opt("args")));
             status = "Running local tool…";
             manager.notifyRuntime(this);
+        } else if ("tool_execution_update".equals(type)) {
+            manager.notifyDelta(this);
         } else if ("tool_execution_end".equals(type)) {
-            JSONObject result = e.optJSONObject("result");
-            String value = content(result);
-            if (value.isEmpty()) value = String.valueOf(e.opt("result"));
-            String shown = redact(value);
-            if (e.optString("toolName", "").startsWith(McpServers.PREFIX)) shown = McpServers.cleanResult(shown);
-            appendEntry(e.optBoolean("isError") ? "Error" : "Tool result", shown);
             status = running ? SessionNotices.STATUS_WORKING : "Engine ready";
+            JSONObject result = e.optJSONObject("result");
             if ("todo".equals(e.optString("toolName")) && result != null) {
                 JSONObject details = result.optJSONObject("details");
                 JSONArray tasks = details == null ? null : details.optJSONArray("tasks");
@@ -392,7 +380,6 @@ final class SessionRuntime {
             }
             manager.notifyRuntime(this);
         } else if ("agent_settled".equals(type)) {
-            streamingIndex = -1;
             if (running) {
                 running = false;
                 stopping = false;
@@ -402,17 +389,6 @@ final class SessionRuntime {
                 status = "Engine ready";
                 manager.notifyRuntime(this);
             }
-        }
-    }
-
-    private void appendDelta(String d) {
-        if (streamingIndex < 0) {
-            streamingIndex = entries.size();
-            entries.add(new Entry("Assistant", d));
-            manager.notifyRuntime(this);
-        } else {
-            entries.get(streamingIndex).text += d;
-            manager.notifyDelta(this);
         }
     }
 
@@ -442,6 +418,7 @@ final class SessionRuntime {
             try {
                 JSONObject payload = new JSONObject(e.optString("placeholder", ""));
                 String tool = payload.optString("tool", "");
+                final String callId = payload.optString("toolCallId", "");
                 Object raw = plain(payload.opt("args"));
                 Map<?,?> rawArgs = raw instanceof Map ? (Map<?,?>) raw : Collections.emptyMap();
                 Map<String,Object> phoneArgs = null;
@@ -472,9 +449,11 @@ final class SessionRuntime {
                     final Map<String,Object> args = phoneArgs;
                     final String ruleId = guardRuleId, ruleReason = guardReason, ws = workspace, homeDir = home;
                     final int timeoutSec = timeout, run = runNumber;
+                    waiting(callId, true);
                     manager.needAccess(this, phoneTool.access, timeout, error -> {
                         if (closed || !ready) return;
-                        if (error != null) { answerPhone(reqId, false, error); return; }
+                        waiting(callId, false);
+                        if (error != null) { refusePhone(reqId, error); return; }
                         new Thread(() -> {
                             PhoneTargets.Result result;
                             try { result = PhoneTargets.resolve(toolName, args, DroidTools.source(manager.app)); }
@@ -485,25 +464,32 @@ final class SessionRuntime {
                             final PhoneTargets.Result resolved = result;
                             manager.main.post(() -> {
                                 if (closed || !ready) return;
-                                if (!running || stopping || run != runNumber) { answerPhone(reqId, false, "The owner stopped this reply."); return; }
+                                if (!running || stopping || run != runNumber) { refusePhone(reqId, "The owner stopped this reply."); return; }
                                 if (resolved.error != null || resolved.target == null) {
-                                    answerPhone(reqId, false, resolved.error == null ? "The target could not be found." : resolved.error);
+                                    refusePhone(reqId, resolved.error == null ? "The target could not be found." : resolved.error);
                                     return;
                                 }
                                 Store.Profile current = manager.store == null ? null : manager.store.findProfile(profileId);
                                 LinkedHashMap<String,String> shown = PhoneTargets.displayArgs(displayArgs, resolved.target);
-                                confirmations.enqueue(new Confirmations.Request(reqId, toolName, canonicalArgs, shown, args, ruleId, ruleReason, resolved.target), current, ws, homeDir, timeoutSec);
+                                Confirmations.Request asked = new Confirmations.Request(reqId, toolName, canonicalArgs, shown, args, ruleId, ruleReason, resolved.target);
+                                asked.callId = callId;
+                                waiting(callId, true);
+                                confirmations.enqueue(asked, current, ws, homeDir, timeoutSec);
                                 manager.confirmationChanged(SessionRuntime.this);
                             });
                         }, "phone-target").start();
                     });
                     return;
                 }
-                confirmations.enqueue(new Confirmations.Request(requestId, tool, canonical, display, phoneArgs, guardRuleId, guardReason), profile, workspace, home, timeout);
+                Confirmations.Request asked = new Confirmations.Request(requestId, tool, canonical, display, phoneArgs, guardRuleId, guardReason);
+                asked.callId = callId;
+                // Cleared again at once when a grant or rule answers without the owner.
+                waiting(callId, true);
+                confirmations.enqueue(asked, profile, workspace, home, timeout);
                 manager.confirmationChanged(this);
                 return;
             } catch (Exception ex) {
-                if (phone) answerPhone(requestId, false, "The phone tool request was invalid.");
+                if (phone) refusePhone(requestId, "The phone tool request was invalid.");
                 else if (engine != null) engine.respondExtension(requestId, gateAnswer(false, "The gate request was invalid."));
             }
             return;
@@ -519,7 +505,10 @@ final class SessionRuntime {
                 if (!choice.isEmpty()) choices.add(choice);
             }
             int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
-            asks.enqueue(new Ask.Request(e.optString("id"), payload.optString("question", ""), choices), timeout);
+            Ask.Request question = new Ask.Request(e.optString("id"), payload.optString("question", ""), choices);
+            question.callId = payload.optString("toolCallId", "");
+            waiting(question.callId, true);
+            asks.enqueue(question, timeout);
             manager.askChanged(this);
             return;
         }
@@ -541,7 +530,7 @@ final class SessionRuntime {
     // validated against the store and kept pending until the owner reviews them.
     private void handleBuilderTool(final String extensionId, String payloadText) {
         if (!Builder.isBuiltinId(profileId) || manager.store == null || manager.skills == null) {
-            respondBuilder(extensionId, BuilderTools.error("Only the built-in Builder can use this tool."));
+            respondBuilder(extensionId, BuilderTools.error(ChatModel.REFUSED + "Only the built-in Builder can use this tool."));
             return;
         }
         final String workspace = engine != null ? engine.workspaceFor(profileId) : null;
@@ -742,7 +731,7 @@ final class SessionRuntime {
         activity.extensionsUi.promptTest(request, new ExtensionsUi.TestPrompt() {
             public void cancel() {
                 new Thread(staged::discard, "builder-ext-discard").start();
-                respondBuilder(builderCallId, BuilderTools.error("The owner cancelled the test run."));
+                respondBuilder(builderCallId, BuilderTools.error(ChatModel.REFUSED + "The owner cancelled the test run."));
             }
             public void run(final Map<String,String> rawValues, final ExtensionsUi.TestResultSink sink) {
                 if (closed || engine == null) {
@@ -869,65 +858,32 @@ final class SessionRuntime {
     private void addMcpNotice(String text) {
         if (mcpNotices.contains(text)) return;
         mcpNotices.add(text);
-        appendEntry("Error", text);
+        chat.notice(text);
     }
 
     private void addSkillNotice(String text) {
         if (skillNotices.contains(text)) return;
         skillNotices.add(text);
-        appendEntry("Error", text);
+        chat.notice(text);
     }
 
     private void addExtensionNotice(String text) {
         if (extensionNotices.contains(text)) return;
         extensionNotices.add(text);
-        appendEntry("Error", text);
+        chat.notice(text);
     }
 
-    private void loadHistory(JSONArray messages) {
-        if (messages == null || running || queued) return;
-        ArrayList<Entry> loaded = new ArrayList<>();
-        for (int i = 0; i < messages.length(); i++) {
-            JSONObject m = messages.optJSONObject(i);
-            if (m == null) continue;
-            String role = m.optString("role");
-            if ("user".equals(role)) loaded.add(new Entry("You", Voice.ownerText(content(m))));
-            else if ("assistant".equals(role)) {
-                String text = content(m);
-                if (!text.isEmpty()) loaded.add(new Entry("Assistant", text));
-                JSONArray blocks = m.optJSONArray("content");
-                if (blocks != null) for (int j = 0; j < blocks.length(); j++) {
-                    JSONObject block = blocks.optJSONObject(j);
-                    if (block != null && "toolCall".equals(block.optString("type")))
-                        loaded.add(new Entry("Tool · " + block.optString("name"), String.valueOf(block.opt("arguments"))));
-                }
-            } else if ("toolResult".equals(role)) loaded.add(new Entry(m.optBoolean("isError") ? "Error" : "Tool result", content(m)));
-        }
+    private void loadHistory(JSONArray entries, String leafId) {
+        if (entries == null || running || queued) return;
+        ChatModel loaded = new ChatModel(this::redact);
+        List<?> saved = (List<?>) plain(entries);
+        loaded.history(saved, leafId);
         if (loaded.isEmpty()) return;
-        entries.clear();
-        entries.addAll(loaded);
-        for (String notice : mcpNotices) appendEntry("Error", notice);
-        for (String notice : skillNotices) appendEntry("Error", notice);
-        for (String notice : extensionNotices) appendEntry("Error", notice);
-        streamingIndex = -1;
+        chat.history(saved, leafId);
+        for (String notice : mcpNotices) chat.notice(notice);
+        for (String notice : skillNotices) chat.notice(notice);
+        for (String notice : extensionNotices) chat.notice(notice);
         manager.notifyRuntime(this);
-    }
-
-    static String content(JSONObject msg) {
-        if (msg == null) return "";
-        Object content = msg.opt("content");
-        if (content instanceof String) return (String) content;
-        JSONArray arr = msg.optJSONArray("content");
-        if (arr == null) return "";
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject x = arr.optJSONObject(i);
-            if (x != null && "text".equals(x.optString("type"))) {
-                if (out.length() > 0) out.append('\n');
-                out.append(x.optString("text"));
-            }
-        }
-        return out.toString();
     }
 
     private String redact(String s) {
@@ -944,7 +900,8 @@ final class SessionRuntime {
         if (confirmations.hasPending()) confirmations.clear();
         manager.phoneAccess.cancel(this);
         if (asks.hasPending()) asks.clear();
-        appendEntry("Error", redact(s));
+        chat.settle();
+        chat.notice(redact(s));
         status = "Engine error";
         if (running) {
             running = false;

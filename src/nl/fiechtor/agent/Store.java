@@ -17,12 +17,12 @@ final class Store {
         String[] encrypt(String value) throws Exception;
         String decrypt(String iv, String data) throws Exception;
     }
-    static final String SCHEMA = "3";
+    static final String SCHEMA = "4";
     static final String DEFAULT_PROFILE_NAME = "Default";
     static final String GRANT_ASK = "ask", GRANT_ALLOW = "allow";
     static final int DEFAULT_CONFIRM_TIMEOUT = 60, MIN_CONFIRM_TIMEOUT = 5, MAX_CONFIRM_TIMEOUT = 600;
     static final String DEFAULT_PROMPT = "You are Agent Lab, a concise helpful assistant.";
-    static final String DEFAULT_THINKING = "medium";
+    static final String DEFAULT_THINKING = "off";
     static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
     static final String[] PRESET_BASE = {"https://openrouter.ai/api/v1", "https://opencode.ai/inference/go/openai/v1", ""};
     static final String[] PRESET_MODEL = {"openai/gpt-4.1-mini", "kimi-k3", "openai/gpt-4.1-mini"};
@@ -177,6 +177,7 @@ final class Store {
     private final HashMap<String,LinkedHashSet<String>> profileServers = new HashMap<>();
     String activeProfileId = "";
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
+    boolean showThinking = true;
     String speechEngine = "";
 
     Store(Bytes bytes, Secrets secrets) {
@@ -190,9 +191,10 @@ final class Store {
         String schema = bytes.get("schema", "");
         boolean current = SCHEMA.equals(schema);
         if (!current) {
-            if ("2".equals(schema)) {
+            if ("2".equals(schema) || "3".equals(schema)) {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
+                store.dropOldThinkingDefault(w);
                 store.assignMissingFolders(w);
                 store.ensureBuilder(w);
                 w.commit(bytes);
@@ -377,6 +379,23 @@ final class Store {
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
         speechEngine = bytes.get("speech_engine", "").trim();
+        showThinking = !"false".equals(bytes.get("show_thinking", ""));
+    }
+
+    // "medium" was the default before schema 4 and some providers reject it. Moved once; a later
+    // choice of "medium" stays.
+    private void dropOldThinkingDefault(Write w) {
+        for (Profile p : profiles) {
+            String next = savedThinking(p.thinking, "");
+            if (next.equals(p.thinking)) continue;
+            p.thinking = next;
+            w.put("profile." + p.id + ".thinking", next);
+        }
+    }
+    // A level saved outside the store, such as a quarantined profile's. No schema means it was
+    // saved before the default changed.
+    static String savedThinking(String thinking, String schema) {
+        return schema.isEmpty() && "medium".equals(thinking) ? DEFAULT_THINKING : thinking;
     }
 
     private boolean assignMissingFolders(Write w) {
@@ -796,6 +815,14 @@ final class Store {
         w.put("confirm_timeout", String.valueOf(seconds));
         w.commit(bytes);
         confirmTimeoutSeconds = seconds;
+    }
+
+    void setShowThinking(boolean show) {
+        if (show == showThinking) return;
+        Write w = new Write();
+        w.put("show_thinking", String.valueOf(show));
+        w.commit(bytes);
+        showThinking = show;
     }
 
     void setSpeechEngine(String engine) {

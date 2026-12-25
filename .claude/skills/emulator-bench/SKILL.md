@@ -56,11 +56,17 @@ What you type in the app scripts the reply:
 
 ```text
 call write {"path": "outbox/a.txt", "content": "hi"}     a tool call; one line each for several
+think Look first.                                         reasoning before the reply or calls
+say I will check.                                         text before the calls
+markdown                                                  the reply (after any calls) is a Markdown sample
+hold 20                                                   pauses mid-reply (live thinking, Stop with a call streamed)
+stream 200                                                a long reply that arrives a few lines at a time
+usage 200000                                              reports that many prompt tokens, so the engine compacts
 slow 30                                                   delays the reply (running state, queue, background)
 find SOME-MARKER                                          "seen" or "missing": was it in the prompt or history
 ```
 
-Its stdout shows each request's offered tools, the last message, and whether the key arrived (`auth=ok`), never the header itself. `ui.py text` cannot type a newline, so send one `call` per message from the app.
+Its stdout shows each request's offered tools, the last message, and whether the key arrived (`auth=ok`), never the header itself. `ui.py text` cannot type a newline: write ` ;; ` between lines.
 
 ## Probe app
 

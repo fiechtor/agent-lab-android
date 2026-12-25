@@ -19,8 +19,9 @@ export default function (pi) {
     parameters: AskParams,
     executionMode: "sequential",
 
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(toolCallId, params, _signal, _onUpdate, ctx) {
       const payload = JSON.stringify({
+        toolCallId,
         question: params.question,
         choices: Array.isArray(params.choices) ? params.choices : [],
       });

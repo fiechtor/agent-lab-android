@@ -4,7 +4,7 @@ import java.util.*;
 
 // Pure-Java generator for the engine's per-start config files.
 final class EngineFiles {
-    static String modelsJson(String preset, String base, String model, String openCodeSession) {
+    static String modelsJson(String preset, String base, String model, String openCodeSession, String thinking) {
         StringBuilder b = new StringBuilder();
         b.append("{\n  \"providers\": {\n    \"lab\": {\n");
         b.append("      \"baseUrl\": ").append(quote(base)).append(",\n");
@@ -13,7 +13,12 @@ final class EngineFiles {
         b.append("      \"authHeader\": true,\n");
         if ("OpenCode Go".equals(preset) && openCodeSession != null && !openCodeSession.isEmpty())
             b.append("      \"headers\": {\"x-opencode-session\": ").append(quote(openCodeSession)).append("},\n");
-        b.append("      \"models\": [{\"id\": ").append(quote(model)).append(", \"name\": ").append(quote(model)).append("}]\n");
+        b.append("      \"models\": [{\"id\": ").append(quote(model)).append(", \"name\": ").append(quote(model));
+        // Only a reasoning model gets a reasoning field, so "off" leaves it unmarked: marked, OpenRouter
+        // is sent effort "none". The map stops the engine from clamping xhigh and max to high.
+        if (!"off".equals(Store.normalizeThinking(thinking)))
+            b.append(", \"reasoning\": true, \"thinkingLevelMap\": {\"xhigh\": \"xhigh\", \"max\": \"max\"}");
+        b.append("}]\n");
         b.append("    }\n  }\n}");
         return b.toString();
     }

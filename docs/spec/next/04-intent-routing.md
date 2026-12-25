@@ -1,0 +1,45 @@
+# Intent routing (#74)
+
+Simple home commands skip the LLM. Measurements: [`prototype/routing/`](../../../prototype/routing/) (#71, #91).
+
+## Entry and scope
+
+- Spoken commands, including Wake Router's, are routed. Typed messages go to the LLM.
+- A per-profile setting, off by default.
+- Routed: on and off for lights, switches, plugs and fans; scenes; brightness; climate temperature.
+- A decision model picks the command and an extraction model reads numbers, durations and times. Anything unclear or unreadable goes to the LLM. The #71 threshold was 0.8.
+- One app-wide setting names the decision and extraction models, using the existing providers. Decision default: Gemini Decision 2. Extraction default: from #91.
+
+## Home Assistant
+
+The app calls the profile's Home Assistant MCP server, under the same grants and Ask or Allow as the LLM.
+
+| Tool | Arguments |
+|---|---|
+| `intent__HassTurnOn`, `intent__HassTurnOff` | one of `name`, `area`, `floor`; optional `domain[]`, `device_class[]` |
+| `light__HassLightSet` | the same, plus `brightness` (0-100), `color`, `temperature` (kelvin) |
+| `climate__HassClimateSetTemperature` | `temperature` (required); `name`, `area`, `floor` |
+| `homeassistant__GetLiveContext` | optional `name`, `domain`, `area` |
+
+Read from Home Assistant's `dev` source, not from a running server; check against the owner's before relying on them. Targets are names, areas and floors, not entity ids. The live context includes areas. An admin token may be used to read labels too; agents still get only the tools granted.
+
+No room detection: the router uses a room named in the command or the one from the previous command. Otherwise "lights off" goes to the LLM.
+
+## Timed commands
+
+- One-off delays and clock times only (repeating: #90). The phone schedules them, and the owner can list and cancel them.
+- With an Ask grant the owner confirms when giving the command; it then runs without asking. If the grant has been removed by then, it does not run.
+- If Home Assistant cannot be reached, retry for two minutes, then notify. It never runs later than that.
+
+## What the owner sees
+
+- The command and its result show in the chat and are in the context for follow-ups.
+- Spoken commands get a short spoken sentence (default), a chime or silence, set per profile.
+
+## Not decided
+
+- How the app knows which MCP server is Home Assistant.
+- Whether labels are worth keeping an admin token for.
+- What happens to scheduled commands after the phone restarts.
+- What happens to a routed command while the session is busy with the LLM.
+- Whether Turn on activates a scene (verify on a real server).

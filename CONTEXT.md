@@ -45,3 +45,15 @@ Written instructions, with any scripts they need, that an agent profile can be g
 
 **Builder agent**:
 The built-in agent profile specialised in writing extensions and skills. It can also propose changes to agent profiles, which apply only once the owner approves them.
+
+**Private content**:
+SMS bodies and notification text, which do not reach the model provider unless the owner allows it.
+_Avoid_: Sensitive data, secrets
+
+**Private sending**:
+Sending a message the owner writes and the agent never sees.
+_Avoid_: Secure send, blind send
+
+**Routing**:
+Carrying out a spoken home command with decision and extraction models instead of the LLM.
+_Avoid_: Intent detection, fast path

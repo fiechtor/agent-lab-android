@@ -45,7 +45,9 @@ public class MainActivity extends Activity {
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
-    private TextView status,modelLabel,send,stop,currentAssistant,bannerLabel;
+    private TextView status,modelLabel,send,stop,bannerLabel;
+    private ChatViews chatViews;
+    private final ChatModel noChat=new ChatModel(t->t);
     private EditText composer;
     private SharedPreferences prefs, records;
     Store store;
@@ -58,7 +60,6 @@ public class MainActivity extends Activity {
     boolean deleting=false;
     private int retentionDays;
     private boolean settings,authTesting;
-    private int selectedMessage=-1;
     private String state="Not configured";
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
     private Confirmations.Request shownGate;
@@ -106,10 +107,7 @@ public class MainActivity extends Activity {
         }
         public void runtimeDelta(SessionRuntime r){
             if(runtime!=r||settings)return;
-            if(r.streamingIndex>=0&&currentAssistant!=null&&selectedMessage==r.streamingIndex){
-                currentAssistant.setText(displayEntry(r.entries.get(r.streamingIndex)));
-                if(scroll!=null)scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
-            }else renderChat();
+            updateStatus();renderChat();
         }
         public void sessionsChanged(){
             if(deleting){if(runtime!=null&&runtime.closed)runtime=null;return;}
@@ -477,7 +475,7 @@ public class MainActivity extends Activity {
         confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
         filesAccessStatus=null; filesAccessButton=null;
-        composer=null; send=null; stop=null; status=null; chatList=null; scroll=null; currentAssistant=null; modelLabel=null;
+        composer=null; send=null; stop=null; status=null; chatList=null; scroll=null; modelLabel=null; if(chatViews!=null)chatViews.closeViewer(); chatViews=null;
     }
     private String exportFolder(Store.Profile p){
         if(p==null)return "profile";
@@ -521,7 +519,6 @@ public class MainActivity extends Activity {
         if(next==null){state=activeKeyUnavailable()?KEY_WARNING:"Not configured";sessions.focus(null);sessions.setLooking(null);return;}
         currentSessionPath=next.sessionPath==null?"":next.sessionPath;
         newSessionSelected=next.sessionPath==null;
-        selectedMessage=next.streamingIndex;
         sessions.focus(next);
         if(!settings)sessions.setLooking(next);
     }
@@ -529,7 +526,6 @@ public class MainActivity extends Activity {
         resetConfirmUiState();
         if(voice!=null&&runtime!=next&&voice.isActive())voice.close();
         runtime=next;
-        selectedMessage=next==null?-1:next.streamingIndex;
         if(next!=null){
             currentSessionPath=next.sessionPath==null?"":next.sessionPath;
             newSessionSelected=next.sessionPath==null;
@@ -550,7 +546,11 @@ public class MainActivity extends Activity {
     }
     private void updateStatus(){
         if(status==null)return;
-        String s=runtimeState();status.setText(s);
+        String s=runtimeState();
+        ChatModel.Item turn=runtime==null?null:runtime.chat.openTurn();
+        // With thinking hidden, the status bar is where it shows.
+        boolean thinking=turn!=null&&turn.thinkingNow()&&!store.showThinking;
+        status.setText(thinking?"Thinking…":s);
         boolean bad=activeKeyUnavailable()||s.contains("error")||s.contains("Error")||s.contains("timeout")||s.contains("failed")||s.contains("not loaded");
         boolean good=runtime!=null&&(runtime.ready||runtime.running||runtime.queued)&&!activeKeyUnavailable();
         status.setTextColor(bad?RED:(good?GREEN:MUTED));
@@ -632,7 +632,7 @@ public class MainActivity extends Activity {
             result = Proposals.apply(store, sessions.skills, sessions.extensions, quarantine, proposal, effective, (s, profile) -> {
                 Map<String,String> extra = new LinkedHashMap<>();
                 extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
-                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking);
+                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking); extra.put("schema", Store.SCHEMA);
                 Quarantine.Item item = quarantine.put(profileDir(profile), Quarantine.KIND_PROFILE, profile.name, extra);
                 try { s.removeProfile(profile.id); }
                 catch (Exception ex) {
@@ -715,6 +715,7 @@ public class MainActivity extends Activity {
         TextView tool=text("GRANTS ACTIVE",11,GREEN,true);statusBar.addView(tool);root.addView(statusBar);
         scroll=new ScrollView(this);scroll.setFillViewport(true);
         chatList=column();pad(chatList,18,16);scroll.addView(chatList);
+        chatViews=new ChatViews(this,scroll,chatList);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         renderChat();
         LinearLayout bottom=column();pad(bottom,16,12);
@@ -773,34 +774,17 @@ public class MainActivity extends Activity {
     }
     private void renderChat(){
         if(settings||chatList==null)return;
-        chatList.removeAllViews();currentAssistant=null;
-        selectedMessage=runtime==null?-1:runtime.streamingIndex;
-        ArrayList<SessionRuntime.Entry> entries=runtime==null?new ArrayList<>():runtime.entries;
-        if(entries.isEmpty()){
-            space(chatList,30);
-            TextView logo=text(">_",32,GREEN,true);logo.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);chatList.addView(logo);space(chatList,12);
-            chatList.addView(text("Your local agent.",29,WHITE,true));space(chatList,8);
-            TextView sub=text("Connect a provider, then grant the tools a profile may use. Calls under Ask appear here for confirmation.",15,MUTED,false);sub.setLineSpacing(dp(3),1f);chatList.addView(sub);
-            space(chatList,22);
-            LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("Tools are granted per profile",16,GREEN,true));space(card,6);card.addView(text("Open a profile to switch on its tool areas. Reading defaults to Allow; changes default to Ask.",14,MUTED,false));chatList.addView(card);
-            if(runtime==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
-        }else for(int i=0;i<entries.size();i++) addRow(entries.get(i),i);
-        scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
-    }
-    private static String displayEntry(SessionRuntime.Entry e){
-        return e!=null&&"Assistant".equals(e.role)?Voice.chatText(e.text):(e==null?"":e.text);
-    }
-    private void addRow(SessionRuntime.Entry e,int idx){
-        LinearLayout card=column();pad(card,14,12);
-        boolean user=e.role.equals("You"),tool=e.role.startsWith("Tool");
-        card.setBackground(shape(user?SELECTED:PANEL,user?0:LINE,12));
-        card.addView(text(e.role,12,tool||user?GREEN:MUTED,true));space(card,7);
-        String shown=displayEntry(e);
-        TextView body=text(shown.isEmpty()?"…":shown,15,e.role.equals("Error")?RED:WHITE,false);
-        body.setTextIsSelectable(true);body.setLineSpacing(dp(2),1f);card.addView(body);
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(10);if(user)params.leftMargin=dp(24);
-        chatList.addView(card,params);
-        if(idx==selectedMessage)currentAssistant=body;
+        ChatModel chat=runtime==null?noChat:runtime.chat;
+        if(!chat.isEmpty()){chatViews.show(chat,store.showThinking);return;}
+        chatViews.show(noChat,store.showThinking);
+        chatList.removeAllViews();
+        space(chatList,30);
+        TextView logo=text(">_",32,GREEN,true);logo.setTypeface(Typeface.MONOSPACE,Typeface.BOLD);chatList.addView(logo);space(chatList,12);
+        chatList.addView(text("Your local agent.",29,WHITE,true));space(chatList,8);
+        TextView sub=text("Connect a provider, then grant the tools a profile may use. Calls under Ask appear here for confirmation.",15,MUTED,false);sub.setLineSpacing(dp(3),1f);chatList.addView(sub);
+        space(chatList,22);
+        LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("Tools are granted per profile",16,GREEN,true));space(card,6);card.addView(text("Open a profile to switch on its tool areas. Reading defaults to Allow; changes default to Ask.",14,MUTED,false));chatList.addView(card);
+        if(runtime==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
     }
     private void updateControls(){
         if(settings||send==null)return;
@@ -820,8 +804,8 @@ public class MainActivity extends Activity {
         if(runtime.running||runtime.queued)return;
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
-        selectedMessage=-1;
         if(voice!=null)voice.onTypedPrompt();
+        if(chatViews!=null)chatViews.follow();
         boolean waited=sessions.submitPrompt(runtime,t);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
@@ -1041,6 +1025,14 @@ public class MainActivity extends Activity {
         confirmCard.addView(text("Change · "+timeoutLabel(store.confirmTimeoutSeconds),13,GREEN,true));
         confirmCard.setOnClickListener(v->chooseTimeout());
         form.addView(confirmCard);
+        space(form,24);form.addView(text("Chat",19,WHITE,true));space(form,10);
+        LinearLayout chatCard=card();chatCard.setClickable(false);
+        Switch thinking=new Switch(this);thinking.setText("Show thinking");thinking.setTextColor(WHITE);thinking.setTextSize(15);
+        thinking.setChecked(store.showThinking);
+        thinking.setOnCheckedChangeListener((v,on)->{try{store.setShowThinking(on);}catch(Exception ex){toast(ex.getMessage());}});
+        chatCard.addView(thinking,new LinearLayout.LayoutParams(-1,-2));space(chatCard,4);
+        chatCard.addView(text("What the model writes while it thinks, in each reply's steps. App-wide; a profile's thinking level is separate.",12,MUTED,false));
+        form.addView(chatCard);
         space(form,24);form.addView(text("Voice",19,WHITE,true));space(form,10);
         LinearLayout voiceCard=card();voiceCard.setClickable(false);
         voiceCard.addView(text("Speech engine",15,WHITE,true));space(voiceCard,4);
@@ -1424,7 +1416,7 @@ public class MainActivity extends Activity {
                 try{
                     Map<String,String> extra=new LinkedHashMap<>();
                     extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
-                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);
+                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
                     extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
@@ -1519,7 +1511,8 @@ public class MainActivity extends Activity {
         try{
             quarantine.restore(item);
             try{
-                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),item.extra("thinking"),
+                store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),
+                    Store.savedThinking(item.extra("thinking"),item.extra("schema")),
                     item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"));
             }catch(Exception ex){
                 // Put the files back so a failed record write does not orphan them.
@@ -1735,6 +1728,8 @@ public class MainActivity extends Activity {
         Confirmations.Request pending=c==null?null:c.pending();
         if(frame==null||pending==null||settings)return;
         removeConfirmOverlay();
+        // The sheet must not wait behind the output viewer while its countdown runs.
+        if(chatViews!=null)chatViews.closeViewer();
         FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
         ScrollView sv=new ScrollView(this);
         LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
@@ -1883,6 +1878,7 @@ public class MainActivity extends Activity {
         Ask.Request pending=a==null?null:a.pending();
         if(frame==null||pending==null||settings)return;
         removeAskOverlay();
+        if(chatViews!=null)chatViews.closeViewer();
         FrameLayout dim=new FrameLayout(this);dim.setBackgroundColor(0xcc000000);dim.setClickable(true);
         ScrollView sv=new ScrollView(this);
         LinearLayout sheet=column();pad(sheet,18,18);sheet.setBackground(shape(PANEL,LINE,18));sheet.setClickable(true);
@@ -1948,7 +1944,7 @@ public class MainActivity extends Activity {
             if(runtime==null)return false;
         }
         if(!runtime.ready||runtime.running||runtime.queued)return false;
-        selectedMessage=-1;
+        if(chatViews!=null)chatViews.follow();
         boolean waited=sessions.submitPrompt(runtime,text,true);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();

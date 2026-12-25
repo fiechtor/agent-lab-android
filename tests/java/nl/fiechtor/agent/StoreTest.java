@@ -59,6 +59,7 @@ public class StoreTest {
         deleteAndRestoreProfile();
         profileDocumentsFolders();
         schema2UpgradePreservesProfiles();
+        upgradeMovesMediumToOffOnce();
         profileDefaultsAndGrantCrud();
         rulesLifecycle();
         confirmTimeoutSetting();
@@ -84,7 +85,7 @@ public class StoreTest {
         equal("Default", profile.name, "default profile name");
         equal(provider.id, profile.providerId, "default profile refers to the legacy provider");
         equal("openai/gpt-4.1-mini", profile.model, "legacy model moves into the profile");
-        equal("medium", profile.thinking, "default thinking level");
+        equal("off", profile.thinking, "default thinking level");
         equal(Store.DEFAULT_PROMPT, profile.systemPrompt, "default system prompt");
         equal(profile.id, store.activeProfileId, "default profile is active");
         Store.Profile builder = store.findProfile(Builder.ID);
@@ -119,7 +120,7 @@ public class StoreTest {
         equal("", builder.providerId, "fresh Builder has no provider yet");
         equal("", builder.model, "fresh Builder has no model yet");
         check(store.activeProfile() == null, "fresh install has no active profile");
-        equal("3", bytes.get("schema", ""), "schema is recorded");
+        equal("4", bytes.get("schema", ""), "schema is recorded");
         boolean cannotDelete = false;
         try { store.removeProfile(Builder.ID); }
         catch (IllegalArgumentException expected) { cannotDelete = true; }
@@ -212,28 +213,35 @@ public class StoreTest {
         try { Store.checkName("  "); } catch (IllegalArgumentException expected) { emptyName = true; }
         check(emptyName, "empty profile name rejected");
         equal("high", Store.normalizeThinking("high"), "known thinking level kept");
-        equal("medium", Store.normalizeThinking("bogus"), "unknown thinking level falls back to medium");
-        equal("medium", Store.normalizeThinking(null), "missing thinking level falls back to medium");
+        equal("off", Store.normalizeThinking("bogus"), "unknown thinking level falls back to off");
+        equal("off", Store.normalizeThinking(null), "missing thinking level falls back to off");
         equal("OpenRouter", Store.normalizePreset("OpenRouter"), "known preset kept");
         equal("Custom", Store.normalizePreset("unknown"), "unknown preset becomes Custom");
     }
 
     static void engineFiles() {
-        String models = EngineFiles.modelsJson("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", null);
+        String models = EngineFiles.modelsJson("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", null, "off");
         check(models.contains("\"baseUrl\": \"https://openrouter.ai/api/v1\""), "models.json base URL");
         check(models.contains("\"apiKey\": \"$AGENT_LAB_KEY\""), "models.json refers to the environment key");
         check(models.contains("\"authHeader\": true"), "models.json sends auth header");
         check(models.contains("\"id\": \"openai/gpt-4.1-mini\""), "models.json model id");
         check(!models.contains("sk-"), "models.json has no provider key");
-        String custom = EngineFiles.modelsJson("Custom", "https://example.com/v1", "weird\"model\nline", null);
+        String custom = EngineFiles.modelsJson("Custom", "https://example.com/v1", "weird\"model\nline", null, "off");
         check(custom.contains("weird\\\"model\\nline"), "models.json JSON escapes the model id");
-        String go = EngineFiles.modelsJson("OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "ses_abc");
+        String go = EngineFiles.modelsJson("OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "ses_abc", "off");
         check(go.contains("\"x-opencode-session\": \"ses_abc\""), "OpenCode Go session header");
         String settings = EngineFiles.settingsJson("m\"x", "high");
         check(settings.contains("\"defaultProvider\": \"lab\""), "settings.json provider");
         check(settings.contains("\"defaultModel\": \"m\\\"x\""), "settings.json escaped model");
         check(settings.contains("\"defaultThinkingLevel\": \"high\""), "settings.json thinking level");
-        check(EngineFiles.settingsJson("m", "bogus").contains("\"defaultThinkingLevel\": \"medium\""), "settings.json invalid level falls back");
+        check(EngineFiles.settingsJson("m", "bogus").contains("\"defaultThinkingLevel\": \"off\""), "settings.json invalid level falls back");
+        for (String level : new String[]{"off", "minimal", "low", "medium", "high", "xhigh", "max"}) {
+            check(EngineFiles.settingsJson("m", level).contains("\"defaultThinkingLevel\": \"" + level + "\""), "settings.json " + level);
+            String json = EngineFiles.modelsJson("OpenRouter", "https://openrouter.ai/api/v1", "m", null, level);
+            equal(!"off".equals(level), json.contains("\"reasoning\": true"), "models.json reasoning for " + level);
+            equal(!"off".equals(level), json.contains("\"thinkingLevelMap\": {\"xhigh\": \"xhigh\", \"max\": \"max\"}"),
+                "models.json level map for " + level);
+        }
     }
 
     static void failedDecryptPersistsAcrossReload() {
@@ -246,7 +254,7 @@ public class StoreTest {
         check(first.providers.get(0).keyError, "unreadable legacy key is marked unavailable");
         equal("", first.providers.get(0).key, "unreadable legacy key is not invented");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "key error marker is persisted");
-        equal("3", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
+        equal("4", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
 
         Store again = Store.load(bytes, secrets, legacy);
         check(again.providers.get(0).keyError, "key error survives a restart");
@@ -280,7 +288,7 @@ public class StoreTest {
         check(failed.providers.get(0).keyError, "failed key write is marked unavailable");
         equal("", failed.providers.get(0).key, "failed key write is not reported as saved");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "failed key write marker is persisted");
-        equal("3", bytes.map.get("schema"), "schema is written with the failed key");
+        equal("4", bytes.map.get("schema"), "schema is written with the failed key");
         check(!bytes.map.containsKey("provider.legacy-p.key_data"), "no partial key data is stored");
 
         FakeSecrets good = new FakeSecrets();
@@ -449,6 +457,29 @@ public class StoreTest {
         check(!replacement.documentsFolder.equals(restored.documentsFolder), "replacement and restored folders differ");
     }
 
+    static void upgradeMovesMediumToOffOnce() {
+        for (String schema : new String[]{"2", "3"}) {
+            MapBytes bytes = new MapBytes();
+            FakeSecrets secrets = new FakeSecrets();
+            bytes.map.put("schema", schema);
+            bytes.map.put("profile_ids", "m,h");
+            bytes.map.put("profile.m.name", "Medium");
+            bytes.map.put("profile.m.thinking", "medium");
+            bytes.map.put("profile.h.name", "High");
+            bytes.map.put("profile.h.thinking", "high");
+            Store store = Store.load(bytes, secrets, null);
+            equal("4", bytes.map.get("schema"), "schema " + schema + " upgraded");
+            equal("off", store.findProfile("m").thinking, "medium moved to off");
+            equal("off", bytes.map.get("profile.m.thinking"), "the move is stored");
+            equal("high", store.findProfile("h").thinking, "another level stays");
+            bytes.map.put("profile.m.thinking", "medium");
+            equal("medium", Store.load(bytes, secrets, null).findProfile("m").thinking, "a later medium stays");
+        }
+        equal("off", Store.savedThinking("medium", ""), "a profile quarantined before the upgrade comes back off");
+        equal("medium", Store.savedThinking("medium", "4"), "one quarantined after it keeps medium");
+        equal("low", Store.savedThinking("low", ""), "other quarantined levels stay");
+    }
+
     static void schema2UpgradePreservesProfiles() {
         MapBytes bytes = new MapBytes();
         FakeSecrets secrets = new FakeSecrets();
@@ -470,7 +501,7 @@ public class StoreTest {
             "openai/gpt-4.1-mini", "sk-legacy", false);
         Store store = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "schema 2 upgrade commits once");
-        equal("3", bytes.get("schema", ""), "schema upgraded to 3");
+        equal("4", bytes.get("schema", ""), "schema upgraded to 4");
         equal(1, store.providers.size(), "schema 2 provider kept, legacy not re-migrated");
         equal("p1", store.providers.get(0).id, "existing provider id kept");
         equal("sk-old", store.providers.get(0).key, "existing provider key still decrypts");
@@ -636,6 +667,10 @@ public class StoreTest {
         corrupt.map.put("confirm_timeout", "not-a-number");
         Store fallback = Store.load(corrupt, secrets, null);
         equal(60, fallback.confirmTimeoutSeconds, "corrupt timeout falls back to default");
+
+        check(reloaded.showThinking, "thinking is shown by default");
+        reloaded.setShowThinking(false);
+        check(!Store.load(bytes, secrets, null).showThinking, "hidden thinking survives reload");
     }
 
     static void engineToolFlags() {

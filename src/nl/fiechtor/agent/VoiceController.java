@@ -668,13 +668,7 @@ final class VoiceController {
     }
 
     private String lastAssistantText(SessionRuntime runtime) {
-        if (runtime == null) return "";
-        for (int i = runtime.entries.size() - 1; i >= 0; i--) {
-            SessionRuntime.Entry entry = runtime.entries.get(i);
-            if ("You".equals(entry.role)) return "";
-            if ("Assistant".equals(entry.role)) return entry.text == null ? "" : entry.text;
-        }
-        return "";
+        return runtime == null ? "" : runtime.chat.lastReplyText();
     }
 
     void onRunFinished(SessionRuntime runtime) {

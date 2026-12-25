@@ -17,6 +17,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Confirmations.java`: pure-Java confirmation queue, decisions and countdown deadline.
   - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
   - `SessionNotices.java`: pure-Java notification wording and visibility decisions.
+  - `ChatModel.java`: pure-Java chat: owner messages, each turn's ordered parts (text, thinking, calls with state and result) filled by live events and saved entries, notices and the group header.
+  - `ChatViews.java`: draws the chat model, keeping views across updates; collapsed groups, call lines, the full-screen output viewer and following the bottom.
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
@@ -60,7 +62,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, the chat model (live events and history), skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals; run in CI.
 
 ## Where things are
 
@@ -165,6 +167,6 @@ The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build
 
 ## Planning
 
-Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`. The spec for the next version is in `docs/spec/`.
+Current work is planned with wayfinder on GitHub Issues (`fiechtor/agent-lab-android`): the map is issue #1. It produces decisions, not code. Research notes live in `docs/research/`. The spec for the built version is in `docs/spec/`, and for what follows it in `docs/spec/next/`.
 
 The wake router, which will launch agent profiles, is a separate project in `wakework-router-android`, a sibling of the main checkout.

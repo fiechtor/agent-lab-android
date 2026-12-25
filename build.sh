@@ -61,6 +61,10 @@ rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
 cp -a assets/. build/combined-assets/
 cp -a build/engine-pack/assets/. build/combined-assets/
+# commonmark-java reads entities.txt with Class.getResourceAsStream; package it in assets and as a root zip entry.
+mkdir -p build/combined-assets/org/commonmark/internal/util
+unzip -p build/deps/commonmark-0.33.0.jar org/commonmark/internal/util/entities.txt \
+  > build/combined-assets/org/commonmark/internal/util/entities.txt
 # Notices for the libraries, shown in Settings.
 mkdir -p build/combined-assets/licenses
 cp licenses/LIBRARIES.md licenses/Apache-2.0 build/combined-assets/licenses/
@@ -75,6 +79,8 @@ fi
 (cd build/classes && zip -qr ../classes.jar .)
 "$BT/d8" --min-api 28 --lib "$ANDROID" --output build/dex build/classes.jar
 cp build/base.apk build/unsigned.apk
+# It is read as a classpath resource, not an asset path, so it also goes at the APK root.
+(cd build/combined-assets && zip -q ../unsigned.apk org/commonmark/internal/util/entities.txt)
 # The app's own dex comes first; the libraries' follow as classes2.dex and on.
 n=2
 for dex in "$DEPS_OUT"/dex/classes*.dex; do cp "$dex" "build/dex/classes$n.dex"; n=$((n+1)); done
