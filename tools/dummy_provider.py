@@ -3,6 +3,9 @@
 
   call <tool> <json arguments>   answer with that tool call (one per line for several)
   slow <seconds>                 wait before answering
+  hold <seconds>                 pause after the thinking and again before the answer or calls are finished
+  stream <lines>                 reply with that many numbered lines, a few at a time
+  usage <tokens>                 report that many prompt tokens, to make the engine compact
   think <text>                   reasoning_content before the reply or its calls
   say <text>                     text before the calls
   markdown                       end with a reply that has a heading, list, table and code block
@@ -103,22 +106,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
 
+        held = re.search(r"^\s*hold\s+(\d+)", text, re.M)
+        lines = re.search(r"^\s*stream\s+(\d+)", text, re.M)
+        used = re.search(r"^\s*usage\s+(\d+)", asked, re.M)
+
         def chunk(delta, finish=None):
             data = {"id": "chatcmpl-dummy", "object": "chat.completion.chunk", "created": int(time.time()),
                     "model": body.get("model"), "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            if finish and used:
+                data["usage"] = {"prompt_tokens": int(used.group(1)), "completion_tokens": 1, "total_tokens": int(used.group(1)) + 1}
             self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+
+        def hold():
+            if held:
+                self.wfile.flush()
+                time.sleep(int(held.group(1)))
 
         chunk({"role": "assistant"})
         if think:
             chunk({"reasoning_content": think.group(1)})
+            hold()
         if calls:
             if say:
                 chunk({"content": say.group(1)})
             chunk({"tool_calls": [{"index": i, "id": "call_%d_%d" % (len(messages), i), "type": "function",
                                    "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(calls)]})
+            hold()
             chunk({}, "tool_calls")
         else:
-            chunk({"content": reply})
+            if lines:
+                for i in range(int(lines.group(1))):
+                    chunk({"content": "streamed line %d of the reply\n\n" % (i + 1)})
+                    if i % 5 == 4:
+                        self.wfile.flush()
+                        time.sleep(0.1)
+            else:
+                chunk({"content": reply})
+            hold()
             chunk({}, "stop")
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()

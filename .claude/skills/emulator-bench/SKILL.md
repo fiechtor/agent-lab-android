@@ -59,6 +59,9 @@ call write {"path": "outbox/a.txt", "content": "hi"}     a tool call; one line e
 think Look first.                                         reasoning before the reply or calls
 say I will check.                                         text before the calls
 markdown                                                  the reply (after any calls) is a Markdown sample
+hold 20                                                   pauses mid-reply (live thinking, Stop with a call streamed)
+stream 200                                                a long reply that arrives a few lines at a time
+usage 200000                                              reports that many prompt tokens, so the engine compacts
 slow 30                                                   delays the reply (running state, queue, background)
 find SOME-MARKER                                          "seen" or "missing": was it in the prompt or history
 ```
