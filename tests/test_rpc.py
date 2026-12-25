@@ -683,4 +683,31 @@ export default function (pi) {
     assert carried and set(carried)=={None},carried
     target.shutdown();redirect.shutdown()
     print("PASS: the engine drops Authorization on a redirect to another origin.")
+    # Thinking level: models.json, settings.json and --thinking mirror EngineFiles and Engine.start.
+    # "off" must send no reasoning field at all; every other level is sent unclamped.
+    def thinking_request(level,openrouter,extra):
+        model={"id":"test-model"}
+        if level!="off": model.update(reasoning=True,thinkingLevelMap={"xhigh":"xhigh","max":"max"})
+        # The engine picks OpenRouter's request format from its URL; this fake needs to be told.
+        if openrouter: model["compat"]={"thinkingFormat":"openrouter"}
+        (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"$AGENT_LAB_KEY","authHeader":True,"models":[model]}}}))
+        (path/"settings.json").write_text(json.dumps({"defaultProvider":"lab","defaultModel":"test-model","defaultThinkingLevel":level}))
+        calls.clear()
+        run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model","--thinking",level,
+            "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+            "--system-prompt","Reply OK.",*extra,"Reply OK."],cwd=tmp,env=env,text=True,capture_output=True,timeout=60)
+        assert run.returncode==0 and len(calls)==1,(level,run.stdout,run.stderr)
+        sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking")}
+        want={} if level=="off" else {"reasoning":{"effort":level}} if openrouter else {"reasoning_effort":level}
+        assert sent==want,(level,openrouter,extra,sent)
+        if level=="off": assert calls[0]["messages"][0]["role"]=="system",calls[0]["messages"][0]
+    for openrouter in (False,True):
+        for level in ("off","minimal","low","medium","high","xhigh","max"):
+            thinking_request(level,openrouter,["--no-session"])
+    # A resumed session takes the profile's current level, not the one it was saved with.
+    for first,then in (("off","high"),("medium","off"),("medium","low")):
+        saved_at=["--session-dir",str(path/f"sessions-{first}-{then}")]
+        thinking_request(first,True,saved_at)
+        thinking_request(then,True,saved_at+["--continue"])
+    print("PASS: the provider gets no reasoning field for off and the chosen level otherwise, also in a resumed session.")
 server.shutdown()

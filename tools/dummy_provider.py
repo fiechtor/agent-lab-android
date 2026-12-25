@@ -12,7 +12,7 @@
   find <string>                  say whether the request (system prompt, history) contains <string>
   anything else                  a fixed greeting
 " ;; " stands for a newline, which the app's test driver cannot type.
-A tool result is echoed back as text.
+A tool result is echoed back as text. Each request's reasoning fields are printed as thinking={...}.
 
 The throwaway CA and server certificate live in $AGENTLAB_CACHE/probe/tls (default ~/.cache/agentlab);
 tools/probe.sh adds that CA to the probe app's trust bundle. `--certs` only creates them.
@@ -72,9 +72,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tools = [x["function"]["name"] for x in body.get("tools", [])]
         auth = self.headers.get("Authorization")
         # Never print the header: a mistyped setup could send a real key here.
-        print("REQUEST %s role=%s auth=%s tools=%s text=%r" % (
+        thinking = {k: v for k, v in body.items() if k in ("reasoning", "reasoning_effort", "thinking", "enable_thinking")}
+        print("REQUEST %s role=%s auth=%s thinking=%s tools=%s text=%r" % (
             self.path, last.get("role"), "none" if not auth else "ok" if auth == "Bearer " + KEY else "wrong",
-            ",".join(tools), text[:300]), flush=True)
+            json.dumps(thinking), ",".join(tools), text[:300]), flush=True)
 
         asked = next((text_of(m) for m in reversed(messages) if m.get("role") == "user"), "").replace(" ;; ", "\n")
         text = text.replace(" ;; ", "\n")
