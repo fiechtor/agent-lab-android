@@ -19,6 +19,7 @@ public class MarkdownTest {
         untrustedInput();
         speakPreparation();
         limitsAndFingerprints();
+        diffPlans();
         System.out.println("MarkdownTest: " + checks + " checks passed.");
     }
 
@@ -124,7 +125,7 @@ public class MarkdownTest {
         check(bold != null && italic != null && strike != null && code != null, "inline styles parsed");
         check(linkSpan(inline, "https://example.com/a") != null, "explicit https link is a link");
         check(linkSpan(inline, "https://bare.example/x") != null, "bare https url is a link");
-        check(linkSpan(inline, "https://example.com/a") != null, "punctuation trimmed from bare url?");
+        check(linkSpan(inline, "https://bare.example/x.") == null, "trailing sentence punctuation trimmed");
         boolean html = false;
         for (Markdown.Span s : inline.spans) if (s.text.contains("<b>raw</b>")) html = true;
         check(html, "html inline is literal text");
@@ -164,6 +165,12 @@ public class MarkdownTest {
         List<Markdown.Block> badImage = parse("![x](javascript:alert(1))");
         equal("image: x", text(badImage.get(0).inline), "unsafe image stays text");
         for (Markdown.Span s : allSpans(badImage)) check(s.link == null, "unsafe image target not linked");
+        // Balanced parentheses stay in a bare URL; an unmatched closing one is trimmed.
+        List<Markdown.Block> balanced = parse("See https://x.example/a_(b) and (https://y.example/c); also https://x.example/a[1] and [https://z.example/d].");
+        check(linkSpan(balanced.get(0).inline, "https://x.example/a_(b)") != null, "balanced parens kept in bare url");
+        check(linkSpan(balanced.get(0).inline, "https://y.example/c") != null, "unmatched closing paren trimmed");
+        check(linkSpan(balanced.get(0).inline, "https://x.example/a[1]") != null, "balanced brackets kept in bare url");
+        check(linkSpan(balanced.get(0).inline, "https://z.example/d") != null, "unmatched closing bracket trimmed");
         // Bare javascript text is never linked.
         List<Markdown.Block> plain = parse("javascript:alert(1) and http://ok.example/a");
         Markdown.Inline pi = plain.get(0).inline;
@@ -186,6 +193,8 @@ public class MarkdownTest {
             "speak in code untouched");
         equal("I said <speak> in prose, then", Markdown.prepare("I said <speak> in prose, then <speak>Real words.</speak>"),
             "lone prose tag before a real block stays");
+        equal("b", Markdown.prepare("<speak>a <speak>b</speak>"), "outer unclosed speak at start hidden, spoken fallback");
+        equal("Visible", Markdown.prepare("<speak>a <speak>b</speak> Visible"), "outer unclosed speak hidden before text");
         equal("", Markdown.prepare(""), "empty reply");
         equal("", Markdown.prepare(null), "null reply");
         check(parse("Before <speak>hidden</speak> After").get(0).inline.text().contains("hidden") == false,
@@ -207,12 +216,52 @@ public class MarkdownTest {
         check(threw, "deep nesting rejected for plain-text fallback");
 
         StringBuilder many = new StringBuilder();
-        for (int i = 0; i < 900; i++) many.append("Paragraph ").append(i).append("\n\n");
+        for (int i = 0; i < 2200; i++) many.append("Paragraph ").append(i).append("\n\n");
         threw = false;
         try { parse(many.toString()); } catch (IllegalStateException e) { threw = true; }
         check(threw, "too many blocks rejected for plain-text fallback");
 
+        // A realistic long answer: 100 paragraphs, a 40x15 table and a 60-item list parses.
+        StringBuilder longAnswer = new StringBuilder();
+        for (int i = 0; i < 100; i++) longAnswer.append("Paragraph ").append(i).append(" with **bold**.\n\n");
+        for (int c = 0; c < 15; c++) longAnswer.append(c == 0 ? "| H0 " : "| H" + c + " ");
+        longAnswer.append("|\n");
+        for (int c = 0; c < 15; c++) longAnswer.append("|---");
+        longAnswer.append("|\n");
+        for (int r = 0; r < 40; r++) {
+            for (int c = 0; c < 15; c++) longAnswer.append("| v").append(r).append('_').append(c).append(' ');
+            longAnswer.append("|\n");
+        }
+        longAnswer.append("\n");
+        for (int i = 0; i < 60; i++) longAnswer.append("- item ").append(i).append('\n');
+        List<Markdown.Block> longDoc = parse(longAnswer.toString());
+        check(longDoc.size() >= 102, "realistic long answer parses without fallback: " + longDoc.size());
+        first(longDoc, Markdown.Kind.TABLE);
+
         List<Markdown.Block> empty = parse("   ");
         equal(0, empty.size(), "blank has no blocks");
+    }
+
+    static void diffPlans() {
+        MarkdownDiff.Plan same = MarkdownDiff.plan(Arrays.asList("a", "b"), Arrays.asList("a", "b"));
+        equal(2, same.prefix, "same keys prefix");
+        equal(0, same.suffix, "same keys suffix");
+        equal(2, same.newMiddleEnd(2), "no middle rebuilt");
+        MarkdownDiff.Plan append = MarkdownDiff.plan(Arrays.asList("a", "b"), Arrays.asList("a", "b", "c"));
+        equal(2, append.prefix, "append keeps old prefix");
+        equal(0, append.suffix, "append has no suffix");
+        equal(3, append.newMiddleEnd(3), "append rebuilds only new tail");
+        MarkdownDiff.Plan last = MarkdownDiff.plan(Arrays.asList("a", "b"), Arrays.asList("a", "x"));
+        equal(1, last.prefix, "last block changed prefix");
+        equal(0, last.suffix, "last block changed suffix");
+        MarkdownDiff.Plan insert = MarkdownDiff.plan(Arrays.asList("a", "b", "c"), Arrays.asList("a", "x", "b", "c"));
+        equal(1, insert.prefix, "insert keeps prefix");
+        equal(2, insert.suffix, "insert keeps suffix");
+        equal(2, insert.newMiddleEnd(4), "insert rebuilds middle only");
+        MarkdownDiff.Plan remove = MarkdownDiff.plan(Arrays.asList("a", "b", "c"), Arrays.asList("a", "c"));
+        equal(1, remove.prefix, "remove keeps prefix");
+        equal(1, remove.suffix, "remove keeps suffix");
+        equal(2, remove.oldMiddleEnd(3), "removed middle range");
+        equal(1, remove.newMiddleEnd(2), "nothing new in middle");
     }
 }
