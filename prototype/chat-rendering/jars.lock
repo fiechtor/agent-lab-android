@@ -1,0 +1,4 @@
+9f92ba931b9318d091f3491291858eb61b518b0b554cb79520cf645d55c3b533 https://repo1.maven.org/maven2/org/commonmark/commonmark/0.33.0/commonmark-0.33.0.jar
+0c7d4dd4a65e76526f5ab6f8a5ad5c6148f8bd4d9b48b021ea4529088070cb19 https://repo1.maven.org/maven2/org/commonmark/commonmark-ext-gfm-tables/0.33.0/commonmark-ext-gfm-tables-0.33.0.jar
+fa49490216f45232a5c1329148b9d0e68a4dfc94be4797dfb1c1358ef511225d https://repo1.maven.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/0.33.0/commonmark-ext-gfm-strikethrough-0.33.0.jar
+5ea12a83f22b69e2da7f4cac5c665c9252b62414cb4050c1220798b3a00de31a https://repo1.maven.org/maven2/org/commonmark/commonmark-ext-task-list-items/0.33.0/commonmark-ext-task-list-items-0.33.0.jar
