@@ -107,6 +107,8 @@ final class ChatViews {
         t.setOnClickListener(v -> {
             follow = false;
             action.run();
+            // Opening a line changes no item's version.
+            for (ItemView item : items.values()) item.version = -1;
             show(model, showThinking);
         });
         return t;
