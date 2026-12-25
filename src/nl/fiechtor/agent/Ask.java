@@ -11,6 +11,8 @@ final class Ask {
     static final class Request {
         final String id, question;
         final List<String> choices;
+        // The engine's tool call that asks, so the chat can mark it; empty if unknown.
+        String callId = "";
         Request(String id, String question, List<String> choices) {
             this.id = id;
             this.question = question == null ? "" : question;

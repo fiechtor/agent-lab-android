@@ -60,6 +60,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/Extensions.java \
   src/nl/fiechtor/agent/ExtensionLibrary.java \
   src/nl/fiechtor/agent/ExtensionCopies.java \
+  src/nl/fiechtor/agent/ChatModel.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
   tests/java/nl/fiechtor/agent/SessionIndexTest.java \
@@ -77,7 +78,8 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/BuilderTest.java \
   tests/java/nl/fiechtor/agent/ExtensionsTest.java \
   tests/java/nl/fiechtor/agent/VoiceTest.java \
+  tests/java/nl/fiechtor/agent/ChatTest.java \
   tests/java/nl/fiechtor/agent/MarkdownTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest MarkdownTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done

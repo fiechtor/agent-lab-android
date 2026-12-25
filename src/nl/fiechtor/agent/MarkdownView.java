@@ -56,6 +56,7 @@ final class MarkdownView extends LinearLayout {
     private String parsedSource = null;
     private boolean hasSource;
     private boolean scheduled;
+    private boolean copyable = true;
     private long lastParseMs;
 
     MarkdownView(MainActivity host) {
@@ -81,12 +82,18 @@ final class MarkdownView extends LinearLayout {
         return view;
     }
 
+    // Text inside a turn's group has no Copy reply: it is not the reply.
+    void copyable(boolean value) {
+        copyable = value;
+        footer.setVisibility(copyable && !source.trim().isEmpty() ? VISIBLE : GONE);
+    }
+
     void setMarkdown(String markdown) {
         String next = markdown == null ? "" : markdown;
         if (hasSource && next.equals(source)) return;
         hasSource = true;
         source = next;
-        footer.setVisibility(source.trim().isEmpty() ? GONE : VISIBLE);
+        footer.setVisibility(copyable && !source.trim().isEmpty() ? VISIBLE : GONE);
         scheduleParse();
     }
 

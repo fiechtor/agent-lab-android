@@ -22,6 +22,8 @@ final class Confirmations {
         final Map<String,Object> phoneArgs;
         // The notification, event or contact checked before asking; null for other tools.
         final PhoneTargets.Target phoneTarget;
+        // The engine's tool call this is about, so the chat can mark it; empty if unknown.
+        String callId = "";
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
             this(id, tool, canonicalArgs, displayArgs, null, null, null);
         }
