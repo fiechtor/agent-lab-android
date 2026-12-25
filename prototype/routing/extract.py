@@ -220,6 +220,9 @@ def state(prev, utterance):
 UNIT_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400}
 
 
+VALUE_CONFIDENCE = 0.8  # a value the command needs, read with less, goes to the LLM
+
+
 def read_value(name, answer):
     """One value answer -> number, 'HH:MM', or None (not stated, refused or unreadable)."""
     value = (answer or {}).get("value")
@@ -273,7 +276,8 @@ def plan(decision, values, t, utterance="", prev=None):
             wanted[key] = ("temperature" if key in CLIMATE else "on", sure("other_when"))
         if not wanted:
             return None
-        values = {n: read_value(n, (values or {}).get(n)) for n in EXTRACTION}
+        answered = values or {}
+        values = {n: read_value(n, answered.get(n)) for n in EXTRACTION}
         later = any(w == "later" for _, w in wanted.values())
         day = sure("day") if later else "today"
         if day == "other":
@@ -303,6 +307,8 @@ def plan(decision, values, t, utterance="", prev=None):
         # A time (or a brightness) that was read but that nothing uses means the two models disagree.
         unused = {n for n, v in values.items() if v is not None} - used
         if unused & {"duration", "clock"} or ("brightness" in unused and climate == "none"):
+            return None
+        if any((answered[n].get("confidence") or 0) < VALUE_CONFIDENCE for n in used):
             return None
         return out
     except (LookupError, KeyError, TypeError):  # low confidence, a refusal or a missing answer

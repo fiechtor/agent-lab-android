@@ -90,6 +90,9 @@ assert x.read_value("clock", {"value": "soon"}) is None
 none = {"type": "extract_number", "value": None}
 assert x.plan(*answers("B:30%", brightness=none), 0.8) is None, "a missing value goes to the LLM"
 assert x.plan(*answers("B:30%", brightness={"value": 300}), 0.8) is None, "so does one out of range"
+low = {"type": "extract_number", "value": 30, "confidence": 0.5}
+assert x.plan(*answers("B:30%", brightness=low), 0.8) is None, "so does one read with low confidence"
+assert x.plan(*answers("B:off", duration={"value": 600, "confidence": 0.1}), 0.8) is None, "an unsure time still counts as one"
 assert x.plan(*answers("B:off", duration={"value": 600}), 0.8) is None, "so does a time that nothing uses"
 assert x.plan(answers("K:off@in=600")[0], None, 0.8) is None, "a decision model alone cannot time anything"
 assert x.plan(answers("K:off")[0], None, 0.8) == x.effects("K:off")
