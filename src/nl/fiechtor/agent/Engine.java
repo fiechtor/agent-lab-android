@@ -489,7 +489,7 @@ final class Engine {
                     }catch(IOException ignored){}
                 },"pi-stderr").start();
                 send(object("id","boot","type","get_state"));
-                send(object("id","history","type","get_messages"));
+                send(object("id","history","type","get_entries"));
                 // The engine drops a skill it cannot parse without saying so; ask it what it loaded.
                 if(!skills.paths.isEmpty())send(object("id","skills","type","get_commands"));
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {

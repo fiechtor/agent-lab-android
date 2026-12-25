@@ -636,6 +636,10 @@ public class StoreTest {
         corrupt.map.put("confirm_timeout", "not-a-number");
         Store fallback = Store.load(corrupt, secrets, null);
         equal(60, fallback.confirmTimeoutSeconds, "corrupt timeout falls back to default");
+
+        check(reloaded.showThinking, "thinking is shown by default");
+        reloaded.setShowThinking(false);
+        check(!Store.load(bytes, secrets, null).showThinking, "hidden thinking survives reload");
     }
 
     static void engineToolFlags() {

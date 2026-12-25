@@ -14,8 +14,8 @@ export default function (pi) {
       parameters: tool.parameters,
       executionMode: "sequential",
 
-      async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-        const answer = await ctx.ui.input(PHONE, JSON.stringify({ tool: tool.name, args: params ?? {} }), { signal });
+      async execute(toolCallId, params, signal, _onUpdate, ctx) {
+        const answer = await ctx.ui.input(PHONE, JSON.stringify({ tool: tool.name, toolCallId, args: params ?? {} }), { signal });
         if (typeof answer !== "string" || answer.length === 0) throw new Error("The app did not answer the phone tool.");
         const result = JSON.parse(answer);
         if (!result.ok) throw new Error(result.text);

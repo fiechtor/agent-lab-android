@@ -177,6 +177,7 @@ final class Store {
     private final HashMap<String,LinkedHashSet<String>> profileServers = new HashMap<>();
     String activeProfileId = "";
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
+    boolean showThinking = true;
     String speechEngine = "";
 
     Store(Bytes bytes, Secrets secrets) {
@@ -377,6 +378,7 @@ final class Store {
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
         speechEngine = bytes.get("speech_engine", "").trim();
+        showThinking = !"false".equals(bytes.get("show_thinking", ""));
     }
 
     private boolean assignMissingFolders(Write w) {
@@ -796,6 +798,14 @@ final class Store {
         w.put("confirm_timeout", String.valueOf(seconds));
         w.commit(bytes);
         confirmTimeoutSeconds = seconds;
+    }
+
+    void setShowThinking(boolean show) {
+        if (show == showThinking) return;
+        Write w = new Write();
+        w.put("show_thinking", String.valueOf(show));
+        w.commit(bytes);
+        showThinking = show;
     }
 
     void setSpeechEngine(String engine) {
