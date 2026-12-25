@@ -429,12 +429,13 @@ final class Markdown {
     private static int trimUrlEnd(String text, int start, int end) {
         while (end > start) {
             char c = text.charAt(end - 1);
-            if (".,;:!?]}".indexOf(c) >= 0) { end--; continue; }
-            if (c == ')') {
+            if (".,;:!?".indexOf(c) >= 0) { end--; continue; }
+            char opener = c == ')' ? '(' : c == ']' ? '[' : c == '}' ? '{' : 0;
+            if (opener != 0) {
                 int open = 0, close = 0;
                 for (int i = start; i < end; i++) {
-                    if (text.charAt(i) == '(') open++;
-                    else if (text.charAt(i) == ')') close++;
+                    if (text.charAt(i) == opener) open++;
+                    else if (text.charAt(i) == c) close++;
                 }
                 if (close > open) { end--; continue; }
             }

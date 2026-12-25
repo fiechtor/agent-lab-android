@@ -166,9 +166,11 @@ public class MarkdownTest {
         equal("image: x", text(badImage.get(0).inline), "unsafe image stays text");
         for (Markdown.Span s : allSpans(badImage)) check(s.link == null, "unsafe image target not linked");
         // Balanced parentheses stay in a bare URL; an unmatched closing one is trimmed.
-        List<Markdown.Block> balanced = parse("See https://x.example/a_(b) and (https://y.example/c).");
+        List<Markdown.Block> balanced = parse("See https://x.example/a_(b) and (https://y.example/c); also https://x.example/a[1] and [https://z.example/d].");
         check(linkSpan(balanced.get(0).inline, "https://x.example/a_(b)") != null, "balanced parens kept in bare url");
         check(linkSpan(balanced.get(0).inline, "https://y.example/c") != null, "unmatched closing paren trimmed");
+        check(linkSpan(balanced.get(0).inline, "https://x.example/a[1]") != null, "balanced brackets kept in bare url");
+        check(linkSpan(balanced.get(0).inline, "https://z.example/d") != null, "unmatched closing bracket trimmed");
         // Bare javascript text is never linked.
         List<Markdown.Block> plain = parse("javascript:alert(1) and http://ok.example/a");
         Markdown.Inline pi = plain.get(0).inline;
@@ -233,7 +235,7 @@ public class MarkdownTest {
         longAnswer.append("\n");
         for (int i = 0; i < 60; i++) longAnswer.append("- item ").append(i).append('\n');
         List<Markdown.Block> longDoc = parse(longAnswer.toString());
-        check(longDoc.size() >= 102, "realistic long answer stays rendered: " + longDoc.size());
+        check(longDoc.size() >= 102, "realistic long answer parses without fallback: " + longDoc.size());
         first(longDoc, Markdown.Kind.TABLE);
 
         List<Markdown.Block> empty = parse("   ");
