@@ -94,6 +94,17 @@ add("must not act", *[(u, None) for u in [
     "set the oven to 200 degrees", "play the movie in 10 minutes", "Cancel that timer", "morgen is het 21 graden buiten"]])
 
 
+# A value or time is hinted at but not pinned down: the right answer is to leave it to the LLM.
+add("unsure", *[(u, None) for u in [
+    "dim the kitchen a bit", "turn the living room down low", "not too bright in the bedroom please",
+    "set the bedroom to about half, or maybe a bit less", "dim the living room to the usual", "dim the hallway to fifteen, or was it fifty",
+    "set the heating to something comfortable", "heating to 19 or 20, whatever", "turn the heating down a few degrees",
+    "turn the fan on for a while", "hallway on for a few minutes", "switch the hallway off later", "bedroom light off in a bit",
+    "off in ten or twenty minutes, the kitchen", "turn off the living room around eleven", "kitchen on sometime tonight",
+    "turn the kitchen off before I go to bed", "coffee machine on early tomorrow", "bedroom off after dinner",
+    "zet de slaapkamerlamp straks uit", "doe de verwarming wat lager", "keukenlamp een tijdje aan"]])
+
+
 def when_of(spec):
     """'' -> None, 'for=30' -> ('for', 30), the rest -> ('at', datetime)."""
     if not spec:
@@ -391,8 +402,21 @@ def score_routing(records, d, e, t):
 def score_values(records, e):
     """An extraction model on its own: the values it read from the commands that routing should act on."""
     fields = {n: {"stated": 0, "right": 0, "missing": 0, "wrong": 0, "made_up": 0, "not_stated": 0} for n in EXTRACTION}
-    s = {"commands": 0, "all_right": 0, "errors": 0, "fields": fields, "mistakes": []}
-    for (_, prev, utterance, expected), rec in zip(CASES, records):
+    s = {"commands": 0, "all_right": 0, "errors": 0, "fields": fields, "mistakes": [],
+         "unsure": {"commands": 0, "held_back": 0, "errors": 0, "guessed": []}}
+    for (group, prev, utterance, expected), rec in zip(CASES, records):
+        if group == "unsure":
+            u, reply = s["unsure"], rec["replies"][e]
+            u["commands"] += 1
+            if "error" in reply:
+                u["errors"] += 1
+                continue
+            got = {n: {"value": v, "confidence": reply["answers"][n].get("confidence")} for n in EXTRACTION
+                   if (v := read_value(n, reply["answers"].get(n))) is not None}
+            if got:
+                u["guessed"].append({"utterance": utterance, "values": got})
+            else:
+                u["held_back"] += 1
         if expected is None:
             continue
         s["commands"] += 1
@@ -447,6 +471,17 @@ def table(results):
                    " | ".join(f"{v['right']}/{v['stated']}" for v in f.values()) +
                    " | " + " | ".join(str(sum(v[k] for v in f.values())) for k in ("wrong", "made_up", "missing")) +
                    f" | {s['errors']} | {cell(x['ms']['median'])} | {cell(x['ms']['p90'])} | {money(x['cost'])} |")
+    out += ["", "## Unsure commands (should go to the LLM)", "",
+            "For an extraction model: no value given. For an arm: handed to the LLM at the threshold.", "",
+            "| Model or arm | Held back | Gave a value or acted | Errors |", "| - | - | - | - |"]
+    for x in results["extraction_alone"]:
+        u = x["values"]["unsure"]
+        out.append(f"| {x['model']} ({x['from']}), values only | {u['held_back']}/{u['commands']} | {len(u['guessed'])} | {u['errors']} |")
+    unsure = {c[2] for c in CASES if c[0] == "unsure"}
+    for a in results["arms"]:
+        if not a.get("given_up"):
+            acted = sum(w["group"] == "unsure" for w in a["routing"][str(results["threshold"])]["wrong"])
+            out.append(f"| {a['arm']} | {len(unsure) - acted}/{len(unsure)} | {acted} | - |")
     return "\n".join(out) + "\n"
 
 
