@@ -3,8 +3,12 @@
 
   call <tool> <json arguments>   answer with that tool call (one per line for several)
   slow <seconds>                 wait before answering
+  think <text>                   reasoning_content before the reply or its calls
+  say <text>                     text before the calls
+  markdown                       end with a reply that has a heading, list, table and code block
   find <string>                  say whether the request (system prompt, history) contains <string>
   anything else                  a fixed greeting
+" ;; " stands for a newline, which the app's test driver cannot type.
 A tool result is echoed back as text.
 
 The throwaway CA and server certificate live in $AGENTLAB_CACHE/probe/tls (default ~/.cache/agentlab);
@@ -13,6 +17,21 @@ tools/probe.sh adds that CA to the probe app's trust bundle. `--certs` only crea
 import argparse, http.server, json, os, pathlib, re, ssl, subprocess, sys, tempfile, time
 
 KEY = "dummy-secret"
+MARKDOWN = """## Done
+
+Some **bold**, `code` and a [link](https://example.com).
+
+- one
+- two
+
+| Tool | Result |
+|---|---|
+| read | ok |
+
+```sh
+echo hello
+```
+"""
 CACHE = pathlib.Path(os.environ.get("AGENTLAB_CACHE") or pathlib.Path.home() / ".cache/agentlab")
 TLS = CACHE / "probe/tls"
 
@@ -54,10 +73,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.path, last.get("role"), "none" if not auth else "ok" if auth == "Bearer " + KEY else "wrong",
             ",".join(tools), text[:300]), flush=True)
 
-        calls, reply = [], "Hello from the dummy provider."
+        asked = next((text_of(m) for m in reversed(messages) if m.get("role") == "user"), "").replace(" ;; ", "\n")
+        text = text.replace(" ;; ", "\n")
+        calls, reply, think, say = [], "Hello from the dummy provider.", None, None
         if last.get("role") == "tool":
             reply = "The tool said: " + text[:600]
         else:
+            think = re.search(r"^\s*think\s+(.+)$", text, re.M)
+            say = re.search(r"^\s*say\s+(.+)$", text, re.M)
             for name, arguments in re.findall(r"^\s*call\s+(\S+)\s+(\{.*\})\s*$", text, re.M):
                 try:
                     calls.append((name, json.loads(arguments)))
@@ -73,6 +96,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             missing = [n for n, _ in calls if n not in tools]
             if missing:
                 calls, reply = [], "Not offered: %s. Offered: %s" % (", ".join(missing), ", ".join(tools))
+        if not calls and re.search(r"^\s*markdown\s*$", asked, re.M):
+            reply = MARKDOWN
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -84,7 +109,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
 
         chunk({"role": "assistant"})
+        if think:
+            chunk({"reasoning_content": think.group(1)})
         if calls:
+            if say:
+                chunk({"content": say.group(1)})
             chunk({"tool_calls": [{"index": i, "id": "call_%d_%d" % (len(messages), i), "type": "function",
                                    "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(calls)]})
             chunk({}, "tool_calls")
