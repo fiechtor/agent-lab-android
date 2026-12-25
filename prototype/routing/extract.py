@@ -306,6 +306,9 @@ class Model:
 
     def ask(self, text, questions):
         """-> {answers, ms, cost, tokens} or {error, status}. Only the attempt that answered is timed."""
+        if "sage" in self.model:  # Sage converts no units: a unit on a plain number is rejected
+            questions = {k: {**q, "criteria": {c: v for c, v in q["criteria"].items() if c != "unit"}}
+                         if q["type"] == "extract_number" else q for k, q in questions.items()}
         body = {"model": self.model, "state": text, "questions": questions}
         for attempt in range(4):
             try:
@@ -314,7 +317,7 @@ class Model:
                 r = self.conn.open(self.path, body)
                 text_out = r.read().decode(errors="replace")
                 took = ms(t, now())
-                if r.status == 429 or r.status >= 500:
+                if r.status == 429 or (r.status >= 500 and "could not parse" not in text_out):
                     error = {"error": f"HTTP {r.status}: {text_out[:300]}", "status": r.status}
                     time.sleep(2 ** attempt)
                     continue
