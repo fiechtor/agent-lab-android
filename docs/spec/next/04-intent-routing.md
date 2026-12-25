@@ -11,7 +11,8 @@ Simple home commands skip the LLM. Measurements: [`prototype/routing/`](../../..
 - One request to the decision model sorts a command: act at once, read a value first, or hand it to the LLM. The extraction model is asked at the same time, and its answer is only waited for when a value is needed or the command holds a number or time word.
 - A device that is easy to confuse with "everything" (fan, coffee machine, heating, scene) is only asked about when the command, or the one it follows up, names it. The words come from Home Assistant's names and aliases.
 - A brightness of 0 or 100% read beside a plain on or off is ignored.
-- One app-wide setting names the decision and extraction models, using the existing providers. Decision default: Gemini Decision 2. Extraction default: from #91.
+- The decision model and the extraction model are each set app-wide as a provider and a model id, and may use different providers. Suggested: `google/gemini-decision-2` and `cloudflare/clairic` (#91).
+- The app, not the engine, calls them: `POST <provider base URL>/decisions` with the provider's key. OpenRouter serves this; a provider that does not answer it cannot be used for routing.
 
 ## Home Assistant
 
