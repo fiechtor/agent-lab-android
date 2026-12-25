@@ -136,6 +136,7 @@ public class RouterTest {
             Map<String,Object> args = new LinkedHashMap<>();
             if (d.domain.equals("light")) { args.put("area", d.area); args.put("domain", list("light")); }
             else args.put("name", d.name);
+            if (!d.domain.equals("light") && !d.domain.equals("climate")) args.put("domain", list(d.domain));
             String tool = w.action.equals("on") ? "intent__HassTurnOn" : "intent__HassTurnOff";
             if (w.action.equals("brightness")) { tool = "light__HassLightSet"; args.put("brightness", w.value.intValue()); }
             if (w.action.equals("temperature")) { tool = "climate__HassClimateSetTemperature"; args.put("temperature", w.value); }
@@ -430,12 +431,51 @@ public class RouterTest {
         check(!new Router(AREAS, home, null, "turn on the light").sort(d).kind.equals(Router.Outcome.Kind.ACT), "no room, no lamp");
     }
 
+    // What must not count as a room, "all" or a known unit, and names that cannot be told apart.
+    static void guards() {
+        for (String u : list("turn on the torch", "turn off the fan, all right", "that's all, off", "not at all, off", "lights off every time"))
+            equal("LLM", route(null, u, "K:off"), u);
+        for (String u : list("turn them all off", "all off", "kitchin off", "halway off", "livin room off", "bed room off"))
+            equal(expectedCalls("K:off"), route(null, u, "K:off"), u);
+        for (String[] unit : new String[][]{{"minute", "600"}, {"Mins", "600"}, {"hour", "36000"}, {"s", "10"}})
+            equal(expectedCalls("K:off@in=" + unit[1]), route(null, "kitchen off in ten", "K:off@in=" + unit[1],
+                "duration", map("value", 10, "unit", unit[0], "confidence", 0.9)), unit[0]);
+        equal("LLM", route(null, "kitchen off in two weeks", "K:off@in=600",
+            "duration", map("value", 2, "unit", "weeks", "confidence", 0.9)), "an unknown unit");
+
+        Router r = router(null, "kitchen off");
+        check(r.sort(null).kind == Router.Outcome.Kind.LLM, "no decision answers");
+        check(r.finish(null, values("K:off"), NOW).kind == Router.Outcome.Kind.LLM, "nor to finish with");
+        check(new Router(Arrays.asList(new Router.Area("Kitchen", null)), Arrays.asList(new Router.Device("Fan", null, "fan", null)),
+            null, "fan off").decisionQuestions().containsKey("d0_action"), "aliases may be null");
+
+        List<Router.Device> home = Arrays.asList(new Router.Device("Ceiling", list(), "light", "Bedroom"),
+            new Router.Device("Ceiling", list(), "fan", "Bedroom"), new Router.Device("Plug", list(), "switch", null),
+            new Router.Device("Plug", list(), "switch", "Kitchen"));
+        r = new Router(AREAS, home, null, "ceiling off");
+        equal("intent__HassTurnOff{name=Ceiling, domain=[fan]}", only(r, home, 1), "a shared name is told apart by domain");
+        r = new Router(AREAS, home, null, "plug off");
+        equal("intent__HassTurnOff{name=Plug, area=Kitchen, domain=[switch]}", only(r, home, 3), "and by area");
+        equal(null, only(r, home, 2), "but not without one");
+    }
+
+    // Switch off only the device at this index.
+    static String only(Router r, List<Router.Device> home, int index) {
+        Map<String,Object> d = new LinkedHashMap<>();
+        for (String id : r.decisionQuestions().keySet()) d.put(id, choice(id.endsWith("_when") ? "now"
+            : id.startsWith("d" + index + "_") ? "off" : id.endsWith("_action") ? "unchanged" : "today", 0.99));
+        d.put("gate", choice("command", 0.99));
+        Router.Outcome o = r.sort(d);
+        return o.kind == Router.Outcome.Kind.ACT ? text(o.calls) : null;
+    }
+
     public static void main(String[] args) {
         cases();
         values();
         clocks();
         rules();
         rooms();
+        guards();
         System.out.println("PASS: " + checks + " checks");
     }
 }

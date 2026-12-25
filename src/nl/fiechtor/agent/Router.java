@@ -12,13 +12,13 @@ final class Router {
 
     static final class Area {
         final String name; final List<String> aliases;
-        Area(String name, List<String> aliases) { this.name = name; this.aliases = aliases; }
+        Area(String name, List<String> aliases) { this.name = name; this.aliases = aliases == null ? Collections.<String>emptyList() : aliases; }
     }
     // domain: light, switch (plugs too), fan, scene or climate; others are ignored. area is an Area's name or null.
     static final class Device {
         final String name, domain, area; final List<String> aliases;
         Device(String name, List<String> aliases, String domain, String area) {
-            this.name = name; this.aliases = aliases; this.domain = domain; this.area = area;
+            this.name = name; this.aliases = aliases == null ? Collections.<String>emptyList() : aliases; this.domain = domain; this.area = area;
         }
     }
     static final class Call {
@@ -56,6 +56,8 @@ final class Router {
     private static final List<String> HEATING = Arrays.asList("heating", "thermostat", "degrees", "verwarming", "graden");
     // Words that mean all lights, and words in a lamp's name that do not single it out.
     private static final Pattern ALL = Pattern.compile("\\b(all|everything|every|alle|alles)\\b");
+    private static final Pattern NOT_ALL = Pattern.compile(
+        "\\b(all (right|set|good|done)|(at|after|of) all|that s all|every (time|day|night|morning|evening))\\b");
     private static final List<String> LAMP = Arrays.asList("light", "lights", "lamp", "lamps", "licht", "lampen");
 
     private final List<Area> areas;
@@ -109,7 +111,7 @@ final class Router {
         Set<String> areaWords = new HashSet<>(Arrays.asList("the", "and", "het"));
         for (Area a : areas) for (String n : names(a.name, a.aliases)) Collections.addAll(areaWords, words(n).split(" "));
         String said = " " + words((previous == null ? "" : previous + " ") + utterance) + " ";
-        lightsMeant = ALL.matcher(said).find();
+        lightsMeant = ALL.matcher(NOT_ALL.matcher(said).replaceAll(" ")).find();
         for (Area a : areas) for (String n : names(a.name, a.aliases)) lightsMeant |= room(n, said);
         Set<String> notALamp = new HashSet<>(areaWords);
         notALamp.addAll(LAMP);
@@ -191,7 +193,7 @@ final class Router {
         return false;
     }
 
-    // Is this room said? Spaces and, in longer names, one wrong letter are forgiven ("halway", "bed room").
+    // Is this room said? Spaces and, in longer names, one slip is forgiven ("halway", "kitchin", "bed room").
     private static boolean room(String name, String said) {
         String wanted = words(name).replace(" ", "");
         if (wanted.isEmpty()) return false;
@@ -200,20 +202,23 @@ final class Router {
             String span = "";
             for (int to = from; to < heard.length && span.length() <= wanted.length(); to++) {
                 span += heard[to];
-                if (span.equals(wanted) || (wanted.length() >= 5 && oneOff(span, wanted))) return true;
+                if (span.equals(wanted) || (wanted.length() >= 6 && slip(span, wanted))) return true;
             }
         }
         return false;
     }
 
-    // One letter added, left out or changed.
-    private static boolean oneOff(String a, String b) {
-        if (Math.abs(a.length() - b.length()) > 1) return false;
+    // One letter added or left out, or one vowel heard as another. The first letter must be right: "torch" is no porch.
+    private static boolean slip(String a, String b) {
+        if (a.isEmpty() || a.charAt(0) != b.charAt(0) || Math.abs(a.length() - b.length()) > 1) return false;
         int start = 0, end = 0, shorter = Math.min(a.length(), b.length());
         while (start < shorter && a.charAt(start) == b.charAt(start)) start++;
         while (end < shorter - start && a.charAt(a.length() - 1 - end) == b.charAt(b.length() - 1 - end)) end++;
-        return start + end >= Math.max(a.length(), b.length()) - 1;
+        if (start + end < Math.max(a.length(), b.length()) - 1) return false;
+        return a.length() != b.length() || start == a.length() || (vowel(a.charAt(start)) && vowel(b.charAt(start)));
     }
+
+    private static boolean vowel(char c) { return "aeiouy".indexOf(c) >= 0; }
 
     static Map<String,Object> extractionQuestions() {
         String refer = " Read it from the new utterance. Only if the new utterance refers back without stating one ('same for', 'and the'), read it from the previous command.";
@@ -260,7 +265,7 @@ final class Router {
 
     // Device index to change, in the order the calls are made: lights, switches, then the heating and the scene.
     private Map<Integer,Change> wanted(Map<String,?> answers) {
-        if (!sure(answers, "gate").equals("command")) throw new Unsure();
+        if (answers == null || !sure(answers, "gate").equals("command")) throw new Unsure();
         Map<Integer,Change> wanted = new LinkedHashMap<>();
         for (boolean lights : new boolean[]{true, false}) {
             for (int i = 0; i < devices.size(); i++) {
@@ -365,11 +370,18 @@ final class Router {
         Map<?,?> a = (Map<?,?>) answer;
         if (!(a.get("value") instanceof Number)) return null;
         double value = ((Number) a.get("value")).doubleValue();
-        if (name.equals("duration")) {
-            Object unit = a.get("unit");
-            value *= "minutes".equals(unit) ? 60 : "hours".equals(unit) ? 3600 : "days".equals(unit) ? 86400 : 1;
-        }
+        if (name.equals("duration")) value *= seconds(a.get("unit"));
         return value;
+    }
+
+    // A unit we do not know must not be guessed. None given: the seconds that were asked for.
+    private static int seconds(Object unit) {
+        String u = unit == null ? "s" : String.valueOf(unit).toLowerCase(Locale.ROOT);
+        if (u.matches("s|secs?|seconds?")) return 1;
+        if (u.matches("m|mins?|minutes?")) return 60;
+        if (u.matches("h|hrs?|hours?")) return 3600;
+        if (u.matches("d|days?")) return 86400;
+        throw new Unsure();
     }
 
     private static String readClock(Map<String,?> values) {
@@ -412,8 +424,9 @@ final class Router {
                     if (!wholeAreas.add(d.area)) continue;
                     args.put("area", d.area);
                 } else target(args, d);
-                args.put("domain", Collections.singletonList("light"));
             } else target(args, d);
+            // Without the domain a name can hit another kind of entity. The climate tool takes none.
+            if (!d.domain.equals("climate")) args.put("domain", Collections.singletonList(d.domain));
             String tool;
             if (effect.temperature != null) {
                 tool = "climate__HassClimateSetTemperature";
@@ -437,10 +450,14 @@ final class Router {
         return true;
     }
 
+    // By name, with the area when another device of the kind has that name. Without an area they cannot be told apart.
     private void target(Map<String,Object> args, Device d) {
         args.put("name", d.name);
-        if (d.area == null) return;
         for (Device other : devices)
-            if (other != d && other.domain.equals(d.domain) && other.name.equalsIgnoreCase(d.name)) { args.put("area", d.area); return; }
+            if (other != d && other.domain.equals(d.domain) && other.name.equalsIgnoreCase(d.name)) {
+                if (d.area == null || d.area.equals(other.area)) throw new Unsure();
+                args.put("area", d.area);
+                return;
+            }
     }
 }
