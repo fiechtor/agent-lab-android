@@ -57,7 +57,7 @@ final class Router {
     // Words that mean all lights, and words in a lamp's name that do not single it out.
     private static final Pattern ALL = Pattern.compile("\\b(all|everything|every|alle|alles)\\b");
     private static final Pattern NOT_ALL = Pattern.compile(
-        "\\b(all (right|set|good|done)|(at|after|of) all|that s all|every (time|day|night|morning|evening))\\b");
+        "\\b(all (right|set|good|done)|(at|after|of) all|that (s|is) all|is that all|every (time|day|night|morning|evening))\\b");
     private static final List<String> LAMP = Arrays.asList("light", "lights", "lamp", "lamps", "licht", "lampen");
 
     private final List<Area> areas;
@@ -457,7 +457,6 @@ final class Router {
             if (other != d && other.domain.equals(d.domain) && other.name.equalsIgnoreCase(d.name)) {
                 if (d.area == null || d.area.equals(other.area)) throw new Unsure();
                 args.put("area", d.area);
-                return;
             }
     }
 }

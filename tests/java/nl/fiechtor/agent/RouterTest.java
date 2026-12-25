@@ -433,7 +433,7 @@ public class RouterTest {
 
     // What must not count as a room, "all" or a known unit, and names that cannot be told apart.
     static void guards() {
-        for (String u : list("turn on the torch", "turn off the fan, all right", "that's all, off", "not at all, off", "lights off every time"))
+        for (String u : list("turn on the torch", "turn off the fan, all right", "that's all, off", "off, that is all", "not at all, off", "lights off every time"))
             equal("LLM", route(null, u, "K:off"), u);
         for (String u : list("turn them all off", "all off", "kitchin off", "halway off", "livin room off", "bed room off"))
             equal(expectedCalls("K:off"), route(null, u, "K:off"), u);
@@ -457,6 +457,9 @@ public class RouterTest {
         r = new Router(AREAS, home, null, "plug off");
         equal("intent__HassTurnOff{name=Plug, area=Kitchen, domain=[switch]}", only(r, home, 3), "and by area");
         equal(null, only(r, home, 2), "but not without one");
+        home = Arrays.asList(new Router.Device("Plug", list(), "switch", "Kitchen"), new Router.Device("Plug", list(), "switch", "Bedroom"),
+            new Router.Device("Plug", list(), "switch", "Kitchen"));
+        equal(null, only(new Router(AREAS, home, null, "plug off"), home, 0), "two of one name in one room, after a third elsewhere");
     }
 
     // Switch off only the device at this index.
