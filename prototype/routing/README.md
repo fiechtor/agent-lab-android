@@ -1,8 +1,48 @@
-# PROTOTYPE: light switch routing (throwaway)
+# PROTOTYPE: command routing (throwaway)
 
 Answers [#71](https://github.com/fiechtor/agent-lab-android/issues/71): can decision models switch a light much faster than the LLM? Not part of the app and not to be built on. Model background: [`docs/research/decision-models.md`](../../docs/research/decision-models.md).
 
-## Run
+## Which models read numbers and times? (#91)
+
+```sh
+OPENROUTER_API_KEY=... python3 prototype/routing/extract.py
+```
+
+Needs only Python 3. It switches nothing, writes `results.json` (every answer, not tracked by git) and `results.md` (the short table) here, and prints the table. By list prices and a guess of 1,000 to 2,000 tokens a request, a run costs under $2; the table reports the real cost per command. **Not yet run against any real model.**
+
+136 utterances (the 57 of `suite.py` plus brightness, temperatures, scenes, delays, durations, clock times, tomorrow, corrections, follow-ups, Dutch and speech slips; 33 must go to the LLM). "Now" is fixed at Friday 2026-12-25 18:30. Targets are those of the Home Assistant MCP tools in [#74](https://github.com/fiechtor/agent-lab-android/issues/74): areas for lights, names for the fan, plug, heating and scenes.
+
+| Arm | Requests per command |
+| - | - |
+| *model* alone | the decision questions only; anything needing a number or time goes to the LLM |
+| *model* + *extraction model* | both in parallel, as routing would; timed until both have answered |
+| `levanto/sage2` single request | all questions in one request |
+
+The decision models are those of `suite.py` plus `levanto/sage2`; the extraction models are `cloudflare/clairic` and `levanto/sage2`. `OPENROUTER_DECISION_MODELS`, `OPENROUTER_EXTRACTION_MODELS` and `OPENROUTER_SINGLE_MODELS` (comma-separated) override them. `OPENCODE_API_KEY` adds OpenCode's `jev-1.16`.
+
+"Extraction alone" scores only the values read: an extraction model picks no action.
+
+### What routing does with the answers
+
+These rules are part of what is measured (`plan` in `extract.py`). The command goes to the LLM when a choice used is under the threshold, a needed value is missing or out of range (brightness 0 to 100, heating 5 to 30), a duration or clock time was read that no action uses, or a request fails. A time without am or pm ("quarter past seven") means the next such time; with "tomorrow", the morning one. Questions were written once and not tuned.
+
+### The API, from OpenRouter's docs on 2026-12-25
+
+Both kinds of question go to `POST https://openrouter.ai/api/v1/decisions` as `{model, state, questions}` ([guide](https://openrouter.ai/docs/guides/features/decisions), [extraction models](https://openrouter.ai/docs/guides/community/extractions)). Value questions are `extract_number`, `extract_duration` and `extract_time`, with `unit`, `integer` and `decimals` under `criteria`; answers carry `value` (`null` when not stated) and may carry `p_null` and `confidence`. `/api/alpha/extractions` is the older route.
+
+Not confirmed, and what the run will show:
+
+- **Whether Sage 2 takes value questions on this route.** The models API lists it for extraction and the guide mentions "Sage", but its [own page](https://openrouter.ai/levanto/sage2/llms.txt) and the guide's per-provider table list only `noul`, `choice` and `score`, and the extraction guide's model table leaves it out. So mixed requests are unconfirmed too. A refusal shows in the table as "not measured", with the error.
+- The exact form of an `extract_time` value (the docs say "time of day"). The harness takes `HH:MM` with or without a date, seconds or zone.
+- Rate limits, and whether Clairic's `confidence` is comparable with a decision model's. Only `value: null` counts as unread; no extraction confidence threshold is applied.
+
+Offline check of the harness, with canned answers built from the expected results, so it says nothing about any model:
+
+```sh
+python3 prototype/routing/test_extract.py
+```
+
+## Run (#71)
 
 ```sh
 OPENROUTER_API_KEY=... prototype/routing/run.sh
