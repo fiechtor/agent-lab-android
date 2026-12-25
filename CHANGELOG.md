@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.0](https://github.com/fiechtor/agent-lab-android/compare/v0.8.0...v0.9.0) (2026-12-25)
+
+
+### Features
+
+* group a turn's tool calls and thinking in the chat ([70b6bd1](https://github.com/fiechtor/agent-lab-android/commit/70b6bd1feafb12fae470c8c05090ae518962c95d))
+* group a turn's tool calls and thinking in the chat ([#95](https://github.com/fiechtor/agent-lab-android/issues/95)) ([d3ba8a0](https://github.com/fiechtor/agent-lab-android/commit/d3ba8a0665cfc240c74fa1b3b9d2ee3d53ed7b01))
+* render assistant replies as Markdown ([8f3d7f4](https://github.com/fiechtor/agent-lab-android/commit/8f3d7f46aba4b826a13aee29227a599003eaaa91))
+* render assistant replies as Markdown ([#94](https://github.com/fiechtor/agent-lab-android/issues/94)) ([5184ca8](https://github.com/fiechtor/agent-lab-android/commit/5184ca8e8f76c2c3ff41e4b7cf2bd2ef157a32c6))
+
+
+### Bug Fixes
+
+* address review findings on Markdown replies ([#94](https://github.com/fiechtor/agent-lab-android/issues/94)) ([f457567](https://github.com/fiechtor/agent-lab-android/commit/f457567570ea91151965fca1aec1368eb6232289))
+* default the thinking level to off and send no reasoning field for it ([4c59681](https://github.com/fiechtor/agent-lab-android/commit/4c596810d4e5135595e69848f4ce39c2dfb059dd))
+* default the thinking level to off and send no reasoning field for it ([#96](https://github.com/fiechtor/agent-lab-android/issues/96)) ([d9279c1](https://github.com/fiechtor/agent-lab-android/commit/d9279c1bcf79fe1b6fd052df1921ea8853fc0b4d))
+* keep a chosen thinking level when a proposal-deleted profile is restored ([#96](https://github.com/fiechtor/agent-lab-android/issues/96)) ([64731aa](https://github.com/fiechtor/agent-lab-android/commit/64731aa74dcdd3a3ff16b5cc1fc747587a00d2c3))
+* keep balanced brackets in bare URLs and clarify tests ([#94](https://github.com/fiechtor/agent-lab-android/issues/94)) ([bfafcc9](https://github.com/fiechtor/agent-lab-android/commit/bfafcc96df9bd509d3a93d5c14c33a6a5bb559f0))
+* make profile thinking level reach the provider ([#96](https://github.com/fiechtor/agent-lab-android/issues/96)) ([1caf5f0](https://github.com/fiechtor/agent-lab-android/commit/1caf5f0858dd8ff1f2ecd529d5fc991560bb9782))
+* mark an unfound phone target and a non-Builder call as refused ([#95](https://github.com/fiechtor/agent-lab-android/issues/95)) ([5fa85eb](https://github.com/fiechtor/agent-lab-android/commit/5fa85eb1a90be8ab71676129f461005ee60994b0))
+* mark bundled models as reasoning-capable so thinking level takes effect ([#96](https://github.com/fiechtor/agent-lab-android/issues/96)) ([fbf0aa2](https://github.com/fiechtor/agent-lab-android/commit/fbf0aa278ff69d5cf8ad1a291218947476df9b0a))
+* open a step's line and thinking on tap ([#95](https://github.com/fiechtor/agent-lab-android/issues/95)) ([96b9708](https://github.com/fiechtor/agent-lab-android/commit/96b9708e046b90a4d9f49d6f80561e793eaa95e4))
+
 ## [0.8.0](https://github.com/fiechtor/agent-lab-android/compare/v0.7.0...v0.8.0) (2026-12-24)
 
 
