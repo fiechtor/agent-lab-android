@@ -313,7 +313,7 @@ public class MainActivity extends Activity {
             return;
         }
         if(spoken&&voice!=null&&voice.isActive())voice.onTypedPrompt();
-        boolean routed=(spoken||wakeSpoken)&&sessions.routeSpokenIfEnabled(r,prompt);
+        boolean routed=(spoken||wakeSpoken)&&sessions.routeSpokenIfEnabled(r,prompt,spoken);
         boolean waited=false;
         if(!routed) waited=sessions.submitPrompt(r,prompt,spoken);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
@@ -2001,7 +2001,7 @@ public class MainActivity extends Activity {
         }
         if(!runtime.ready)return false;
         if(chatViews!=null)chatViews.follow();
-        boolean routed=sessions.routeSpokenIfEnabled(runtime,text);
+        boolean routed=sessions.routeSpokenIfEnabled(runtime,text,true);
         if(!routed&&(runtime.running||runtime.queued))return false;
         boolean waited=false;
         if(!routed) waited=sessions.submitPrompt(runtime,text,true);

@@ -155,6 +155,7 @@ final class ChatModel {
     final ArrayList<Item> items = new ArrayList<>();
     private final UnaryOperator<String> redact;
     private Item turn;
+    private Item routeNotice;
     private int message;
     // Parts of the assistant message that is streaming, by content index.
     private final HashMap<Integer,Part> streaming = new HashMap<>();
@@ -171,9 +172,25 @@ final class ChatModel {
 
     void notice(String text) { items.add(new Item(Item.NOTICE, text)); }
 
+    // Shows routing progress in chat while metadata or the models are being checked.
+    void routeNotice(String text) {
+        clearRouteNotice();
+        routeNotice = new Item(Item.NOTICE, text == null ? "" : text);
+        items.add(routeNotice);
+    }
+
+    void clearRouteNotice() {
+        if (routeNotice == null) return;
+        items.remove(routeNotice);
+        routeNotice = null;
+    }
+
+    boolean hasRouteNotice() { return routeNotice != null; }
+
     // A routed spoken command is shown without settling the live LLM turn it may run beside.
     Item spokenOwner(String text) {
         Item item = new Item(Item.OWNER, text);
+        item.routed = true;
         items.add(item);
         return item;
     }
@@ -288,7 +305,10 @@ final class ChatModel {
     String lastReplyText() {
         for (int i = items.size() - 1; i >= 0; i--) {
             Item item = items.get(i);
-            if (item.kind == Item.OWNER) return "";
+            if (item.kind == Item.OWNER) {
+                if (item.routed) continue;
+                return "";
+            }
             if (item.kind != Item.TURN || item.routed) continue;
             StringBuilder out = new StringBuilder();
             int found = -1;
@@ -449,6 +469,7 @@ final class ChatModel {
     void history(List<?> entries, String leafId) {
         items.clear();
         turn = null;
+        routeNotice = null;
         streaming.clear();
         HashMap<String,Map<?,?>> byId = new HashMap<>();
         for (Object raw : entries) {

@@ -142,6 +142,11 @@ public class ChatTest {
         equal("mcp__ha__intent__HassTurnOn:DONE", parts(turn.group()), "routed call in group");
         equal("text:Turned on Kitchen light.", parts(turn.answer()), "routed result is the answer");
         equal("turn on the kitchen light", owner.text, "spoken command shown as owner message");
+        equal("Working on it", chat.lastReplyText(), "routed owner and turn do not hide the live LLM reply");
+        chat.routeNotice("Routing spoken command…");
+        check(chat.hasRouteNotice() && chat.items.get(chat.items.size() - 1).text.contains("Routing"), "route progress notice shown");
+        chat.clearRouteNotice();
+        check(!chat.hasRouteNotice(), "route progress notice cleared");
         send(chat, "{'type':'agent_settled'}");
         check(chat.openTurn() == null && !live.live, "LLM turn still settles later");
 

@@ -21,12 +21,16 @@ final class McpClient {
     private int nextId = 1, received;
 
     private McpClient(String url, Map<String,String> headers, int timeoutMs) throws IOException {
+        this(url, headers, timeoutMs, 3L * timeoutMs);
+    }
+
+    private McpClient(String url, Map<String,String> headers, int timeoutMs, long totalMs) throws IOException {
         this.url = new URL(McpServers.checkUrl(url));
         this.headers = new LinkedHashMap<>(headers);
         McpServers.checkHeaders(this.headers);
         this.cleartext = McpServers.isCleartext(url);
         this.timeoutMs = timeoutMs;
-        this.deadline = System.currentTimeMillis() + 3L * timeoutMs;
+        this.deadline = System.currentTimeMillis() + Math.max(1L, totalMs);
     }
 
     static List<McpServers.Tool> listTools(String url, Map<String,String> headers, int timeoutMs) throws IOException {
@@ -43,7 +47,13 @@ final class McpClient {
     }
 
     static CallResult callTool(String url, Map<String,String> headers, String tool, Map<String,Object> args, int timeoutMs) throws IOException {
-        McpClient client = new McpClient(url, headers, timeoutMs);
+        return callTool(url, headers, tool, args, timeoutMs, 3L * timeoutMs);
+    }
+
+    // A whole call budget: connect, headers, initialize, notification and tools/call together.
+    static CallResult callTool(String url, Map<String,String> headers, String tool, Map<String,Object> args,
+            int timeoutMs, long totalMs) throws IOException {
+        McpClient client = new McpClient(url, headers, timeoutMs, totalMs);
         try { return client.call(tool, args); }
         finally { client.end(); }
     }
@@ -147,12 +157,15 @@ final class McpClient {
     }
 
     private HttpURLConnection open(String method) throws IOException {
+        long remaining = deadline - System.currentTimeMillis();
+        if (remaining <= 0) throw new IOException("The server took too long.");
+        int timeout = (int) Math.min(timeoutMs, Math.max(1L, remaining));
         // A proxy would see the token of a cleartext request.
         HttpURLConnection c = (HttpURLConnection) (cleartext ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
         c.setRequestMethod(method);
         c.setInstanceFollowRedirects(false); // a redirect could carry the token somewhere else
-        c.setConnectTimeout(timeoutMs);
-        c.setReadTimeout(timeoutMs);
+        c.setConnectTimeout(timeout);
+        c.setReadTimeout(timeout);
         c.setUseCaches(false);
         for (Map.Entry<String,String> h : headers.entrySet()) c.setRequestProperty(h.getKey(), h.getValue());
         if (session != null) c.setRequestProperty("Mcp-Session-Id", session);
