@@ -67,7 +67,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/Routing.java \
   src/nl/fiechtor/agent/RouteSessions.java \
   src/nl/fiechtor/agent/TimedCommands.java \
-  src/nl/fiechtor/agent/AgentLab.java \
+  src/nl/fiechtor/agent/WakeStore.java \
   src/nl/fiechtor/agent/AudioFeatures.java \
   src/nl/fiechtor/agent/ContextReason.java \
   src/nl/fiechtor/agent/ContextRules.java \
@@ -108,7 +108,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/RoutingTest.java \
   tests/java/nl/fiechtor/agent/RouteSessionsTest.java \
   tests/java/nl/fiechtor/agent/TimedCommandsTest.java \
-  tests/java/nl/fiechtor/agent/AgentLabTest.java \
+  tests/java/nl/fiechtor/agent/WakeStoreTest.java \
   tests/java/nl/fiechtor/agent/ContextReasonTest.java \
   tests/java/nl/fiechtor/agent/ContextRulesTest.java \
   tests/java/nl/fiechtor/agent/FallbackGateTest.java \
@@ -122,6 +122,6 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SpeechGateTest.java \
   tests/java/nl/fiechtor/agent/TemplateGateTest.java \
   tests/java/nl/fiechtor/agent/TestObservationsTest.java
-for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest AgentLabTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest; do
+for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest WakeStoreTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
