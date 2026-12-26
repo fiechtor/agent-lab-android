@@ -616,7 +616,7 @@ final class WakeUi {
         actions.addView(app.button("Save wake word", true, () -> saveEditor(savedId, phrase, variants, aliases, prompt, chosenProfile, modeChoice, speakerChoice, personal)));
         if (editorExisting) {
             TextView del = app.button("Delete", false, () -> { if (canEdit()) deleteWord(word); });
-            del.setTextColor(app.RED); app.marginLeft(actions, del, 6); actions.addView(del);
+            del.setTextColor(app.RED); app.marginLeft(actions, del, 6);
         }
         form.addView(actions); app.space(form, 8);
         form.addView(app.button("Test launch", false, () -> {
@@ -1136,7 +1136,7 @@ final class WakeUi {
             app.confirm("Delete voice profile?", "The voice profile and its guided samples are deleted. You can enroll again.",
                 () -> { speaker.resetProfile(); refreshVoice(); });
         });
-        app.marginLeft(enrollActions, voiceResetButton, 6); enrollActions.addView(voiceResetButton);
+        app.marginLeft(enrollActions, voiceResetButton, 6);
         form.addView(enrollActions); app.space(form, 14);
 
         form.addView(app.text("Verification test", 18, app.WHITE, true)); app.space(form, 6);

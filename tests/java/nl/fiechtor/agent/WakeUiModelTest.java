@@ -209,6 +209,14 @@ public class WakeUiModelTest {
         String detail = WakeUiModel.diagnosticDetail(event);
         check(detail.contains("Route: hey computer") && detail.contains("Configured alias") && detail.contains("Decode: 12.3 ms"), "diagnostic detail");
 
+        // marginLeft() already adds the child; a following addView() on the same line crashes Android.
+        int duplicateAdds = 0;
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Paths.get("src/nl/fiechtor/agent/WakeUi.java"))) {
+            int m = line.indexOf("marginLeft(");
+            if (m >= 0 && line.indexOf("addView(", m) >= 0) duplicateAdds++;
+        }
+        equal(0, duplicateAdds, "WakeUi never adds a child again after marginLeft");
+
         System.out.println("WakeUiModelTest: " + checks + " checks passed.");
     }
 }
