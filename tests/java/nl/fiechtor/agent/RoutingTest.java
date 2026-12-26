@@ -450,6 +450,15 @@ public class RoutingTest {
         }, Collections.<String>emptyList(), deadline, 1000);
         check(seen[0] <= 1000 && seen[0] > 0 && seen[1] <= 5000 && seen[1] > 0,
             "fetcher timeout and total are inside the existing deadline");
+
+        check(Routing.isFallbackPromptFailure("<runtime>", "send_user_message"),
+            "fire-and-forget fallback prompt failure is detected");
+        check(Routing.isFallbackPromptFailure("command:agentlab-route", "command"),
+            "route command handler failure is detected");
+        check(!Routing.isFallbackPromptFailure("command:agentlab-route", "context"),
+            "context hook errors do not fail the request");
+        check(!Routing.isFallbackPromptFailure("command:other", "command"),
+            "unrelated extension command errors are ignored");
     }
 
     public static void main(String[] args) {

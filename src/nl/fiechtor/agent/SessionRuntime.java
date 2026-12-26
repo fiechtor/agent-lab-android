@@ -28,7 +28,7 @@ final class SessionRuntime {
     long startMs;
     int runNumber;
     String queuedPrompt;
-    boolean queuedSpoken, lastRunSpoken, queuedRouteFallback;
+    boolean queuedSpoken, lastRunSpoken, queuedRouteFallback, routeFallbackPromptPending;
     boolean lastRunFailed;
     boolean configStale;
     private Engine.Config config;
@@ -253,6 +253,7 @@ final class SessionRuntime {
             fail("Engine not started");
             return;
         }
+        routeFallbackPromptPending = routeFallback;
         if (routeFallback) engine.prompt(Routing.fallbackRouteCommand(text, lastRunSpoken));
         else engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
     }
@@ -1240,8 +1241,29 @@ final class SessionRuntime {
         } catch (Exception e) { return allow ? "{\"allow\":true}" : "{\"allow\":false}"; }
     }
 
+    private void failPromptStart(String error) {
+        String message = error == null || error.trim().isEmpty() ? "The prompt could not be started." : error;
+        chat.notice(redact(message));
+        routeFallbackPromptPending = false;
+        if (running) {
+            running = false; stopping = false; status = "Engine ready";
+            lastRunFailed = true;
+            manager.runFinished(this, true);
+        } else {
+            status = "Engine ready";
+            manager.notifyRuntime(this);
+        }
+    }
+
     private void handle(JSONObject e) {
         String type = e.optString("type");
+        if ("extension_error".equals(type)) {
+            if (routeFallbackPromptPending
+                    && Routing.isFallbackPromptFailure(e.optString("extensionPath"), e.optString("event"))) {
+                failPromptStart(e.optString("error"));
+            }
+            return;
+        }
         if ("extension_ui_request".equals(type)) { handleExtensionUi(e); return; }
         if ("response".equals(type)) {
             String id = e.optString("id");
@@ -1299,19 +1321,18 @@ final class SessionRuntime {
                 return;
             }
             if (!e.optBoolean("success") && "prompt".equals(e.optString("command"))) {
-                chat.notice(redact(e.optString("error")));
-                if (running) {
-                    running = false; stopping = false; status = "Engine ready";
-                    lastRunFailed = true;
-                    manager.runFinished(this, true);
-                } else {
-                    status = "Engine ready";
-                    manager.notifyRuntime(this);
-                }
+                failPromptStart(e.optString("error"));
             }
             return;
         }
         if (!type.startsWith("message_") && !type.startsWith("tool_execution_") && !"agent_settled".equals(type)) return;
+        if (routeFallbackPromptPending) {
+            if ("agent_settled".equals(type)) routeFallbackPromptPending = false;
+            else if ("message_start".equals(type)) {
+                JSONObject message = e.optJSONObject("message");
+                if (message != null && "user".equals(message.optString("role"))) routeFallbackPromptPending = false;
+            }
+        }
         boolean changed = chat.event((Map<?,?>) plain(e));
         if ("message_update".equals(type)) {
             if (changed) manager.notifyDelta(this);
@@ -1859,6 +1880,7 @@ final class SessionRuntime {
         ready = false;
         starting = false;
         stopping = false;
+        routeFallbackPromptPending = false;
         chat.clearRouteNotice();
         if (confirmations.hasPending()) confirmations.clear();
         abandonRoutedPending("The session ended before the call ran.");
@@ -1886,6 +1908,7 @@ final class SessionRuntime {
 
     Engine detachEngine() {
         closed = true;
+        routeFallbackPromptPending = false;
         routeGeneration++;
         routeQueue.clear();
         activeRoute = null;

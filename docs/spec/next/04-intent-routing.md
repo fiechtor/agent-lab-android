@@ -36,8 +36,9 @@ No room detection: the router uses a room named in the command or the one from t
   owner's words, is not shown in the chat and is not read aloud. It tells the LLM that routing
   cannot delay a call or undo it later; if this request asks for a later time or a limited
   duration, do not switch anything, and say it was not scheduled. The note applies only to that
-  request; other requests are handled as before. Typed messages and profiles with routing off
-  get no note. It works for a queued prompt and for the first prompt of a new session.
+  request; other requests are handled as before, and old notes are dropped from the model
+  context once a later request exists. Typed messages and profiles with routing off get no
+  note. It works for a queued prompt and for the first prompt of a new session.
 - Reading `GetLiveContext` is retried once on failure inside the existing ~20 s routing deadline.
   An action call is never retried.
 - The reason routing fell back is logged to logcat without keys, headers, tokens or the utterance.

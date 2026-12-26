@@ -107,6 +107,13 @@ final class Routing {
         return "/agentlab-route " + Grants.canonical(payload);
     }
 
+    // The engine reports a failed fire-and-forget fallback prompt as an extension_error
+    // (send_user_message) or as a command handler failure of /agentlab-route.
+    static boolean isFallbackPromptFailure(String extensionPath, String event) {
+        return "send_user_message".equals(event)
+            || ("command".equals(event) && "command:agentlab-route".equals(extensionPath));
+    }
+
     interface LiveContextFetcher {
         McpClient.CallResult fetch(int timeoutMs, long totalMs) throws Exception;
     }

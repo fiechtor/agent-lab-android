@@ -247,7 +247,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert entries[note_entry].get("display") is False and fallback_note in json.dumps(entries[note_entry]),entries
         assert note_entry<user_entry,("note must be stored before the first prompt",note_entry,user_entry,entries)
         assert fallback_prompt in json.dumps(entries[user_entry]),entries[user_entry]
-        print("PASS: routed fallback appends its hidden note before the spoken prompt in a new session, and the model sees the note first.")
+        # The note applies only to that request: a later typed prompt must not see it.
+        send_fallback({"id":"p2","type":"prompt","message":"A typed follow up."})
+        until_fallback(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==2,("second typed prompt makes one more model call",len(calls))
+        later=json.dumps(calls[-1]["messages"])
+        assert fallback_note not in later,("fallback note leaked into a later request",calls[-1]["messages"])
+        assert fallback_prompt in later,("the owner's earlier prompt stays in history",calls[-1]["messages"])
+        # An invalid fallback payload reports an extension_error, so the app can fail the prompt.
+        send_fallback({"id":"bad","type":"prompt","message":"/agentlab-route "+json.dumps({"fallback":True,"context":"x"})})
+        bad_error=until_fallback(lambda e:e.get("type")=="extension_error")
+        assert bad_error.get("event")=="command" and bad_error.get("extensionPath")=="command:agentlab-route",bad_error
+        print("PASS: routed fallback appends its hidden note before the spoken prompt in a new session, the model sees it first, and later requests do not see it.")
     finally:
         fallback_proc.terminate();fallback_proc.wait(timeout=10)
 
