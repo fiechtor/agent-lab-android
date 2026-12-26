@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.11.0](https://github.com/fiechtor/agent-lab-android/compare/v0.10.0...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* add engine providers, key sign-in and model selector ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([f635b5d](https://github.com/fiechtor/agent-lab-android/commit/f635b5d435570d090f4483c44420b832e76848bf))
+* add engine providers, key sign-in and model selector ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([b840d1e](https://github.com/fiechtor/agent-lab-android/commit/b840d1e7340884e0aaee6f5d57112ac7ab73fe75))
+
+
+### Bug Fixes
+
+* honor saved off, keep sessions offline and polish provider flows ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([05e5217](https://github.com/fiechtor/agent-lab-android/commit/05e5217cf5fafa9d2fa70944f0e7cc87536849b1))
+* join catalog reader threads after engine exit ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([d90248e](https://github.com/fiechtor/agent-lab-android/commit/d90248ec5655ea5fb744579d93f9349d52ebf0cc))
+* keep off correct for listed models and allow tool downloads offline ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([a6f673d](https://github.com/fiechtor/agent-lab-android/commit/a6f673dc72abcd3c5678911653cb3a40a337193e))
+* keep provider keys on their endpoints and preserve upgrade references ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([9030e91](https://github.com/fiechtor/agent-lab-android/commit/9030e9152dfb7d963f582d2578ef264b7af14e1c))
+
 ## [0.10.0](https://github.com/fiechtor/agent-lab-android/compare/v0.9.0...v0.10.0) (2026-12-26)
 
 
