@@ -193,7 +193,7 @@ public class VoiceTest {
         check(VoiceTurns.tapRequiredForCall(true, "phone_create_directory", Collections.emptyMap(), false), "other audio still needs tap");
         check(VoiceTurns.tapRequiredForCall(false, "phone_create_directory", Collections.emptyMap(), true), "guard hit needs tap");
         check(VoiceTurns.tapRequiredForCall(false, "profile_update", Collections.emptyMap(), false), "profile change needs tap");
-        check(VoiceTurns.startsListeningOnLaunch(Launch.Source.WAKE_ROUTER), "Wake Router starts listening");
+        check(VoiceTurns.startsListeningOnLaunch(Launch.Source.WAKE), "internal wake starts listening");
         check(VoiceTurns.startsListeningOnLaunch(Launch.Source.SHORTCUT), "shortcut starts listening");
         check(!VoiceTurns.startsListeningOnLaunch(Launch.Source.PUBLIC), "public launch never starts listening");
         check(!VoiceTurns.startsListeningOnLaunch(Launch.Source.NOTIFICATION), "notification launch does not start listening");
@@ -244,9 +244,9 @@ public class VoiceTest {
     static void launchMode() {
         equal(Voice.MODE_VOICE, Launch.request(Launch.Source.PUBLIC, "Work", null, null, null, "voice").mode,
             "public launch can ask for voice mode");
-        equal(Voice.MODE_TEXT, Launch.request(Launch.Source.WAKE_ROUTER, "Work", null, null, null, "text").mode,
-            "Wake Router launch can ask for text mode");
-        equal(null, Launch.request(Launch.Source.WAKE_ROUTER, "Work", null, null, null, "loud").mode,
+        equal(Voice.MODE_TEXT, Launch.request(Launch.Source.WAKE, "Work", null, null, null, "text").mode,
+            "internal wake launch can ask for text mode");
+        equal(null, Launch.request(Launch.Source.WAKE, "Work", null, null, null, "loud").mode,
             "unknown mode leaves profile default");
         equal(null, Launch.request(Launch.Source.PUBLIC, "Work", null, null, null).mode,
             "old request overload has no mode");

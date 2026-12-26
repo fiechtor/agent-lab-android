@@ -1,6 +1,6 @@
 # Launching a profile
 
-The app exports two public ways to launch a profile and one read-only profile list.
+The app exports one public way to launch a profile and one read-only profile list; wake commands use an internal token-protected source.
 
 ## Any app: launch by profile name
 
@@ -25,19 +25,18 @@ All other extras, including `nl.fiechtor.agent.PROFILE_ID`,
 `nl.fiechtor.agent.SESSION_PATH` and the internal flags, are ignored for a
 public launch.
 
-## Wake Router: signed launch
+## Wake commands (internal source)
 
-Wake Router requests the `nl.fiechtor.agent.permission.WAKE_ROUTER` permission.
-The permission is declared `signature|knownSigner` with Wake Router's signing
-certificate SHA-256 digest (`d1e9d20c822b21b21d63f688bdcf9af48b2f2356c3d86c05d40732e0af12f567`,
-plain hex). Only an app signed by that certificate is granted it.
-
-Start either the explicit component `nl.fiechtor.agent/.WakeRouterActivity` or
-the exported action `nl.fiechtor.agent.action.WAKE_LAUNCH` with the same
-`PROFILE_NAME` and optional `PROMPT` and `MODE` extras. Its prompt is sent as soon as the
-engine is ready, and if the profile's last session is replying or waiting, the
-prompt starts in a new session instead. A locked phone defers the launch until
-unlock.
+The old Wake Router entry is removed: there is no `WakeRouterActivity`, no
+`nl.fiechtor.agent.permission.WAKE_ROUTER` permission and no
+`nl.fiechtor.agent.action.WAKE_LAUNCH` action. Wake commands use an internal
+token-protected launch source from the app's wake service: trusted extras are
+only honoured with the per-install launch token. The speaker fact
+(`nl.fiechtor.agent.WAKE_SPEAKER`: `match`, `not_trained` or `mismatch`) and
+locked-at-detection fact (`nl.fiechtor.agent.WAKE_LOCKED_AT_DETECTION`) travel
+with that token; missing or unknown speaker facts are treated as `mismatch`
+when restricted. A wake intent received while locked is never queued or saved,
+and is handed to the restricted wake-command path instead.
 
 To query profile names:
 
@@ -46,9 +45,6 @@ Cursor c = getContentResolver().query(
     Uri.parse("content://nl.fiechtor.agent.profiles"), null, null, null, null);
 // column: name
 ```
-
-On Android 11+, add a `<queries><provider android:authorities="nl.fiechtor.agent.profiles"/></queries>`
-entry to Wake Router's manifest so the provider is visible.
 
 ## Agent Lab's own shortcuts and notifications
 
@@ -61,5 +57,5 @@ per-install token; without that token their extra profile/session fields have no
 more effect than a public launch by name.
 
 A voice launch (the `MODE` extra is `voice`, or the profile defaults to voice)
-opens the full voice screen. Only Wake Router and Agent Lab's own shortcuts
-start listening; another app's voice launch opens with the microphone off.
+opens the full voice screen. Only the internal wake source and Agent Lab's own
+shortcuts start listening; another app's voice launch opens with the microphone off.

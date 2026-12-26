@@ -117,6 +117,11 @@ final class WakeGuard {
         return speakerPolicy(session) == SpeakerPolicy.ALLOWED_WITH_WARNING;
     }
 
+    // Owner decision: a wake command run while restricted is never saved in a session.
+    static boolean records(Session session) {
+        return session == null || !session.restricted();
+    }
+
     static final class Decision {
         final Kind kind;
         final String code, message, diagnostic;
@@ -227,6 +232,8 @@ final class WakeGuard {
     // All-or-nothing check of one restricted routed command: every call, and every later undo
     // of a duration command, must be allowed without confirmation by Allow or a saved rule.
     static Plan plan(Session session, Store.Profile profile, McpServers.Server server, List<Router.Call> calls) {
+        if (session != null && session.restricted() && speakerPolicy(session) == SpeakerPolicy.REFUSED)
+            return refusePlan(session, "speaker_mismatch", SPEAKER_REFUSAL);
         if (profile == null) return refusePlan(session, "profile_missing", PROFILE_MESSAGE);
         if (server == null) return refusePlan(session, "home_assistant_server_missing", ROUTING_FAILED_MESSAGE);
         if (calls == null || calls.isEmpty()) return refusePlan(session, "unrouted", UNROUTED_MESSAGE);
@@ -261,6 +268,12 @@ final class WakeGuard {
             }
         }
         return new Plan(Collections.unmodifiableList(out), null);
+    }
+
+    // Only an entry scheduled by a restricted wake command stays restricted at fire time; a
+    // command the unlocked owner confirmed still runs if the phone happens to be locked later.
+    static boolean timedRestricted(TimedCommands.Entry entry) {
+        return entry != null && entry.restricted;
     }
 
     // A timed or later undo call from a restricted command is checked again when it is sent.
@@ -301,9 +314,11 @@ final class WakeGuard {
             else { speak = true; speech.append(text); }
         }
         if (trainingWarning) {
-            speak = true;
-            if (speech.length() > 0) speech.append(' ');
-            speech.append(TRAINING_WARNING);
+            if (!Store.ROUTE_SILENCE.equals(mode)) speak = true;
+            if (speak) {
+                if (speech.length() > 0) speech.append(' ');
+                speech.append(TRAINING_WARNING);
+            }
             notify = true;
             if (notice.length() > 0) notice.append(' ');
             notice.append(TRAINING_WARNING);

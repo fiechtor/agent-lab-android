@@ -39,13 +39,14 @@ public class LaunchTest {
         profileNames();
         shortcuts();
         token();
+        wakeWiring();
         replayPolicy();
         pendingQueue();
         System.out.println("LaunchTest: " + checks + " checks passed.");
     }
 
     static void classification() {
-        equal(Launch.Source.WAKE_ROUTER, Launch.classify(true, true, true, false, true), "valid token with wake flag is Wake Router");
+        equal(Launch.Source.WAKE, Launch.classify(true, true, true, false, true), "valid token with wake flag is internal wake");
         equal(Launch.Source.SHORTCUT, Launch.classify(true, true, false, true, true), "valid token with shortcut flag is shortcut");
         equal(Launch.Source.NOTIFICATION, Launch.classify(true, true, false, false, false), "valid token alone is internal notification");
         equal(Launch.Source.PUBLIC, Launch.classify(true, false, true, false, true), "wrong token cannot mark wake; launch action stays public");
@@ -67,10 +68,10 @@ public class LaunchTest {
         Launch.Request blank = Launch.request(Launch.Source.PUBLIC, "Work", "   \n ", null, null);
         equal(null, blank.prompt, "blank prompt is absent");
 
-        Launch.Request wake = Launch.request(Launch.Source.WAKE_ROUTER, "Work", "do it", null, "/tmp/session.jsonl");
-        equal(null, wake.sessionPath, "Wake Router launch ignores a supplied session path");
-        check(Launch.sendsPrompt(wake), "Wake Router prompt is sent at once");
-        check(!Launch.fillsPrompt(wake), "Wake Router prompt is not only filled in");
+        Launch.Request wake = Launch.request(Launch.Source.WAKE, "Work", "do it", null, "/tmp/session.jsonl");
+        equal(null, wake.sessionPath, "internal wake launch ignores a supplied session path");
+        check(Launch.sendsPrompt(wake), "internal wake prompt is sent at once");
+        check(!Launch.fillsPrompt(wake), "internal wake prompt is not only filled in");
 
         Launch.Request note = Launch.request(Launch.Source.NOTIFICATION, null, null, "id", "/tmp/session.jsonl");
         equal("id", note.profileId, "internal notification keeps profile id");
@@ -117,8 +118,8 @@ public class LaunchTest {
     }
 
     static void sessionAndPromptRules() throws Exception {
-        check(Launch.opensNewWhenBusy(Launch.Source.WAKE_ROUTER, true), "Wake Router prompt starts a new session when last is busy");
-        check(!Launch.opensNewWhenBusy(Launch.Source.WAKE_ROUTER, false), "Wake Router prompt reuses idle last session");
+        check(Launch.opensNewWhenBusy(Launch.Source.WAKE, true), "internal wake prompt starts a new session when last is busy");
+        check(!Launch.opensNewWhenBusy(Launch.Source.WAKE, false), "internal wake prompt reuses idle last session");
         check(!Launch.opensNewWhenBusy(Launch.Source.PUBLIC, true), "public launch always opens last session");
         check(!Launch.opensNewWhenBusy(Launch.Source.SHORTCUT, true), "shortcut always opens last session");
         check(!Launch.opensNewWhenBusy(Launch.Source.NOTIFICATION, true), "notification opens its explicit session");
@@ -133,6 +134,40 @@ public class LaunchTest {
         Store store = storeWithProfiles();
         equal(store.findProfileByName("Work").id, Launch.resolve(store, Launch.request(Launch.Source.PUBLIC, "Work", "p", null, null)).id,
             "prompt travels with the resolved profile");
+    }
+
+    static void wakeWiring() {
+        equal(Launch.Intake.PROCESS, Launch.intake(Launch.Source.WAKE, true, false),
+            "locked internal wake is processed immediately, never queued");
+        equal(Launch.Intake.QUEUE, Launch.intake(Launch.Source.PUBLIC, true, false),
+            "locked public launch is queued");
+        equal(Launch.Intake.REFUSE, Launch.intake(Launch.Source.WAKE, false, true),
+            "saved/history wake intent is refused, not replayed");
+        equal(Launch.Intake.REFUSE, Launch.intake(Launch.Source.PUBLIC, true, true),
+            "saved history public launch is refused");
+        equal(Launch.Intake.PROCESS, Launch.intake(Launch.Source.SHORTCUT, false, false),
+            "unlocked shortcut is processed");
+        equal(Launch.Intake.PROCESS, Launch.intake(Launch.Source.WAKE, false, false),
+            "unlocked internal wake goes through wakeCommand launch-flow decision");
+
+        equal(Launch.WakeDelivery.WAIT, Launch.wakeDelivery(false, true, false, false, true),
+            "locked wake prompt waits for its engine");
+        equal(Launch.WakeDelivery.RESTRICTED, Launch.wakeDelivery(false, false, true, true, true),
+            "locked wake prompt takes restricted path at delivery");
+        equal(Launch.WakeDelivery.RESTRICTED, Launch.wakeDelivery(true, false, false, false, true),
+            "failed engine restricted wake prompt is refused, never filled or sent");
+        equal(Launch.WakeDelivery.SEND, Launch.wakeDelivery(false, false, true, true, false),
+            "unlocked wake prompt uses launch flow");
+        equal(Launch.WakeDelivery.FILL, Launch.wakeDelivery(true, false, false, false, false),
+            "unrestricted failed session fills prompt as before");
+        equal(WakeGuard.Speaker.MATCH, Launch.wakeSpeaker(Launch.WAKE_SPEAKER_MATCH), "match speaker extra parsed");
+        equal(WakeGuard.Speaker.NOT_TRAINED, Launch.wakeSpeaker(Launch.WAKE_SPEAKER_NOT_TRAINED), "untrained speaker extra parsed");
+        equal(WakeGuard.Speaker.MISMATCH, Launch.wakeSpeaker(Launch.WAKE_SPEAKER_MISMATCH), "mismatch speaker extra parsed");
+        equal(WakeGuard.Speaker.MISMATCH, Launch.wakeSpeaker(null), "missing speaker extra is mismatch");
+        equal(WakeGuard.Speaker.MISMATCH, Launch.wakeSpeaker("unknown"), "unknown speaker extra is mismatch");
+        check(Launch.wakeLockedAtDetection(true, false), "locked-at-detection extra keeps detection lock");
+        check(Launch.wakeLockedAtDetection(false, true), "locked receipt counts as locked at detection");
+        check(!Launch.wakeLockedAtDetection(false, false), "unlocked stays unlocked");
     }
 
     static void profileNames() throws Exception {

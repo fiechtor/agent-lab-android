@@ -625,17 +625,23 @@ final class SessionManager {
     // Starts routing a spoken command when its profile has routing on; it may run while the
     // session is busy with the LLM. False means the caller should send it to the LLM as before.
     boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken) {
+        return routeSpokenIfEnabled(runtime, text, spoken, null);
+    }
+
+    boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
         if (runtime == null || runtime.closed || !runtime.ready || store == null) return false;
         Store.Profile profile = store.findProfile(runtime.profileId);
         if (profile == null || !profile.routeSimpleCommands) return false;
-        runtime.routeSpoken(text, spoken);
+        runtime.routeSpoken(text, spoken, guard);
         return true;
     }
 
     boolean phoneLockedNow() {
         if (app == null) return true;
         android.app.KeyguardManager km = (android.app.KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
-        return km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
+        if (km == null) return true;
+        try { return km.isKeyguardLocked() || km.isDeviceLocked(); }
+        catch (RuntimeException e) { return true; }
     }
 
     // ---- wake word commands ----
@@ -645,26 +651,30 @@ final class SessionManager {
     // never reaches the LLM, asks a confirmation, answers another session's question or reads
     // earlier session content aloud. The context overload also loads the stored settings when the
     // wake service starts without an Activity.
-    WakeGuard.Start wakeCommand(String profileId, String utterance, WakeGuard.Facts facts) {
-        return wakeCommand(null, profileId, utterance, facts);
-    }
-
     WakeGuard.Start wakeCommand(final Context context, final String profileId, final String utterance,
             final WakeGuard.Facts facts) {
         final WakeGuard.Start start = WakeGuard.begin(facts);
         if (!start.restricted()) return start;
-        Runnable work = () -> handleRestrictedWake(context, profileId, utterance, start);
-        if (Looper.myLooper() == Looper.getMainLooper()) work.run();
+        final Context ctx = context == null ? null : context.getApplicationContext();
+        Runnable work = () -> handleRestrictedWake(ctx, profileId, utterance, start);
+        boolean needsLoad = ctx != null && (store == null || !storeLoaded);
+        if (needsLoad) {
+            // Keystore and settings disk I/O happen off the main thread; the wake service has no Activity.
+            new Thread(() -> {
+                ensureStore(ctx);
+                main.post(work);
+            }, "wake-load").start();
+        } else if (Looper.myLooper() == Looper.getMainLooper()) work.run();
         else main.post(work);
         return start;
     }
 
     private void handleRestrictedWake(Context context, String profileId, String utterance, WakeGuard.Start start) {
-        if (context != null) {
-            ensureTimed(context);
-            if (!(store != null && storeLoaded)) ensureStore(context);
-        }
         WakeGuard.Session guard = start.session;
+        if (store == null || !storeLoaded || app == null) {
+            wakeFeedback(null, WakeGuard.feedback(null, WakeGuard.fallback(guard, "engine_not_ready")));
+            return;
+        }
         if (start.refused() || WakeGuard.speakerPolicy(guard) == WakeGuard.SpeakerPolicy.REFUSED) {
             wakeDecisionFeedback(profileId, guard, WakeGuard.speakerMismatch(guard));
             return;
@@ -710,22 +720,46 @@ final class SessionManager {
 
     // Headless output only: AndroidSpeaker for speech/chime and a notification when silent or
     // warning. It never touches VoiceController or the microphone.
+    private int wakeFeedbackSeq;
+
     void wakeFeedback(Store.Profile profile, WakeGuard.Feedback feedback) {
         if (feedback == null || app == null) return;
         if (notifier == null) notifier = new SessionNotifier(app);
         if (feedback.notify)
             notifier.showWakeNotice(profile == null ? null : profile.id, profile == null ? "" : profile.name,
                 feedback.notificationTitle, feedback.notificationText, feedback.warning);
-        if (feedback.chime || feedback.speak) {
+        boolean wantSpeak = feedback.speak && !feedback.speech.isEmpty();
+        if (feedback.chime || wantSpeak) {
             if (wakeSpeaker == null) wakeSpeaker = new AndroidSpeaker(app);
-            if (feedback.chime) wakeSpeaker.chime(ok -> {});
-            if (feedback.speak && !feedback.speech.isEmpty()) {
+            final int seq = ++wakeFeedbackSeq;
+            final int[] remaining = {(feedback.chime ? 1 : 0) + (wantSpeak ? 1 : 0)};
+            Runnable oneDone = () -> {
+                if (seq != wakeFeedbackSeq) return;
+                if (--remaining[0] <= 0) scheduleWakeSpeakerIdle(seq);
+            };
+            if (feedback.chime) wakeSpeaker.chime(ok -> oneDone.run());
+            if (wantSpeak) {
                 wakeSpeaker.setEngine(store == null ? "" : store.speechEngine);
                 wakeSpeaker.setLanguageVoice(profile == null ? Voice.DEFAULT_LANGUAGE : profile.voiceLanguage,
                     profile == null ? "" : profile.voiceName);
-                wakeSpeaker.speak(Voice.cutForSpeech(feedback.speech, Voice.ASK_SPEECH_MAX), ok -> {});
+                wakeSpeaker.speak(Voice.cutForSpeech(feedback.speech, Voice.ASK_SPEECH_MAX),
+                    ok -> oneDone.run());
             }
+            // A stuck TTS engine must not keep the speaker alive forever.
+            main.postDelayed(() -> {
+                if (seq != wakeFeedbackSeq || wakeSpeaker == null) return;
+                wakeSpeaker.shutdown();
+                wakeSpeaker = null;
+            }, 30000);
         }
+    }
+
+    private void scheduleWakeSpeakerIdle(final int seq) {
+        main.postDelayed(() -> {
+            if (seq != wakeFeedbackSeq || wakeSpeaker == null) return;
+            wakeSpeaker.shutdown();
+            wakeSpeaker = null;
+        }, 1200);
     }
 
     void routedFinished(SessionRuntime runtime, String spoken, boolean handled) {

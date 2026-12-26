@@ -160,6 +160,14 @@ public class WakeGuardTest {
             Collections.singletonList(lightSet()));
         check(!askWarning.allowed() && askWarning.refusal().warning,
             "an untrained speaker refusal keeps the training warning");
+        WakeGuard.Plan mismatchPlan = WakeGuard.plan(restricted(WakeGuard.Speaker.MISMATCH), p, s,
+            Collections.singletonList(on()));
+        check(!mismatchPlan.allowed() && "speaker_mismatch".equals(mismatchPlan.refusal().code),
+            "a restricted mismatching speaker is refused before any grant is used");
+        WakeGuard.Plan missingSpeakerPlan = WakeGuard.plan(restricted(null), p, s,
+            Collections.singletonList(on()));
+        check(!missingSpeakerPlan.allowed() && "speaker_mismatch".equals(missingSpeakerPlan.refusal().code),
+            "missing speaker is a mismatch when restricted");
 
         p.grants.remove("mcp__home_assistant__intent__HassTurnOn");
         WakeGuard.Plan off = WakeGuard.plan(session, p, s, Collections.singletonList(on()));
@@ -256,6 +264,20 @@ public class WakeGuardTest {
             "unrestricted timed Ask keeps needing its confirmation");
         check(WakeGuard.timedGrantError(unrestricted, "mcp__home_assistant__intent__HassTurnOn", args, false, true) == null,
             "unrestricted timed Ask with confirmation runs");
+        TimedCommands.Entry ownerEntry = new TimedCommands.Entry();
+        ownerEntry.restricted = false; ownerEntry.askConfirmed = true; ownerEntry.args = args;
+        check(!WakeGuard.timedRestricted(ownerEntry), "unlocked owner-confirmed entry is not restricted");
+        check(WakeGuard.timedGrantError(unrestricted, "mcp__home_assistant__intent__HassTurnOn",
+            ownerEntry.args, WakeGuard.timedRestricted(ownerEntry), ownerEntry.askConfirmed) == null,
+            "an unlocked owner-confirmed timed command still runs when locked at fire time");
+        TimedCommands.Entry wakeEntry = new TimedCommands.Entry();
+        wakeEntry.restricted = true; wakeEntry.askConfirmed = false; wakeEntry.args = args;
+        check(WakeGuard.timedRestricted(wakeEntry), "entry scheduled under restriction stays restricted");
+        check(WakeGuard.timedGrantError(unrestricted, "mcp__home_assistant__intent__HassTurnOn",
+            wakeEntry.args, WakeGuard.timedRestricted(wakeEntry), wakeEntry.askConfirmed) != null,
+            "a restricted timed Ask stays refused");
+        check(WakeGuard.records(null), "no wake guard (typed/voice) records normally");
+        check(!WakeGuard.records(restricted(WakeGuard.Speaker.MATCH)), "restricted wake command records nothing");
     }
 
     static void feedback() {
@@ -278,16 +300,19 @@ public class WakeGuardTest {
         for (String mode : new String[]{Store.ROUTE_SPEAK, Store.ROUTE_CHIME, Store.ROUTE_SILENCE}) {
             p.routeVoice = mode;
             WakeGuard.Feedback warn = WakeGuard.feedback(p, msg, true);
-            check(warn.warning && warn.speak && warn.notify, "training warning is spoken and notified in " + mode);
-            check(warn.speech.contains(WakeGuard.TRAINING_WARNING), "spoken warning present in " + mode);
+            boolean silent = Store.ROUTE_SILENCE.equals(mode);
+            check(warn.warning && warn.notify && warn.speak == !silent,
+                "training warning follows " + mode + " (silent profiles notify without speech)");
+            check(warn.speech.contains(WakeGuard.TRAINING_WARNING) == !silent, "spoken warning matches mode " + mode);
             check(warn.notificationText.contains(WakeGuard.TRAINING_WARNING), "notification warning present in " + mode);
-            if (Store.ROUTE_SILENCE.equals(mode)) check(warn.notificationText.contains(msg), "silent notice also carries result");
+            if (silent) check(warn.notificationText.contains(msg), "silent notice also carries result");
             if (Store.ROUTE_CHIME.equals(mode)) check(warn.chime, "chime result still chimes with warning");
         }
         p.routeVoice = Store.ROUTE_SILENCE;
         WakeGuard.Decision untrained = WakeGuard.fallback(restricted(WakeGuard.Speaker.NOT_TRAINED), "router_no_action");
         WakeGuard.Feedback fromDecision = WakeGuard.feedback(p, untrained);
-        check(fromDecision.warning && fromDecision.speak && fromDecision.notify, "decision warning flows to feedback");
+        check(fromDecision.warning && !fromDecision.speak && fromDecision.notify,
+            "decision warning goes to the notification in silence mode");
         check(!fromDecision.speech.contains("Kitchen light"), "refusal feedback never includes the utterance");
 
         p.routeVoice = Store.ROUTE_SILENCE;
@@ -316,6 +341,8 @@ public class WakeGuardTest {
             store.complete("t1", result);
             TimedCommands reloaded = new TimedCommands(file);
             check(reloaded.results().get(0).restricted, "restricted result flag reloaded");
+            check(reloaded.takeResults("p", "").isEmpty(), "restricted timed result is not delivered to any session");
+            check(reloaded.results().isEmpty(), "restricted timed result is dropped, not kept for later");
         } finally {
             java.nio.file.Files.walk(root).sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try { java.nio.file.Files.deleteIfExists(path); } catch (Exception ignored) {}

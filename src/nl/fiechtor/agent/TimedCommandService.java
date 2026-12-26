@@ -143,7 +143,7 @@ public class TimedCommandService extends Service {
         String engine = McpServers.engineNames(server).get(entry.tool);
         if (engine == null)
             return new Attempt(null, "the Home Assistant server no longer offers " + entry.tool + ".", false, null, null);
-        boolean restrictedNow = entry.restricted || deviceLocked();
+        boolean restrictedNow = WakeGuard.timedRestricted(entry);
         String grantError = WakeGuard.timedGrantError(profile, engine, entry.args, restrictedNow, entry.askConfirmed);
         if (grantError != null) return new Attempt(null, grantError, false, null, null);
         try {
@@ -285,7 +285,9 @@ public class TimedCommandService extends Service {
 
     private boolean deviceLocked() {
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-        return km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
+        if (km == null) return true;
+        try { return km.isKeyguardLocked() || km.isDeviceLocked(); }
+        catch (RuntimeException e) { return true; }
     }
 
     private <T> T onMain(java.util.concurrent.Callable<T> task) {

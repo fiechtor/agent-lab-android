@@ -78,7 +78,8 @@ public class MainActivity extends Activity {
     private long outboxPermissionToastAt;
     private VoiceController voice;
     private String pendingComposerText;
-    private boolean pendingWakeSpoken, pendingWakeRoute;
+    private boolean pendingWakeSpoken, pendingWakeLockedAtDetection;
+    private WakeGuard.Speaker pendingWakeSpeaker=WakeGuard.Speaker.MISMATCH;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
                 if(r.sessionPath!=null&&!r.sessionPath.isEmpty()){currentSessionPath=r.sessionPath;newSessionSelected=false;}
-                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();if(voice!=null&&!isLocked()&&(r==null||!r.hasRestrictedWork()&&!r.routeWasRestricted))voice.onRuntimeChanged();}
+                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();if(voice!=null&&(r==null||!r.hasRestrictedWork()&&!r.routeWasRestricted))voice.onRuntimeChanged();}
                 updateBanner();
             }else updateBanner();
             if(r==pendingWakeRuntime)deliverPendingWakePrompt();
@@ -121,16 +122,16 @@ public class MainActivity extends Activity {
             if(pendingWakeRuntime!=null&&pendingWakeRuntime.closed)deliverPendingWakePrompt();
             if(runtime!=null&&runtime.closed){if(voice!=null)voice.close();runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
-            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();if(voice!=null&&!isLocked()&&(runtime==null||!runtime.hasRestrictedWork()&&!runtime.routeWasRestricted))voice.onRuntimeChanged();}
+            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();if(voice!=null&&(runtime==null||!runtime.hasRestrictedWork()&&!runtime.routeWasRestricted))voice.onRuntimeChanged();}
         }
         public void runSettled(SessionRuntime r){
             if(deleting||r==null)return;
-            if(voice!=null&&!isLocked()&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRunFinished(r);
+            if(voice!=null&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRunFinished(r);
             copyOutboxFor(r.profileId,true);
         }
         public void routedFinished(SessionRuntime r,String spoken,boolean handled){
             if(deleting||r==null)return;
-            if(r==runtime&&voice!=null&&!isLocked()&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRoutedFinished(r,spoken,handled);
+            if(r==runtime&&voice!=null&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRoutedFinished(r,spoken,handled);
             if(r==runtime&&!settings){updateStatus();updateControls();renderChat();}
         }
         public void routedFinishedRestricted(SessionRuntime r,String spoken,boolean handled){
@@ -205,14 +206,19 @@ public class MainActivity extends Activity {
             if(savedPending!=null&&!savedPending.isEmpty()){
                 for(int i=0;i<savedPending.size();i++){
                     boolean initial=savedInitials!=null&&i<savedInitials.length&&savedInitials[i];
-                    pendingLaunches.add(new PendingIntentItem(savedPending.get(i),initial));
+                    Intent savedIntent=savedPending.get(i);
+                    if(isWakeIntent(savedIntent)){ processWakeIntent(savedIntent,true); continue; }
+                    pendingLaunches.add(new PendingIntentItem(savedIntent,initial));
                 }
-                restoredPending=true;
+                restoredPending=!pendingLaunches.isEmpty();
             }
         }
         Intent launch=getIntent();
         boolean replay=Launch.replayBlocked(launchedFromHistory(launch),launchProcessed);
-        if(!replay&&!restoredPending&&launch!=null)pendingLaunches.add(new PendingIntentItem(new Intent(launch),true));
+        if(!replay&&launch!=null){
+            if(isWakeIntent(launch)) processOneIntent(new Intent(launch),true);
+            else if(!restoredPending) pendingLaunches.add(new PendingIntentItem(new Intent(launch),true));
+        }
         if(isLocked()){
             setIntent(cleanIntent());
             showChat();
@@ -231,16 +237,17 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(outState);
         outState.putBoolean(STATE_LAUNCH_PROCESSED,launchProcessed);
         List<PendingIntentItem> items=pendingLaunches.snapshot();
-        if(!items.isEmpty()){
-            ArrayList<Intent> intents=new ArrayList<>();
-            boolean[] initials=new boolean[items.size()];
-            for(int i=0;i<items.size();i++){
-                PendingIntentItem item=items.get(i);
-                intents.add(item.intent);
-                initials[i]=item.initial;
-            }
+        ArrayList<Intent> intents=new ArrayList<>();
+        ArrayList<Boolean> initials=new ArrayList<>();
+        for(PendingIntentItem item:items){
+            if(isWakeIntent(item.intent))continue;
+            intents.add(item.intent);initials.add(item.initial);
+        }
+        if(!intents.isEmpty()){
+            boolean[] initialFlags=new boolean[initials.size()];
+            for(int i=0;i<initials.size();i++)initialFlags[i]=initials.get(i);
             outState.putParcelableArrayList(STATE_PENDING_LAUNCHES,intents);
-            outState.putBooleanArray(STATE_PENDING_INITIALS,initials);
+            outState.putBooleanArray(STATE_PENDING_INITIALS,initialFlags);
         }
     }
     private boolean isLocked(){
@@ -281,6 +288,7 @@ public class MainActivity extends Activity {
                 PendingIntentItem item=pendingLaunches.poll();
                 if(item==null)break;
                 launchProcessed=true;
+                if(isWakeIntent(item.intent)){processWakeIntent(item.intent,true);handled=true;continue;}
                 if(processOneIntent(item.intent,item.initial))handled=true;
             }
         }finally{drainingPendingLaunches=false;}
@@ -305,29 +313,73 @@ public class MainActivity extends Activity {
         clean.addCategory(Intent.CATEGORY_LAUNCHER);
         return clean;
     }
-    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;pendingWakeRoute=false;}
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;pendingWakeSpeaker=WakeGuard.Speaker.MISMATCH;pendingWakeLockedAtDetection=false;}
     private void deliverPendingWakePrompt(){
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
-        Launch.Delivery delivery=Launch.delivery(r.closed,r.starting,r.ready,r.historyLoaded);
-        if(delivery==Launch.Delivery.WAIT)return;
+        boolean restricted=pendingWakeLockedAtDetection||!sessions.phoneLockedNow();
+        Launch.WakeDelivery delivery=Launch.wakeDelivery(r.closed,r.starting,r.ready,r.historyLoaded,restricted);
+        if(delivery==Launch.WakeDelivery.WAIT)return;
         String prompt=pendingWakePrompt;
         boolean spoken=pendingWakeSpoken;
-        boolean wakeSpoken=pendingWakeRoute;
+        WakeGuard.Speaker speaker=pendingWakeSpeaker;
+        boolean lockedDetection=pendingWakeLockedAtDetection;
+        String profileId=r.profileId;
         clearPendingWakePrompt();
-        if(delivery==Launch.Delivery.FILL){
+        WakeGuard.Facts facts=new WakeGuard.Facts(lockedDetection||!sessions.phoneLockedNow(),speaker,()->sessions.phoneLockedNow());
+        if(delivery==Launch.WakeDelivery.RESTRICTED){
+            sessions.wakeCommand(this,profileId,prompt,facts);
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
+        if(delivery==Launch.WakeDelivery.FILL){
             if(runtime==r&&composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
             else if(runtime==r&&composer==null)pendingComposerText=prompt;
             if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
         if(spoken&&voice!=null&&voice.isActive())voice.onTypedPrompt();
-        boolean routed=(spoken||wakeSpoken)&&sessions.routeSpokenIfEnabled(r,prompt,spoken);
+        WakeGuard.Session guard=WakeGuard.begin(facts).session();
+        if(guard.restricted()){
+            sessions.wakeCommand(this,profileId,prompt,facts);
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
+        boolean routed=sessions.routeSpokenIfEnabled(r,prompt,spoken,guard);
+        if(!routed&&guard.restricted()){
+            sessions.wakeCommand(this,profileId,prompt,facts);
+            if(!drainingPendingLaunches)drainPendingLaunches();
+            return;
+        }
         boolean waited=false;
         if(!routed) waited=sessions.submitPrompt(r,prompt,spoken);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
         if(!drainingPendingLaunches)drainPendingLaunches();
+    }
+    private boolean isWakeIntent(Intent intent){
+        if(intent==null)return false;
+        String token=intent.getStringExtra(Launch.EXTRA_TOKEN);
+        boolean tokenOk=Launch.tokenMatches(LaunchAuth.token(this),token);
+        return tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
+    }
+    private WakeGuard.Facts wakeFacts(Intent intent,boolean lockedDetection){
+        boolean locked=lockedDetection||!sessions.phoneLockedNow();
+        boolean extraLocked=intent!=null&&intent.getBooleanExtra(Launch.EXTRA_WAKE_LOCKED_AT_DETECTION,false);
+        WakeGuard.Speaker speaker=Launch.wakeSpeaker(intent==null?null:intent.getStringExtra(Launch.EXTRA_WAKE_SPEAKER));
+        return new WakeGuard.Facts(Launch.wakeLockedAtDetection(extraLocked,locked),speaker,()->sessions.phoneLockedNow());
+    }
+    private boolean processWakeIntent(Intent intent,boolean lockedDetection){
+        if(intent==null||store==null)return false;
+        boolean tokenOk=Launch.tokenMatches(LaunchAuth.token(this),intent.getStringExtra(Launch.EXTRA_TOKEN));
+        if(!tokenOk||!intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false))return false;
+        Launch.Request request=Launch.request(Launch.Source.WAKE,
+            intent.getStringExtra(Launch.EXTRA_PROFILE_NAME),intent.getStringExtra(Launch.EXTRA_PROMPT),
+            intent.getStringExtra(Launch.EXTRA_PROFILE_ID),null,intent.getStringExtra(Launch.EXTRA_MODE));
+        Store.Profile profile=Launch.resolve(store,request);
+        sessions.wakeCommand(this,profile==null?request.profileId:profile.id,request.prompt,
+            wakeFacts(intent,lockedDetection));
+        return true;
     }
     private boolean handleIncomingLaunch(Intent intent,boolean initial){
         if(intent==null||store==null)return false;
@@ -366,6 +418,12 @@ public class MainActivity extends Activity {
             source==Launch.Source.PUBLIC?null:intent.getStringExtra(Launch.EXTRA_PROFILE_ID),
             source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null,
             intent.getStringExtra(Launch.EXTRA_MODE));
+        if(source==Launch.Source.WAKE){
+            Store.Profile wakeProfile=Launch.resolve(store,request);
+            WakeGuard.Start wake=sessions.wakeCommand(this,wakeProfile==null?request.profileId:wakeProfile.id,
+                request.prompt,wakeFacts(intent,false));
+            if(wake.restricted()){setIntent(cleanIntent());return true;}
+        }
         if(Launch.isBringForward(request)){
             if(initial)return false;
             setIntent(cleanIntent());
@@ -399,7 +457,9 @@ public class MainActivity extends Activity {
         if(request.prompt!=null){
             if(Launch.sendsPrompt(request)&&next!=null){
                 pendingWakeRuntime=next;pendingWakePrompt=request.prompt;pendingWakeSpoken=voiceLaunch;
-                pendingWakeRoute=request.source==Launch.Source.WAKE_ROUTER;
+                pendingWakeSpeaker=Launch.wakeSpeaker(intent.getStringExtra(Launch.EXTRA_WAKE_SPEAKER));
+                pendingWakeLockedAtDetection=Launch.wakeLockedAtDetection(
+                    intent.getBooleanExtra(Launch.EXTRA_WAKE_LOCKED_AT_DETECTION,false),false);
                 deliverPendingWakePrompt();
             }else if(composer!=null){
                 composer.setText(request.prompt);
@@ -2518,17 +2578,21 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         if(store==null){setIntent(intent);return;}
         boolean history=launchedFromHistory(intent);
-        if(isLocked()){
-            if(intent!=null&&!history)pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
-            setIntent(cleanIntent());
-            return;
-        }
-        if(history){
+        boolean tokenOk=intent!=null&&Launch.tokenMatches(LaunchAuth.token(this),intent.getStringExtra(Launch.EXTRA_TOKEN));
+        boolean internalWake=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
+        boolean internalShortcut=tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_SHORTCUT,false);
+        String action=intent==null?null:intent.getAction();
+        boolean launchAction=Launch.ACTION_LAUNCH.equals(action)||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
+        Launch.Source source=Launch.classify(intent!=null&&intent.hasExtra(Launch.EXTRA_TOKEN),tokenOk,internalWake,internalShortcut,launchAction);
+        Launch.Intake intake=Launch.intake(source,!sessions.phoneLockedNow(),history);
+        if(intake==Launch.Intake.REFUSE){setIntent(cleanIntent());return;}
+        if(intake==Launch.Intake.QUEUE){
+            if(intent!=null)pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
             setIntent(cleanIntent());
             return;
         }
         if(intent==null)return;
-        if(!pendingLaunches.isEmpty()||pendingWakePrompt!=null||drainingPendingLaunches){
+        if(source!=Launch.Source.WAKE&&(!pendingLaunches.isEmpty()||pendingWakePrompt!=null||drainingPendingLaunches)){
             pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));
             setIntent(cleanIntent());
             if(!drainingPendingLaunches)drainPendingLaunches();

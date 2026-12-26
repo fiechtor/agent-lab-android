@@ -261,7 +261,7 @@ final class TimedCommands {
             String rp = r.sessionPath == null ? "" : r.sessionPath;
             boolean sameSession = !sid.isEmpty() && sid.equals(r.sessionId);
             if (Objects.equals(profileId, r.profileId) && (path.equals(rp) || sameSession)) {
-                taken.add(r.copy());
+                if (!r.restricted) taken.add(r.copy());
                 it.remove();
             }
         }

@@ -110,8 +110,8 @@ final class VoiceTurns {
         return false;
     }
 
-    // Only Wake Router and Agent Lab's own shortcuts start listening on a voice launch.
+    // Only internal wake and Agent Lab's own shortcuts start listening on a voice launch.
     static boolean startsListeningOnLaunch(Launch.Source source) {
-        return source == Launch.Source.WAKE_ROUTER || source == Launch.Source.SHORTCUT;
+        return source == Launch.Source.WAKE || source == Launch.Source.SHORTCUT;
     }
 }

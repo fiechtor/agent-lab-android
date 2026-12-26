@@ -119,6 +119,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 - The gate extension must send `agentlab-gate:ready` on `session_start`; without it the app refuses to mark the session ready.
 - The Builder's own tools are not in `Grants.CATALOG` and cannot be granted: `Builder.isTool` names them, `Grants.grantedTools` adds them only for the built-in Builder, and the gate checks them before any grant.
 - `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.
+- The old Wake Router launch entry (`WakeRouterActivity`, `nl.fiechtor.agent.permission.WAKE_ROUTER`, `nl.fiechtor.agent.action.WAKE_LAUNCH`) is removed; wake commands use the internal token-protected wake source only.
 
 ## Git
 
