@@ -594,11 +594,21 @@ final class SessionManager {
     }
 
     boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken) {
+        return submitPrompt(runtime, text, spoken, false);
+    }
+
+    // A spoken command the router handed to the LLM keeps its hidden fallback note with it,
+    // including when it has to wait for a free run slot.
+    boolean submitRoutedFallback(SessionRuntime runtime, String text, boolean spoken) {
+        return submitPrompt(runtime, text, spoken, true);
+    }
+
+    private boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken, boolean routeFallback) {
         if (runtime == null || runtime.closed) return false;
         if (runtime.running || runtime.queued) return false;
         RunQueue.Result result = queue.request(runtime.id);
-        if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true, spoken);
-        else runtime.queuePrompt(text, spoken);
+        if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true, spoken, routeFallback);
+        else runtime.queuePrompt(text, spoken, routeFallback);
         return result == RunQueue.Result.QUEUED;
     }
 
@@ -648,6 +658,7 @@ final class SessionManager {
         runtime.queued = false;
         runtime.queuedPrompt = null;
         runtime.queuedSpoken = false;
+        runtime.queuedRouteFallback = false;
         runtime.status = "Engine ready";
         notifyRuntime(runtime);
     }
@@ -740,7 +751,8 @@ final class SessionManager {
             }
             String prompt = next.queuedPrompt;
             boolean spoken = next.queuedSpoken;
-            next.startPrompt(prompt, false, spoken);
+            boolean routeFallback = next.queuedRouteFallback;
+            next.startPrompt(prompt, false, spoken, routeFallback);
             break;
         }
     }

@@ -29,6 +29,20 @@ Read from Home Assistant's `dev` source, not from a running server; check agains
 
 No room detection: the router uses a room named in the command or the one from the previous command. Otherwise "lights off" goes to the LLM.
 
+## Fallback to the LLM
+
+- Every spoken command that reaches the LLM from the router, for any reason (failure, timeout,
+  unsure, or not a device command), carries a hidden note with that prompt. The note is not the
+  owner's words, is not shown in the chat and is not read aloud. It tells the LLM that routing
+  cannot delay a call or undo it later; if this request asks for a later time or a limited
+  duration, do not switch anything, and say it was not scheduled. The note applies only to that
+  request; other requests are handled as before, and old notes are dropped from the model
+  context once a later request exists. Typed messages and profiles with routing off get no
+  note. It works for a queued prompt and for the first prompt of a new session.
+- Reading `GetLiveContext` is retried once on failure inside the existing ~20 s routing deadline.
+  An action call is never retried.
+- The reason routing fell back is logged to logcat without keys, headers, tokens or the utterance.
+
 ## Timed commands
 
 - One-off delays and clock times only (repeating: #90). The phone schedules them with Android exact alarms and lists and cancels them in Settings > Routing.

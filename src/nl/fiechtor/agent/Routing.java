@@ -11,6 +11,11 @@ final class Routing {
     static final String LIGHT_SET = "light__HassLightSet", CLIMATE_SET = "climate__HassClimateSetTemperature";
     static final String UNKNOWN_OUTCOME = "Outcome unknown, may have been carried out; check before repeating.";
     static final String NOT_RUN = "Not run: never sent before the app stopped.";
+    static final String FALLBACK_NOTE = "Agent Lab routing handed this spoken request to you instead of carrying it out. "
+        + "Routing cannot delay a tool call or undo it later. If this request asks for something at a later time or "
+        + "for a limited duration, do not switch anything, and say it was not scheduled. This note applies only to "
+        + "this request; later requests are handled as before.";
+    static final String FALLBACK_CUSTOM_TYPE = "agentlab-route-note";
     private static final HashSet<String> DOMAINS = new HashSet<>(Arrays.asList(
         "light", "switch", "fan", "scene", "climate"));
 
@@ -90,6 +95,72 @@ final class Routing {
             devices.add(new Router.Device(names.get(0), names.size() > 1 ? names.subList(1, names.size()) : null, domain, area));
         }
         return new Home(areaList, devices);
+    }
+
+    // The extension command that adds the hidden note and sends this spoken prompt through route.js
+    // in one ordered call, so the note is in place before the prompt even in a new session.
+    static String fallbackRouteCommand(String utterance, boolean spoken) {
+        LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
+        payload.put("fallback", true);
+        payload.put("context", FALLBACK_NOTE);
+        payload.put("prompt", Voice.enginePrompt(utterance, spoken));
+        return "/agentlab-route " + Grants.canonical(payload);
+    }
+
+    // The engine reports a failed fire-and-forget fallback prompt as an extension_error
+    // (send_user_message) or as a command handler failure of /agentlab-route.
+    static boolean isFallbackPromptFailure(String extensionPath, String event) {
+        return "send_user_message".equals(event)
+            || ("command".equals(event) && "command:agentlab-route".equals(extensionPath));
+    }
+
+    interface LiveContextFetcher {
+        McpClient.CallResult fetch(int timeoutMs, long totalMs) throws Exception;
+    }
+
+    static final class LiveContextRead {
+        final Home home;
+        final int attempts;
+        final String failure;
+        LiveContextRead(Home home, int attempts, String failure) {
+            this.home = home; this.attempts = attempts; this.failure = failure == null ? "" : failure;
+        }
+        boolean ok() { return home != null; }
+    }
+
+    // GetLiveContext is read-only metadata, so a failed read may be retried once inside the
+    // shared routing deadline. Action calls never use this helper and are never retried.
+    static LiveContextRead readLiveContext(LiveContextFetcher fetcher, Collection<String> secrets,
+            long deadlineMs, int timeoutMs) {
+        String failure = "live_context_unavailable";
+        int attempts = 0;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            long remaining = deadlineMs - System.currentTimeMillis();
+            if (remaining <= 0) { failure = "routing_deadline"; break; }
+            attempts = attempt;
+            int attemptTimeout = (int) Math.min((long) timeoutMs, Math.max(1L, remaining));
+            McpClient.CallResult live;
+            try {
+                live = fetcher.fetch(attemptTimeout, remaining);
+            } catch (McpClient.UnsentException e) {
+                failure = "live_context_not_sent";
+                continue;
+            } catch (java.net.SocketTimeoutException e) {
+                failure = "live_context_timed_out";
+                continue;
+            } catch (Exception e) {
+                failure = "live_context_failed";
+                continue;
+            }
+            if (live == null || live.isError) {
+                failure = "live_context_error";
+                continue;
+            }
+            Home home = parseLiveContext(McpServers.redact(live.text, secrets));
+            if (home == null) { failure = "live_context_unreadable"; continue; }
+            return new LiveContextRead(home, attempt, "");
+        }
+        return new LiveContextRead(null, attempts, failure);
     }
 
     private static String readField(String field, LinkedHashMap<String,String> into) {

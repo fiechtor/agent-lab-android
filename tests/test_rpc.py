@@ -193,6 +193,75 @@ with tempfile.TemporaryDirectory() as tmp:
         script["delay"]=0
         route_proc.terminate();route_proc.wait(timeout=10)
 
+    # Routing fallback: /agentlab-route with fallback appends the hidden note and sends the
+    # spoken prompt in one ordered command, including as the first message of a new session.
+    fallback_dir=path/"fallback-note-sessions"
+    fallback_dir.mkdir()
+    fallback_note="FALLBACK-NOTE-MARKER-604"
+    fallback_prompt="[spoken] FALLBACK-PROMPT-MARKER-604"
+    fallback_payload=json.dumps({"fallback":True,"context":fallback_note,"prompt":fallback_prompt})
+    fallback_cmd=[str(executable),"--mode","rpc","--provider","lab","--model","test-model",
+        "--session-dir",str(fallback_dir),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    calls.clear()
+    fallback_proc=subprocess.Popen(fallback_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    fallback_events=queue.Queue()
+    def collect_fallback():
+        for l in fallback_proc.stdout:
+            try: fallback_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        fallback_events.put(None)
+    threading.Thread(target=collect_fallback,daemon=True).start()
+    def send_fallback(x):
+        fallback_proc.stdin.write(json.dumps(x)+"\n");fallback_proc.stdin.flush()
+    def until_fallback(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=fallback_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+fallback_proc.stderr.read())
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_fallback({"id":"boot","type":"get_state"})
+        until_fallback(lambda e:e.get("id")=="boot")
+        send_fallback({"id":"f0","type":"prompt","message":"/agentlab-route "+fallback_payload})
+        response=until_fallback(lambda e:e.get("id")=="f0")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        until_fallback(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1,("fallback note must not make an extra turn",len(calls))
+        messages=calls[-1]["messages"]
+        blob=json.dumps(messages)
+        assert fallback_note in blob and fallback_prompt in blob,messages
+        note_at=next(i for i,m in enumerate(messages) if fallback_note in json.dumps(m))
+        prompt_at=next(i for i,m in enumerate(messages) if fallback_prompt in json.dumps(m))
+        assert note_at<prompt_at,("hidden note must precede the prompt",note_at,prompt_at,messages)
+        session_files=list(fallback_dir.glob("*.jsonl"))
+        assert len(session_files)==1,session_files
+        entries=[json.loads(x) for x in session_files[0].read_text().splitlines() if x.strip()]
+        note_entry=next(i for i,e in enumerate(entries) if e.get("type")=="custom_message"
+            and e.get("customType")=="agentlab-route-note")
+        user_entry=next(i for i,e in enumerate(entries) if e.get("type")=="message"
+            and e.get("message",{}).get("role")=="user")
+        assert entries[note_entry].get("display") is False and fallback_note in json.dumps(entries[note_entry]),entries
+        assert note_entry<user_entry,("note must be stored before the first prompt",note_entry,user_entry,entries)
+        assert fallback_prompt in json.dumps(entries[user_entry]),entries[user_entry]
+        # The note applies only to that request: a later typed prompt must not see it.
+        send_fallback({"id":"p2","type":"prompt","message":"A typed follow up."})
+        until_fallback(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==2,("second typed prompt makes one more model call",len(calls))
+        later=json.dumps(calls[-1]["messages"])
+        assert fallback_note not in later,("fallback note leaked into a later request",calls[-1]["messages"])
+        assert fallback_prompt in later,("the owner's earlier prompt stays in history",calls[-1]["messages"])
+        # An invalid fallback payload reports an extension_error, so the app can fail the prompt.
+        send_fallback({"id":"bad","type":"prompt","message":"/agentlab-route "+json.dumps({"fallback":True,"context":"x"})})
+        bad_error=until_fallback(lambda e:e.get("type")=="extension_error")
+        assert bad_error.get("event")=="command" and bad_error.get("extensionPath")=="command:agentlab-route",bad_error
+        print("PASS: routed fallback appends its hidden note before the spoken prompt in a new session, the model sees it first, and later requests do not see it.")
+    finally:
+        fallback_proc.terminate();fallback_proc.wait(timeout=10)
+
     # Session-file persistence: with an existing Pi session file /agentlab-route writes the
     # custom message to disk; an app-materialized routed-only session (header + custom_message)
     # resumes, sends that context to the provider, and appends later messages to the same file.
