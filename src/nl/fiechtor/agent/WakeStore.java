@@ -521,6 +521,8 @@ final class WakeStore {
 
     // ---- speaker profile
 
+    boolean hasSpeakerProfile() { return bytes.get(SPEAKER, null) != null; }
+
     SpeakerProfile speakerProfile() {
         String raw = bytes.get(SPEAKER, null);
         if (raw == null) return null;

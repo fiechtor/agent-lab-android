@@ -1,0 +1,591 @@
+package nl.fiechtor.agent;
+
+import com.k2fsa.sherpa.onnx.*;
+import java.io.File;
+import java.io.IOException;
+import java.util.*;
+
+// Wires the real local models together: KWS, optional VAD, personalisation/template
+// fallback, speaker policy and one-breath hand-over. No Service or Activity dependencies;
+// the microphone and WAV files are both just WakeAudioSources.
+final class WakePipeline {
+    interface LockedState { boolean isLocked(); }
+
+    static final class Result {
+        WakeStore.WakeWord word;
+        String command;
+        SpeakerFacts.Fact speaker = SpeakerFacts.Fact.NOT_TRAINED;
+        boolean templateFallback;
+        Double inferenceMs;
+        String handoverPath = "none";
+        boolean fallback;
+        boolean lockedAtDetection;
+        boolean cancelled;
+        boolean microphoneFailure;
+        boolean healthy;
+        boolean resumed;
+        String error;
+
+        boolean matched() { return word != null; }
+    }
+
+    private static final int SETTLE_MS = 150;
+    private static final long RESULT_WAIT_MS = 1500L;
+    private static final int TEMPLATE_NONE = -1, TEMPLATE_SPEAKER_REJECTED = -2;
+
+    private final File modelDir;
+    private final WakeAudioSource source;
+    private final WakeStore store;
+    private final List<WakeStore.WakeWord> words;
+    private final WakeStore.Settings settings;
+    private final Map<String,String> dictionary;
+    private final WakeSpeech.Factory speech;
+    private final LockedState locked;
+    private final boolean resumed;
+    private final String language;
+    private volatile boolean cancelled;
+
+    private final Object speechLock = new Object();
+    private String speechResult, speechPartial, speechError;
+    private boolean speechEnded;
+
+    WakePipeline(File modelDir, WakeAudioSource source, WakeStore store,
+            List<WakeStore.WakeWord> words, WakeStore.Settings settings,
+            Map<String,String> dictionary, WakeSpeech.Factory speech,
+            LockedState locked, boolean resumed, String language) {
+        this.modelDir = modelDir;
+        this.source = source;
+        this.store = store;
+        this.words = new ArrayList<>();
+        if (words != null) for (WakeStore.WakeWord w : words) if (w != null) this.words.add(w.copy());
+        this.settings = settings == null ? new WakeStore.Settings() : settings.copy();
+        this.dictionary = dictionary;
+        this.speech = speech;
+        this.locked = locked;
+        this.resumed = resumed;
+        this.language = language == null || language.isEmpty() ? Voice.DEFAULT_LANGUAGE : language;
+    }
+
+    void cancel() {
+        cancelled = true;
+        synchronized (speechLock) { speechLock.notifyAll(); }
+        try { source.close(); } catch (RuntimeException ignored) {}
+    }
+
+    private static long nowMs() { return System.nanoTime() / 1000000L; }
+
+    private static String message(Throwable e, String fallback) {
+        return e == null || e.getMessage() == null ? fallback : e.getMessage();
+    }
+
+    static int routeIndex(String key) {
+        try {
+            String[] parts = key.split("_");
+            if (parts.length == 3 && "ROUTE".equals(parts[0])) return Integer.parseInt(parts[1]);
+        } catch (RuntimeException ignored) {}
+        return -1;
+    }
+
+    static int aliasIndex(String key) {
+        try {
+            String[] parts = key.split("_");
+            if (parts.length == 3 && "ROUTE".equals(parts[0]) && parts[2].startsWith("A"))
+                return Integer.parseInt(parts[2].substring(1));
+        } catch (RuntimeException ignored) {}
+        return 0;
+    }
+
+    private static short[] historySnapshot(short[] ring, int pos, long total) {
+        int size = (int) Math.min(total, ring.length);
+        short[] out = new short[size];
+        int start = (pos - size + ring.length) % ring.length;
+        for (int i = 0; i < size; i++) out[i] = ring[(start + i) % ring.length];
+        return out;
+    }
+
+    private String aliasFor(WakeStore.WakeWord word, String key) {
+        try {
+            List<String> expanded = KeywordPhrases.expand(word.phrase, word.variants, word.aliases);
+            int index = aliasIndex(key);
+            return index >= 0 && index < expanded.size() ? expanded.get(index) : word.phrase;
+        } catch (RuntimeException e) {
+            return word.phrase;
+        }
+    }
+
+    private float keywordThreshold(WakeStore.WakeWord word, boolean personalized) {
+        return personalized ? WakeStore.PERSONAL_CANDIDATE_THRESHOLD : KwsFactory.threshold(settings.sensitivity);
+    }
+
+    private void recordMatch(WakeStore.WakeWord word, String key, Double timing, boolean testMatch,
+            boolean templateFallback, boolean personalized) {
+        float threshold = keywordThreshold(word, personalized);
+        String detail = ScoreText.match(testMatch, templateFallback, threshold, personalized);
+        store.addDiagnostic("match", detail, word.phrase, aliasFor(word, key), timing, testMatch);
+    }
+
+    private boolean verifyCandidate(WakeStore.WakeWord word, short[] recent) {
+        WakeStore.Personalization profile = store.personalization(word.id);
+        if (profile == null || !profile.eligible()) return true;
+        long start = System.nanoTime();
+        try {
+            WakeTemplate template = WakeTemplate.fromPcm(recent);
+            WakeVerifier.Decision decision = WakeVerifier.verify(template, profile.positives, profile.negatives, profile.threshold);
+            double ms = (System.nanoTime() - start) / 1000000.0;
+            store.addDiagnostic("personalization",
+                ScoreText.decision(decision) + " · " + String.format(Locale.US, "%.1f", ms) + " ms",
+                word.phrase, null, null);
+            return decision.accepted;
+        } catch (IllegalArgumentException e) {
+            double ms = (System.nanoTime() - start) / 1000000.0;
+            store.addDiagnostic("personalization",
+                "Rejected · " + e.getMessage() + " · " + String.format(Locale.US, "%.1f", ms) + " ms",
+                word.phrase, null, null);
+            return false;
+        }
+    }
+
+    private boolean verifySpeaker(WakeStore.WakeWord word, short[] recent, SpeakerVerifier verifier) {
+        if (word == null) return true;
+        if (!word.ownerOnly()) return true;
+        if (verifier == null) {
+            store.addDiagnostic("speaker", "Rejected · owner profile or speaker model unavailable", word.phrase, null, null);
+            return false;
+        }
+        SpeakerVerifier.Result result = verifier.verify(recent);
+        String detail = ScoreText.speaker(result.accepted, result.reason, result.similarity, result.threshold, result.speechMs);
+        store.addDiagnostic("speaker", detail, word.phrase, null, null);
+        return result.accepted;
+    }
+
+    private int templateCandidate(short[] recent, SpeakerVerifier verifier) {
+        WakeTemplate candidate;
+        try { candidate = WakeTemplate.fromPcm(recent); }
+        catch (IllegalArgumentException e) { return TEMPLATE_NONE; }
+        int best = -1;
+        float bestRatio = Float.MAX_VALUE;
+        WakeVerifier.Decision bestDecision = null;
+        for (int i = 0; i < words.size(); i++) {
+            WakeStore.WakeWord word = words.get(i);
+            if (!word.personal || !store.personalizationEligible(word.id)) continue;
+            WakeStore.Personalization profile = store.personalization(word.id);
+            if (profile == null) continue;
+            WakeVerifier.Decision decision = WakeVerifier.verify(candidate, profile.positives, profile.negatives, profile.threshold);
+            if (!decision.accepted) continue;
+            float ratio = decision.positiveDistance / Math.max(0.05f, profile.threshold);
+            if (ratio < bestRatio) {
+                bestRatio = ratio;
+                best = i;
+                bestDecision = decision;
+            }
+        }
+        if (best < 0 || bestDecision == null) return TEMPLATE_NONE;
+        WakeStore.WakeWord word = words.get(best);
+        if (!verifySpeaker(word, recent, verifier)) return TEMPLATE_SPEAKER_REJECTED;
+        store.addDiagnostic("personalization",
+            ScoreText.templateFallback(bestDecision.positiveDistance, bestDecision.threshold),
+            word.phrase, null, null);
+        return best;
+    }
+
+    private SpeakerFacts.Fact commandFact(boolean hasProfile, SpeakerProfile profile, boolean profileReady,
+            boolean modelAvailable, SpeakerVerifier verifier, short[] commandAudio) {
+        if (!hasProfile) return SpeakerFacts.Fact.NOT_TRAINED;
+        if (profile == null || !profileReady || !modelAvailable || verifier == null) return SpeakerFacts.Fact.MISMATCH;
+        try {
+            SpeakerVerifier.Result result = verifier.verify(commandAudio);
+            return SpeakerFacts.classify(profile, true, result.speechMs, result.accepted, false);
+        } catch (Throwable e) {
+            return SpeakerFacts.Fact.MISMATCH;
+        }
+    }
+
+    private static boolean frameSpeech(Vad vad, float[] frame) {
+        if (vad != null) {
+            try { return vad.compute(frame) >= 0.5f; }
+            catch (Exception | LinkageError ignored) {}
+        }
+        double sum = 0;
+        for (float v : frame) sum += (double) v * v;
+        return Math.sqrt(sum / frame.length) >= 0.008f;
+    }
+
+    private static void append(short[] target, int length, short[] source, int count) {
+        int copy = Math.min(count, target.length - length);
+        if (copy > 0) System.arraycopy(source, 0, target, length, copy);
+    }
+
+    Result run() {
+        Result result = new Result();
+        result.resumed = resumed;
+        KeywordSpotter kws = null;
+        OnlineStream stream = null;
+        Vad vad = null;
+        SpeakerVerifier verifier = null;
+        SpeakerProfile speakerProfile = null;
+        boolean hasProfile = false, profileReady = false, modelAvailable = false;
+        boolean healthy = false;
+        WakeSpeech.Session session = null;
+        try {
+            if (cancelled) { result.cancelled = true; return result; }
+            if (words.isEmpty()) { result.error = "Add at least one wake word."; return result; }
+            String keywords;
+            try { keywords = store.keywords(words, dictionary); }
+            catch (IllegalArgumentException e) { result.error = e.getMessage(); return result; }
+
+            hasProfile = store.hasSpeakerProfile();
+            speakerProfile = store.speakerProfile();
+            profileReady = speakerProfile != null && speakerProfile.ready();
+            if (profileReady) {
+                try {
+                    verifier = SpeakerVerifier.create(modelDir, speakerProfile);
+                    modelAvailable = true;
+                } catch (Throwable e) {
+                    store.addDiagnostic("speaker", "Speaker model unavailable; command facts fail closed", null, null, null);
+                }
+            } else if (hasProfile) {
+                store.addDiagnostic("speaker", "Speaker profile incomplete or unreadable; command facts fail closed", null, null, null);
+            }
+
+            boolean hasFallback = false;
+            for (WakeStore.WakeWord word : words) if (word.personal && store.personalizationEligible(word.id)) { hasFallback = true; break; }
+
+            try {
+                kws = KwsFactory.create(modelDir, keywords, settings.sensitivity);
+                stream = kws.createStream("");
+            } catch (Throwable e) {
+                result.error = message(e, "Could not start keyword engine");
+                return result;
+            }
+            if (settings.vad) {
+                try { vad = KwsFactory.createVad(modelDir); }
+                catch (Exception | LinkageError e) {
+                    store.addDiagnostic("error", "VAD initialization failed; using continuous recognition", null, null, null);
+                }
+            }
+
+            SpeechGate gate = new SpeechGate();
+            FallbackGate segmentGate = new FallbackGate();
+            short[] pcm = new short[SpeechGate.FRAME];
+            float[] frame = new float[SpeechGate.FRAME];
+            int filled = 0;
+            short[] history = new short[AudioFeatures.SAMPLE_RATE * 5 / 2];
+            int historyPos = 0;
+            long historyTotal = 0;
+            long started = nowMs();
+            long lastKwsAccept = -1;
+            WakeStore.WakeWord matchedWord = null;
+            String matchedKey = null;
+            Double matchMs = null;
+            boolean templateFallback = false;
+
+            while (!cancelled && matchedWord == null) {
+                int n;
+                try {
+                    n = source.read(pcm, 0, pcm.length);
+                } catch (IOException e) {
+                    if (cancelled) break;
+                    result.microphoneFailure = source.microphone();
+                    result.error = message(e, "Audio read error");
+                    break;
+                }
+                if (n < 0) break;
+                if (n == 0) continue;
+                if (!healthy && MicrophoneRetryPolicy.healthy(nowMs() - started, 0)) healthy = true;
+                for (int i = 0; i < n && !cancelled && matchedWord == null; i++) {
+                    short raw = pcm[i];
+                    history[historyPos] = raw;
+                    historyPos = (historyPos + 1) % history.length;
+                    historyTotal++;
+                    frame[filled++] = raw / 32768f;
+                    if (filled < frame.length) continue;
+                    filled = 0;
+                    if (!healthy && MicrophoneRetryPolicy.healthy(nowMs() - started, frame.length)) healthy = true;
+                    SpeechGate.Result batch;
+                    if (vad == null) batch = new SpeechGate.Result(Collections.singletonList(frame), false);
+                    else {
+                        try { batch = gate.accept(frame, vad.compute(frame) >= 0.5f); }
+                        catch (Exception | LinkageError e) {
+                            try { vad.release(); } catch (Throwable ignored) {}
+                            vad = null;
+                            try { kws.reset(stream); } catch (RuntimeException ignored) {}
+                            store.addDiagnostic("error", "VAD failed; using continuous recognition", null, null, null);
+                            batch = new SpeechGate.Result(Collections.singletonList(frame), false);
+                        }
+                    }
+                    for (float[] samples : batch.frames) {
+                        if (cancelled || matchedWord != null) break;
+                        stream.acceptWaveform(samples, AudioFeatures.SAMPLE_RATE);
+                        while (!cancelled && kws.isReady(stream)) {
+                            long t = nowMs();
+                            kws.decode(stream);
+                            String key = kws.getResult(stream).getKeyword();
+                            double elapsed = nowMs() - t;
+                            if (key == null || key.isEmpty()) continue;
+                            int keyRoute = routeIndex(key);
+                            WakeStore.WakeWord keyWord = keyRoute >= 0 && keyRoute < words.size() ? words.get(keyRoute) : null;
+                            boolean personal = keyWord != null && keyWord.personal && store.personalizationEligible(keyWord.id);
+                            boolean needAudio = personal || (keyWord != null && keyWord.ownerOnly());
+                            short[] recent = needAudio ? historySnapshot(history, historyPos, historyTotal) : null;
+                            if (personal && !verifyCandidate(keyWord, recent)) {
+                                if (keyWord.ownerOnly()) {
+                                    segmentGate.speakerRejected();
+                                    historyPos = 0; historyTotal = 0;
+                                }
+                                kws.reset(stream);
+                                break;
+                            }
+                            if (!verifySpeaker(keyWord, recent, verifier)) {
+                                segmentGate.speakerRejected();
+                                historyPos = 0; historyTotal = 0;
+                                kws.reset(stream);
+                                break;
+                            }
+                            if (settings.testMode) {
+                                lastKwsAccept = nowMs();
+                                if (keyWord != null) recordMatch(keyWord, key, elapsed, true, false, personal);
+                                kws.reset(stream);
+                                segmentGate.reset();
+                                break;
+                            }
+                            if (keyWord != null) {
+                                matchedWord = keyWord;
+                                matchedKey = key;
+                                matchMs = elapsed;
+                                templateFallback = false;
+                                break;
+                            }
+                            kws.reset(stream);
+                            break;
+                        }
+                        if (matchedWord != null) break;
+                    }
+                    if (matchedWord != null) break;
+                    boolean segmentEnded = segmentGate.accept(frame);
+                    boolean allowFallback = hasFallback && (lastKwsAccept < 0 || nowMs() - lastKwsAccept > 1000);
+                    if (segmentEnded && allowFallback) {
+                        short[] recent = historySnapshot(history, historyPos, historyTotal);
+                        int templateRoute = templateCandidate(recent, verifier);
+                        if (templateRoute == TEMPLATE_SPEAKER_REJECTED) {
+                            historyPos = 0; historyTotal = 0;
+                        } else if (templateRoute >= 0) {
+                            WakeStore.WakeWord word = words.get(templateRoute);
+                            String templateKey = "ROUTE_" + templateRoute + "_A0";
+                            if (settings.testMode) {
+                                // recordMatch uses the configured threshold and marks this as a test match.
+                                recordMatch(word, templateKey, null, true, true, word.personal);
+                            } else {
+                                matchedWord = word;
+                                matchedKey = templateKey;
+                                matchMs = null;
+                                templateFallback = true;
+                            }
+                        }
+                    }
+                    if (batch.reset && matchedWord == null) kws.reset(stream);
+                }
+            }
+            result.healthy = healthy;
+            if (cancelled) { result.cancelled = true; return result; }
+            if (result.error != null) return result;
+            if (matchedWord == null) return result;
+
+            boolean personalized = matchedWord.personal && store.personalizationEligible(matchedWord.id);
+            recordMatch(matchedWord, matchedKey, matchMs, false, templateFallback, personalized);
+            result.word = matchedWord;
+            result.inferenceMs = matchMs;
+            result.templateFallback = templateFallback;
+            result.lockedAtDetection = locked != null && locked.isLocked();
+
+            if (speech == null || !speech.available()) {
+                result.handoverPath = "fallback";
+                result.fallback = true;
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, new short[0]);
+                store.addDiagnostic("handover", "Fallback · " + (speech == null ? "speech recognition unavailable" : speech.unavailableReason()),
+                    matchedWord.phrase, null, null);
+                return result;
+            }
+
+            synchronized (speechLock) {
+                speechResult = null; speechPartial = null; speechError = null; speechEnded = false;
+            }
+            final Object speechDone = speechLock;
+            try {
+                session = speech.start(language, new WakeSpeech.Listener() {
+                    public void onPartial(String text) {
+                        synchronized (speechDone) { speechPartial = text == null ? "" : text; speechDone.notifyAll(); }
+                    }
+                    public void onResult(String text) {
+                        synchronized (speechDone) { speechResult = text == null ? "" : text; speechDone.notifyAll(); }
+                    }
+                    public void onError(int code, String text) {
+                        synchronized (speechDone) { speechError = text == null ? ("Speech error " + code) : text; speechDone.notifyAll(); }
+                    }
+                    public void onEndOfSpeech() {
+                        synchronized (speechDone) { speechEnded = true; speechDone.notifyAll(); }
+                    }
+                });
+            } catch (RuntimeException e) {
+                session = null;
+            }
+            if (session == null) {
+                result.handoverPath = "fallback";
+                result.fallback = true;
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, new short[0]);
+                store.addDiagnostic("handover", "Fallback · speech injection could not start", matchedWord.phrase, null, null);
+                return result;
+            }
+
+            short[] buffered = historySnapshot(history, historyPos, historyTotal);
+            session.feed(buffered, 0, buffered.length);
+
+            long startedHandover = nowMs();
+            WakeHandover.Endpoint endpoint = new WakeHandover.Endpoint(startedHandover);
+            short[] live = new short[SpeechGate.FRAME];
+            float[] hframe = new float[SpeechGate.FRAME];
+            int hfill = 0;
+            short[] commandAudio = new short[AudioFeatures.SAMPLE_RATE * (WakeHandover.HARD_CAP_MS + 2500) / 1000];
+            int commandLen = 0;
+            String command = null;
+            boolean resultSeen = false, sessionFinished = false, fallback = false;
+            int endState = 0;
+
+            while (!cancelled) {
+                synchronized (speechLock) {
+                    if (speechError != null && speechResult == null) { fallback = true; break; }
+                    if (speechResult != null && !resultSeen) {
+                        resultSeen = true;
+                        String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord);
+                        if (candidate != null) { command = candidate; break; }
+                    }
+                    if (speechEnded && !sessionFinished) {
+                        session.finish();
+                        sessionFinished = true;
+                    }
+                }
+                int n;
+                try { n = source.read(live, 0, live.length); }
+                catch (IOException e) {
+                    if (cancelled) break;
+                    result.microphoneFailure = source.microphone();
+                    result.error = message(e, "Audio read error");
+                    break;
+                }
+                if (n < 0) {
+                    if (!sessionFinished) { session.finish(); sessionFinished = true; }
+                    break;
+                }
+                if (n == 0) continue;
+                append(commandAudio, commandLen, live, n);
+                commandLen = Math.min(commandAudio.length, commandLen + n);
+                session.feed(live, 0, n);
+                long now = nowMs();
+                for (int i = 0; i < n; i++) {
+                    hframe[hfill++] = live[i] / 32768f;
+                    if (hfill < hframe.length) continue;
+                    hfill = 0;
+                    boolean speechFrame = now - startedHandover >= SETTLE_MS && frameSpeech(vad, hframe);
+                    int state = endpoint.update(speechFrame, now);
+                    if (state != 0) { endState = state; break; }
+                }
+                if (endState != 0) {
+                    if (!sessionFinished) { session.finish(); sessionFinished = true; }
+                    break;
+                }
+                if (resultSeen) {
+                    synchronized (speechLock) {
+                        if (speechError != null && speechResult == null) { fallback = true; break; }
+                    }
+                    if (now - startedHandover >= WakeHandover.IDLE_WAIT_MS) { endState = 2; break; }
+                }
+            }
+
+            if (cancelled) {
+                session.cancel();
+                result.cancelled = true;
+                return result;
+            }
+            if (result.error != null) {
+                session.cancel();
+                return result;
+            }
+            if (fallback) {
+                session.cancel();
+                result.handoverPath = "fallback";
+                result.fallback = true;
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, new short[0]);
+                synchronized (speechLock) {
+                    store.addDiagnostic("handover", "Fallback · recognizer error: " + (speechError == null ? "unavailable" : speechError),
+                        matchedWord.phrase, null, null);
+                }
+                return result;
+            }
+            if (command == null) {
+                long waitUntil = nowMs() + RESULT_WAIT_MS;
+                synchronized (speechLock) {
+                    while (!cancelled && speechResult == null && speechError == null && nowMs() < waitUntil) {
+                        try { speechLock.wait(Math.min(50L, Math.max(1L, waitUntil - nowMs()))); }
+                        catch (InterruptedException e) { break; }
+                    }
+                }
+            }
+            if (cancelled) {
+                session.cancel();
+                result.cancelled = true;
+                return result;
+            }
+            if (command == null) {
+                synchronized (speechLock) {
+                    if (speechResult != null) command = WakeHandover.stripWakePhrase(speechResult, matchedWord);
+                    else if (speechPartial != null) command = WakeHandover.stripWakePhrase(speechPartial, matchedWord);
+                }
+            }
+
+            // If no command came out, keep listening on the same stream for a few seconds before falling back.
+            if (command == null && nowMs() - startedHandover < WakeHandover.IDLE_WAIT_MS) {
+                long until = startedHandover + WakeHandover.IDLE_WAIT_MS;
+                while (!cancelled && nowMs() < until) {
+                    int n;
+                    try { n = source.read(live, 0, live.length); }
+                    catch (IOException e) { break; }
+                    if (n < 0) break;
+                    if (n <= 0) continue;
+                    append(commandAudio, commandLen, live, n);
+                    commandLen = Math.min(commandAudio.length, commandLen + n);
+                    session.feed(live, 0, n);
+                    synchronized (speechLock) {
+                        if (speechResult != null) {
+                            String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord);
+                            if (candidate != null) { command = candidate; break; }
+                        }
+                    }
+                }
+            }
+            session.cancel();
+            if (cancelled) { result.cancelled = true; return result; }
+
+            short[] captured = Arrays.copyOf(commandAudio, Math.max(0, Math.min(commandLen, commandAudio.length)));
+            result.command = command;
+            result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, command == null ? new short[0] : captured);
+            if (command != null) result.handoverPath = "injected";
+            else if (endState == 2) result.handoverPath = "injected-idle";
+            else if (endState != 0) result.handoverPath = "injected-" + WakeHandover.Endpoint.name(endState);
+            else result.handoverPath = "injected-no-command";
+            store.addDiagnostic("handover", "Injected audio · " + (command == null ? "no command" : "command")
+                + (endState == 0 ? "" : " · " + WakeHandover.Endpoint.name(endState)),
+                matchedWord.phrase, null, null);
+            return result;
+        } catch (Throwable e) {
+            result.error = message(e, e.getClass().getSimpleName());
+            if (session != null) { try { session.cancel(); } catch (Throwable ignored) {} }
+            return result;
+        } finally {
+            if (session != null) { try { session.cancel(); } catch (Throwable ignored) {} }
+            if (vad != null) { try { vad.release(); } catch (Throwable ignored) {} }
+            if (stream != null) { try { stream.release(); } catch (Throwable ignored) {} }
+            if (kws != null) { try { kws.release(); } catch (Throwable ignored) {} }
+            if (verifier != null) { try { verifier.release(); } catch (Throwable ignored) {} }
+            try { source.close(); } catch (RuntimeException ignored) {}
+        }
+    }
+}

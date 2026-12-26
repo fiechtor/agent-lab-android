@@ -498,6 +498,7 @@ public class WakeStoreTest {
         MapBytes corrupt = new MapBytes();
         corrupt.map.put("wake.speaker", "not json");
         check(new WakeStore(corrupt).speakerProfile() == null, "corrupt speaker JSON ignored");
+        check(new WakeStore(corrupt).hasSpeakerProfile(), "corrupt speaker record still counts as existing");
         LinkedHashMap<String,Object> bad = new LinkedHashMap<>();
         bad.put("version", 2);
         bad.put("model", SpeakerProfile.MODEL);
