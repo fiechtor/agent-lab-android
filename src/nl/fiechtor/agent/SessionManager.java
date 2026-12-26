@@ -62,7 +62,7 @@ final class SessionManager {
     private final HashSet<String> closingKeys = new HashSet<>();
     private final HashMap<String,Thread> closingThreads = new HashMap<>();
     private final HashMap<String,ArrayList<SessionRuntime>> deferredStarts = new HashMap<>();
-    private boolean tickerRunning;
+    private boolean tickerRunning, routedMaterialized;
     private final Runnable ticker = new Runnable() {
         public void run() {
             ArrayList<SessionRuntime> list = new ArrayList<>(runtimes.values());
@@ -87,8 +87,8 @@ final class SessionManager {
         if (app == null) {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
-            materializeAllRouted();
         }
+        ensureRoutedMaterialized();
         ensureTimed(context);
         if (this.store == null || !storeLoaded) {
             this.store = store;
@@ -284,6 +284,12 @@ final class SessionManager {
     File sessionDirFor(String profileId) { return sessionDir(profileId); }
 
     private File workspaceDir(String profileId) { return new File(profileDir(profileId), "workspace"); }
+
+    private void ensureRoutedMaterialized() {
+        if (routedMaterialized || app == null) return;
+        routedMaterialized = true;
+        materializeAllRouted();
+    }
 
     // App start after a kill: a routed-only session lives in its app-side journal, not yet
     // in a Pi JSONL file. Materialize every pending journal so it is listed and can be resumed.
