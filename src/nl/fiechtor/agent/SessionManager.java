@@ -426,6 +426,7 @@ final class SessionManager {
         Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
+        config.providerFields.putAll(provider.fields);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
         if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
         if (skills != null) {

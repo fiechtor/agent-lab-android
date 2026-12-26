@@ -57,6 +57,39 @@ with tempfile.TemporaryDirectory() as tmp:
     fixed=json.loads(subprocess.check_output(auth,cwd=tmp,env=env,text=True))
     assert fixed["status"]=="ready" and fixed["credentials"]=="dummy",fixed
     print("PASS: original configuration resolved literal key; corrected configuration resolves actual key.")
+    # A built-in provider gets its key in memory from the auth extension without auth.json.
+    lab_models=(path/"models.json").read_text()
+    (path/"models.json").write_text(json.dumps({"providers":{"openrouter":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1"}}}))
+    auth_headers.clear()
+    ext_probe=[str(executable),"--mode","json","--print","--no-session","--provider","openrouter",
+        "--model","openai/gpt-4.1-mini","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Connectivity check.","Reply OK."]
+    ext_env=dict(env,AGENT_LAB_KEY="dummy",AGENT_LAB_PROVIDER="openrouter",PI_OFFLINE="1")
+    ext_run=subprocess.run(ext_probe,cwd=tmp,env=ext_env,text=True,capture_output=True,timeout=45)
+    assert ext_run.returncode==0 and auth_headers and all(h=="Bearer dummy" for h in auth_headers),(ext_run.stdout,ext_run.stderr,auth_headers)
+    (path/"models.json").write_text(lab_models)
+    auth_headers.clear()
+    print("PASS: auth extension gives a built-in provider its in-memory key with no auth.json.")
+    # Normal sessions clear PI_OFFLINE after startup so grep/find tools can download; catalog calls keep it.
+    (path/"checkenv.js").write_text("export default function(pi){pi.on(\"session_start\",()=>console.error(\"CHECK_ENV=\"+String(process.env.PI_OFFLINE)));}\n")
+    def session_env(session):
+        e=dict(env,PI_OFFLINE="1")
+        if session is None: e.pop("AGENT_LAB_SESSION",None)
+        else: e["AGENT_LAB_SESSION"]=session
+        p=subprocess.Popen([str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+            "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+            "-e",str(root/"assets/auth.js"),"-e",str(path/"checkenv.js")],cwd=tmp,env=e,text=True,
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try: line=p.stderr.readline().strip()
+        finally:
+            p.terminate()
+            try: p.wait(timeout=10)
+            except subprocess.TimeoutExpired: p.kill()
+        return line
+    session_line=session_env("1"); catalog_line=session_env(None)
+    assert session_line=="CHECK_ENV=undefined",session_line
+    assert catalog_line=="CHECK_ENV=1",catalog_line
+    print("PASS: normal sessions clear PI_OFFLINE after startup; catalog engines keep it.")
     probe=[str(executable),"--mode","json","--print","--no-session","--provider","lab","--model","test-model","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files","--system-prompt","This is a connectivity check. Reply with OK only.","Reply OK."]
     test=subprocess.run(probe,cwd=tmp,env=env,text=True,capture_output=True,timeout=45)
     events=[json.loads(line) for line in test.stdout.splitlines() if line.startswith("{")]
@@ -899,10 +932,10 @@ export default function (pi) {
     target.shutdown();redirect.shutdown()
     print("PASS: the engine drops Authorization on a redirect to another origin.")
     # Thinking level: models.json, settings.json and --thinking mirror EngineFiles and Engine.start.
-    # "off" must send no reasoning field at all; every other level is sent unclamped.
+    # Custom models are always marked reasoning with off mapped to "none", so off sends the
+    # provider's off value explicitly; every other level is sent unclamped.
     def thinking_request(level,openrouter,extra):
-        model={"id":"test-model"}
-        if level!="off": model.update(reasoning=True,thinkingLevelMap={"xhigh":"xhigh","max":"max"})
+        model={"id":"test-model","reasoning":True,"thinkingLevelMap":{"off":"none","xhigh":"xhigh","max":"max"}}
         # The engine picks OpenRouter's request format from its URL; this fake needs to be told.
         if openrouter: model["compat"]={"thinkingFormat":"openrouter"}
         (path/"models.json").write_text(json.dumps({"providers":{"lab":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"$AGENT_LAB_KEY","authHeader":True,"models":[model]}}}))
@@ -910,10 +943,11 @@ export default function (pi) {
         calls.clear()
         run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model","--thinking",level,
             "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
-            "--system-prompt","Reply OK.",*extra,"Reply OK."],cwd=tmp,env=env,text=True,capture_output=True,timeout=60)
+            "-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.",*extra,"Reply OK."],
+            cwd=tmp,env=dict(env,AGENT_LAB_THINKING=level),text=True,capture_output=True,timeout=60)
         assert run.returncode==0 and len(calls)==1,(level,run.stdout,run.stderr)
         sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking")}
-        want={} if level=="off" else {"reasoning":{"effort":level}} if openrouter else {"reasoning_effort":level}
+        want={"reasoning":{"effort":"none" if level=="off" else level}} if openrouter else {"reasoning_effort":"none" if level=="off" else level}
         assert sent==want,(level,openrouter,extra,sent)
         if level=="off": assert calls[0]["messages"][0]["role"]=="system",calls[0]["messages"][0]
     for openrouter in (False,True):
@@ -924,5 +958,52 @@ export default function (pi) {
         saved_at=["--session-dir",str(path/f"sessions-{first}-{then}")]
         thinking_request(first,True,saved_at)
         thinking_request(then,True,saved_at+["--continue"])
-    print("PASS: the provider gets no reasoning field for off and the chosen level otherwise, also in a resumed session.")
+    print("PASS: thinking off sends the provider's off value (none) and the chosen level otherwise, also in a resumed session.")
+    # Saved off on a model with no real off value (or an unlisted model) sends no reasoning setting.
+    def off_no_reasoning(provider,model_id):
+        provider_config={"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True}
+        if provider=="lab":
+            provider_config={"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions",
+                "apiKey":"$AGENT_LAB_KEY","authHeader":True,"models":[{"id":"test-model","reasoning":True,
+                "thinkingLevelMap":{"off":None,"minimal":None,"low":None,"medium":None,"high":None,"max":"max"}}]}
+        (path/"models.json").write_text(json.dumps({"providers":{provider:provider_config}}))
+        calls.clear()
+        run=subprocess.run([str(executable),"--mode","json","--print","--provider",provider,"--model",model_id,
+            "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+            "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+            cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+        assert run.returncode==0 and len(calls)==1,(provider,model_id,run.stdout,run.stderr,calls)
+        sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking","output_config")}
+        assert not sent,(provider,model_id,sent,calls[0])
+        assert calls[0].get("model")==model_id,calls[0].get("model")
+    off_no_reasoning("lab","test-model")
+    (path/"models.json").write_text(json.dumps({"providers":{
+        "opencode-go":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True},
+        "openrouter":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True}}}))
+    for provider,model_id in (("opencode-go","kimi-k3"),("openrouter","not-a-listed-model"),("opencode-go","not-a-listed-model")):
+        off_no_reasoning(provider,model_id)
+    print("PASS: saved off with no real off value or an unlisted model sends no reasoning setting.")
+    # A listed model with no off key still gets Pi's own off setting (not stripped).
+    calls.clear()
+    run=subprocess.run([str(executable),"--mode","json","--print","--provider","opencode-go","--model","deepseek-v4-pro",
+        "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+        cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+    assert run.returncode==0 and len(calls)==1,(run.stdout,run.stderr,calls)
+    assert calls[0].get("thinking")=={"type":"disabled"},calls[0]
+    assert "reasoning_effort" not in calls[0],calls[0]
+    print("PASS: a listed model with no off key keeps Pi's off setting.")
+    # Custom models from models.json count as listed, so their off setting is kept too.
+    lab={"id":"test-model","reasoning":True,"compat":{"thinkingFormat":"openrouter"}}
+    (path/"models.json").write_text(json.dumps({"providers":{"lab":{
+        "baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"$AGENT_LAB_KEY",
+        "authHeader":True,"models":[lab]}}}))
+    calls.clear()
+    run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model",
+        "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+        cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+    assert run.returncode==0 and len(calls)==1,(run.stdout,run.stderr,calls)
+    assert calls[0].get("reasoning")=={"effort":"none"},calls[0]
+    print("PASS: a Custom models.json model counts as listed and keeps its off setting.")
 server.shutdown()

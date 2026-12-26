@@ -393,8 +393,9 @@ final class SessionRuntime {
         }
         final Store.Provider decisionProvider = store.decisionProvider();
         final String decisionModel = store.decisionModel;
-        if (decisionProvider == null || decisionProvider.keyError || decisionProvider.base == null
-                || decisionProvider.key == null) {
+        final String decisionBase = decisionProvider == null ? "" : decisionProvider.decisionBase();
+        if (decisionProvider == null || decisionProvider.keyError || !decisionProvider.decisionAllowed()
+                || decisionBase == null || decisionBase.isEmpty() || decisionProvider.key == null) {
             fallbackOnMain(req, "decision_provider_unavailable");
             return;
         }
@@ -404,11 +405,13 @@ final class SessionRuntime {
         }
         final Store.Provider extractionProvider = store.extractionProvider();
         final String extractionModel = store.extractionModel;
+        final String extractionBase = extractionProvider == null ? "" : extractionProvider.decisionBase();
         final boolean hasExtraction = extractionProvider != null && !extractionProvider.keyError
-            && extractionProvider.base != null && extractionProvider.key != null
+            && extractionProvider.decisionAllowed()
+            && extractionBase != null && !extractionBase.isEmpty() && extractionProvider.key != null
             && extractionModel != null && !extractionModel.trim().isEmpty();
-        final String decBase = decisionProvider.base, decKey = decisionProvider.key;
-        final String extBase = hasExtraction ? extractionProvider.base : null;
+        final String decBase = decisionBase, decKey = decisionProvider.key;
+        final String extBase = hasExtraction ? extractionBase : null;
         final String extKey = hasExtraction ? extractionProvider.key : null;
         final String serverUrl = server.url;
         final LinkedHashMap<String,String> serverHeaders = new LinkedHashMap<>(server.headers);

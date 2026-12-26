@@ -54,6 +54,11 @@ public class MainActivity extends Activity {
     Store store;
     SessionManager sessions;
     SessionRuntime runtime;
+    interface ModelPick { void picked(String modelId, List<String> thinkingLevels); }
+    interface ModelsLoaded { void done(List<ModelCatalog.Model> models, String error); }
+    private List<ModelCatalog.Provider> engineProviderList;
+    private final HashMap<String,List<ModelCatalog.Model>> modelCache = new HashMap<>();
+    private Engine catalogEngine;
     private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
     private String currentSessionPath="";
@@ -812,10 +817,20 @@ public class MainActivity extends Activity {
         send.setVisibility(active?View.GONE:View.VISIBLE);stop.setVisibility(active?View.VISIBLE:View.GONE);
         send.setAlpha(runtime!=null&&runtime.ready?1f:.5f);
     }
+    private String profileNotReadyReason(Store.Profile p){
+        if(p==null)return "Add a profile first.";
+        Store.Provider provider=store.providerFor(p);
+        if(provider==null)return "Choose a provider for "+p.name+".";
+        if(provider.keyError)return "The key for "+provider.label()+" is unavailable. Update the provider in Settings.";
+        if(p.model==null||p.model.isEmpty())return "Choose a model for "+p.name+".";
+        return "This profile is not ready. Check its provider and model in Settings.";
+    }
     private void sendPrompt(){
         Store.Profile active=store.activeProfile();
         if(runtime==null||runtime.closed){
-            if(!sessions.canConfigure(active==null?"":active.id)){showSettings();return;}
+            if(!sessions.canConfigure(active==null?"":active.id)){
+                toast(profileNotReadyReason(active));showSettings();return;
+            }
             openCurrentSelection();
             if(runtime==null){showSettings();return;}
             showChat();
@@ -979,17 +994,18 @@ public class MainActivity extends Activity {
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Settings",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         form.addView(text("Inference",24,WHITE,true));space(form,5);
-        form.addView(text("OpenAI-compatible APIs. Providers hold the endpoint and key; profiles choose a provider and model.",14,MUTED,false));space(form,18);
+        form.addView(text("Built-in providers from the bundled engine, or a Custom HTTPS endpoint. Keys stay in the Android Keystore; profiles choose a provider and model.",14,MUTED,false));space(form,18);
         form.addView(heading("Providers"));
         if(store.providers.isEmpty()){form.addView(text("No providers yet.",14,MUTED,false));space(form,10);}
         else for(Store.Provider p:store.providers){
             LinearLayout c=card();
-            c.addView(text(p.preset,16,WHITE,true));space(c,4);
-            TextView sub=text(p.base+(p.keyError?" · Key unavailable":""),12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
-            c.setOnClickListener(v->showProviderForm(p.id));
+            c.addView(text(p.label(),16,WHITE,true));space(c,4);
+            String subText=p.keyError?"Key unavailable":(p.custom()?"Custom endpoint":"API key saved");
+            TextView sub=text(subText,12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
+            c.setOnClickListener(v->showProviderForm(p.id,null));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(c,lp);
         }
-        form.addView(button("Add provider",false,()->showProviderForm(null)));space(form,22);
+        form.addView(button("Add provider",false,this::showAddProvider));space(form,22);
         form.addView(heading("Profiles"));
         if(store.profiles.isEmpty()){form.addView(text("No profiles yet.",14,MUTED,false));space(form,10);}
         else for(Store.Profile p:store.profiles){
@@ -997,7 +1013,7 @@ public class MainActivity extends Activity {
             LinearLayout r=row();pad(r,15,13);r.setBackground(shape(PANEL,LINE,12));
             LinearLayout col=column();
             col.addView(text(p.name,16,WHITE,true));space(col,4);
-            col.addView(text((provider==null?"No provider":provider.preset)+" · "+p.model,12,MUTED,false));
+            col.addView(text((provider==null?"No provider":provider.label())+" · "+(p.model==null||p.model.isEmpty()?"No model":p.model),12,MUTED,false));
             expand(r,col);
             r.setOnClickListener(v->showProfileEditor(p.id));
             boolean builtin=Builder.isBuiltin(p);
@@ -1113,69 +1129,355 @@ public class MainActivity extends Activity {
             })
             .setNegativeButton("Cancel",null).show();
     }
-    private String testModelForProvider(String providerId,String preset){
+    private Engine catalogEngine(){
+        if(catalogEngine==null)catalogEngine=new Engine(this,new Engine.Listener(){
+            public void event(JSONObject e){}
+            public void status(String msg){}
+            public void failure(String msg){}
+            public void skills(SkillCopies copies){}
+            public void extensions(ExtensionCopies copies){}
+        });
+        return catalogEngine;
+    }
+
+    private void loadModels(final Store.Provider provider,final boolean refresh,final String modelHint,final ModelsLoaded callback){
+        if(provider==null){callback.done(null,"Choose a provider.");return;}
+        if(provider.custom()){callback.done(new ArrayList<ModelCatalog.Model>(),null);return;}
+        catalogEngine().listModels(provider.engineId(),provider.base,provider.key,provider.fields,modelHint,refresh,(models,error)->runOnUiThread(()->{
+            if(isDestroyed())return;
+            if(error==null)modelCache.put(provider.id,models);
+            callback.done(models,error);
+        }));
+    }
+
+    private String testModelForProvider(String providerId,String engineId,boolean custom){
         if(providerId!=null){
             Store.Profile active=store.activeProfile();
-            if(active!=null&&providerId.equals(active.providerId))return active.model;
-            for(Store.Profile p:store.profiles)if(providerId.equals(p.providerId))return p.model;
+            if(active!=null&&providerId.equals(active.providerId)&&active.model!=null&&!active.model.isEmpty())return active.model;
+            for(Store.Profile p:store.profiles)
+                if(providerId.equals(p.providerId)&&p.model!=null&&!p.model.isEmpty())return p.model;
+            List<ModelCatalog.Model> cached=modelCache.get(providerId);
+            if(cached!=null&&!cached.isEmpty())return cached.get(0).id;
         }
-        return Store.presetModel(preset);
+        if(custom)return "test-model";
+        if(engineId!=null&&engineProviderList!=null)for(ModelCatalog.Provider info:engineProviderList)
+            if(engineId.equals(info.id)){
+                List<ModelCatalog.Model> visible=ModelCatalog.visibleModels(info);
+                if(!visible.isEmpty())return visible.get(0).id;
+            }
+        return null;
     }
-    private void showProviderForm(String id){
+
+    private void showAddProvider(){
+        if(voice!=null)voice.close();
+        settings=true;base();sessions.setLooking(null);
+        LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Add provider",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
+        ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+        form.addView(text("Provider",24,WHITE,true));space(form,5);
+        form.addView(text("Choose a provider the bundled engine supports, or add a Custom HTTPS endpoint.",14,MUTED,false));space(form,16);
+        EditText search=field(form,"Search providers","Name or id","",false);
+        final TextView status=text("",13,MUTED,false);form.addView(status);space(form,8);
+        final LinearLayout list=column();form.addView(list);
+        final View screen=frame;
+        final Runnable[] render={null};
+        render[0]=()->{
+            if(isDestroyed()||frame!=screen)return;
+            list.removeAllViews();
+            if(engineProviderList==null){status.setTextColor(MUTED);status.setText("Loading providers…");return;}
+            String q=search.getText().toString().trim();
+            int count=0;
+            for(ModelCatalog.Provider info:engineProviderList){
+                if(!info.canSignInWithKey())continue;
+                if(store.findProvider(info.id)!=null)continue;
+                if(!ModelCatalog.matches(info.name+" "+info.id,q))continue;
+                count++;
+                LinearLayout row=column();pad(row,14,11);row.setBackground(shape(PANEL,LINE,10));row.setClickable(true);
+                row.addView(text(info.name,15,WHITE,true));space(row,2);
+                row.addView(text(info.id,12,MUTED,false));
+                row.setOnClickListener(v->showProviderForm(null,info));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(row,lp);
+            }
+            if(ModelCatalog.matches("Custom",q)){
+                count++;
+                LinearLayout row=column();pad(row,14,11);row.setBackground(shape(PANEL,LINE,10));row.setClickable(true);
+                row.addView(text("Custom",15,WHITE,true));space(row,2);
+                row.addView(text("HTTPS OpenAI-compatible endpoint",12,MUTED,false));
+                row.setOnClickListener(v->showProviderForm(null,null));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(row,lp);
+            }
+            status.setTextColor(MUTED);status.setText(count==0?"No matching providers.":"Tap a provider to enter a key.");
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){render[0].run();}
+        });
+        render[0].run();
+        if(engineProviderList==null)catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+            if(isDestroyed()||frame!=screen)return;
+            if(error!=null){status.setTextColor(RED);status.setText(error);return;}
+            engineProviderList=providers;render[0].run();
+        }));
+    }
+
+    void showModelSelector(String title,final Store.Provider provider,String currentModel,boolean typedOnly,final ModelPick callback){
+        if(provider==null){toast("Choose a provider first");return;}
+        if(typedOnly||provider.custom()){
+            String note=provider.custom()?"Type the model ID for this Custom endpoint."
+                :"The engine's provider list gives chat models only, so type the decision/extraction model ID.";
+            LinearLayout box=column();pad(box,20,10);
+            box.addView(text(note,13,MUTED,false));space(box,8);
+            final EditText input=new EditText(this);input.setSingleLine(true);input.setTextSize(15);input.setTextColor(WHITE);
+            input.setHintTextColor(MUTED);input.setHint("Model ID");input.setText(currentModel==null?"":currentModel);
+            input.setBackground(shape(PANEL,LINE,10));pad(input,13,12);box.addView(input);
+            final AlertDialog[] holder=new AlertDialog[1];
+            holder[0]=new AlertDialog.Builder(this).setTitle(title).setView(box)
+                .setNegativeButton("Cancel",null).setPositiveButton("Use",null).show();
+            holder[0].setOnShowListener(d->{});
+            holder[0].getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                try{
+                    String model=Store.checkModel(input.getText().toString());
+                    holder[0].dismiss();
+                    callback.picked(model,provider.custom()&&!typedOnly?new ArrayList<>(Arrays.asList(Store.THINKING)):null);
+                }catch(Exception ex){input.setError(ex.getMessage()==null?"Enter a valid model ID.":ex.getMessage());}
+            });
+            return;
+        }
+        final LinearLayout box=column();pad(box,18,8);
+        final EditText search=new EditText(this);search.setSingleLine(true);search.setTextSize(15);search.setTextColor(WHITE);
+        search.setHintTextColor(MUTED);search.setHint("Search models or type an ID");
+        search.setBackground(shape(PANEL,LINE,10));pad(search,12,10);box.addView(search);space(box,8);
+        final TextView status=text("",12,MUTED,false);box.addView(status);space(box,6);
+        final TextView refresh=button("Refresh models",false,()->{});
+        box.addView(refresh);space(box,6);
+        final LinearLayout list=column();
+        ScrollView scroll=new ScrollView(this);scroll.addView(list);
+        int maxHeight=Math.max(dp(110),Math.min(dp(280),(int)(getResources().getDisplayMetrics().heightPixels*0.35f)));
+        box.addView(scroll,new LinearLayout.LayoutParams(-1,maxHeight));
+        final List<ModelCatalog.Model>[] models=new List[]{modelCache.get(provider.id)};
+        final String[] listError={null};
+        final AlertDialog[] holder=new AlertDialog[1];
+        final boolean[] active={true};
+        final Runnable[] render={null};
+        render[0]=()->{
+            if(isDestroyed()||!active[0])return;
+            list.removeAllViews();
+            final List<ModelCatalog.Model> all=models[0];
+            final String q=search.getText().toString().trim();
+            if(!q.isEmpty()){
+                TextView use=button("Use model ID · "+q,false,()->{
+                    try{
+                        String model=Store.checkModel(q);
+                        holder[0].dismiss();callback.picked(model,null);
+                    }catch(Exception ex){search.setError(ex.getMessage()==null?"Enter a valid model ID.":ex.getMessage());}
+                });
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(use,lp);
+            }
+            if(all==null){
+                if(listError[0]!=null){status.setTextColor(RED);status.setText(listError[0]);}
+                else if(status.getText().length()==0){status.setTextColor(MUTED);status.setText("Loading models…");}
+                return;
+            }
+            List<ModelCatalog.Model> filtered=ModelCatalog.searchModels(all,q);
+            if(filtered.isEmpty()){
+                status.setTextColor(MUTED);
+                status.setText(all.isEmpty()?"No chat models listed for this provider. Type an ID above.":"No matching models. Type an ID above to use it.");
+                return;
+            }
+            status.setTextColor(MUTED);
+            int max=60;
+            status.setText("Tap a model; type to search."+(filtered.size()>max?" Showing "+max+" of "+filtered.size()+".":""));
+            for(int i=0;i<filtered.size()&&i<max;i++){
+                final ModelCatalog.Model m=filtered.get(i);
+                LinearLayout row=column();pad(row,12,10);row.setBackground(shape(PANEL,LINE,10));row.setClickable(true);
+                row.addView(text(m.name,14,WHITE,true));space(row,2);
+                String sub=m.id+(m.reasoning?" · reasoning":"");
+                row.addView(text(sub,11,MUTED,false));
+                row.setOnClickListener(v->{
+                    holder[0].dismiss();
+                    callback.picked(m.id,m.thinkingLevels);
+                });
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(5);list.addView(row,lp);
+            }
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){render[0].run();}
+        });
+        refresh.setOnClickListener(v->{
+            if(provider.keyError){status.setTextColor(RED);status.setText("Stored key unavailable. Update the provider first.");return;}
+            refresh.setEnabled(false);refresh.setText("Refreshing…");status.setTextColor(MUTED);status.setText("Refreshing models…");
+            loadModels(provider,true,currentModel,(loaded,error)->{
+                refresh.setEnabled(true);refresh.setText("Refresh models");
+                if(isDestroyed()||!active[0])return;
+                if(error!=null){
+                    listError[0]=error;
+                    status.setTextColor(RED);status.setText("Refresh failed: "+error);
+                    return;
+                }
+                models[0]=loaded;listError[0]=null;render[0].run();
+            });
+        });
+        holder[0]=new AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setNegativeButton("Cancel",null).create();
+        holder[0].setOnDismissListener(d->active[0]=false);
+        holder[0].show();
+        if(models[0]==null){
+            if(provider.keyError){
+                listError[0]="Stored key unavailable. Type an ID above or update the provider.";
+                status.setTextColor(RED);status.setText(listError[0]);
+                render[0].run();
+            }else{
+                status.setTextColor(MUTED);status.setText("Loading models…");
+                loadModels(provider,false,currentModel,(loaded,error)->{
+                    if(isDestroyed()||!active[0])return;
+                    if(error!=null){
+                        listError[0]=error;
+                        status.setTextColor(RED);status.setText(error);
+                        render[0].run();
+                        return;
+                    }
+                    models[0]=loaded;listError[0]=null;render[0].run();
+                });
+            }
+        }else render[0].run();
+    }
+
+    private void showProviderForm(String id,ModelCatalog.Provider info){
         if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
         Store.Provider existing=id==null?null:store.findProvider(id);
+        final boolean custom=existing!=null?existing.custom():(info==null);
+        final String engineId=existing!=null?existing.engineId():(info!=null?info.id:"");
+        final String displayName=existing!=null?existing.label():(info!=null?info.name:"Custom");
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"Add provider":"Provider",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
-        form.addView(text("Provider",24,WHITE,true));space(form,5);
-        form.addView(text("OpenAI-compatible APIs. The agent runs here; your prompts go to the configured endpoint.",14,MUTED,false));space(form,20);
-        form.addView(text("Provider",14,WHITE,true));space(form,8);
-        String[] providers=Store.PRESETS;final int[] choice={0};
-        if(existing!=null&&Store.presetIndex(existing.preset)>=0)choice[0]=Store.presetIndex(existing.preset);
-        LinearLayout presets=row();form.addView(presets);space(form,16);
-        EditText url=field(form,"Base URL","https://api.example.com/v1",existing==null?Store.presetBase(providers[choice[0]]):existing.base,false);
-        EditText key=field(form,"API key","Paste your provider key",existing==null?"":existing.key,true);
-        if(existing!=null&&existing.keyError){form.addView(text("Stored key is unavailable. Enter it again or leave blank for a keyless endpoint.",12,RED,false));space(form,10);}
-        TextView[] chips=new TextView[providers.length];
-        for(int i=0;i<providers.length;i++){
-            final int index=i;
-            chips[i]=button(providers[i],i==choice[0],()->{
-                if(choice[0]==index)return;
-                choice[0]=index;
-                for(int j=0;j<chips.length;j++){chips[j].setBackground(shape(j==index?GREEN:PANEL,j==index?0:LINE,10));chips[j].setTextColor(j==index?INK:WHITE);}
-                url.setText(Store.presetBase(providers[index]));key.setText("");
-            });
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=i==0?0:dp(6);presets.addView(chips[i],p);chips[i].setTextSize(12);
+        form.addView(text(displayName,24,WHITE,true));space(form,5);
+        form.addView(text("Keys stay in the Android Keystore. The provider key is never written to a project file or shown again after saving.",14,MUTED,false));space(form,18);
+        EditText urlField=null;
+        if(custom)urlField=field(form,"Base URL","https://api.example.com/v1",existing==null?"":existing.base,false);
+        final EditText url=urlField;
+        String keyHint=existing==null?(custom?"Leave blank for a keyless endpoint"
+            :(info!=null?info.apiKeyLabel:"Paste your provider key"))
+            :(existing.keyError?"Enter the key again":"Saved; leave blank to keep it (a changed endpoint needs the key again)");
+        final EditText key=field(form,"API key",keyHint,"",true);
+        if(existing!=null&&existing.keyError){form.addView(text("Stored key is unavailable. Enter it again to repair the provider.",12,RED,false));space(form,10);}
+        final CheckBox removeKeyBox;
+        if(existing!=null&&custom){
+            removeKeyBox=new CheckBox(this);
+            removeKeyBox.setText("Remove saved key (keyless endpoint)");
+            removeKeyBox.setTextColor(MUTED);
+            removeKeyBox.setTextSize(13);
+            removeKeyBox.setOnCheckedChangeListener((v,on)->{if(on)key.setText("");key.setEnabled(!on);key.setAlpha(on?.5f:1f);});
+            form.addView(removeKeyBox);
+        }else removeKeyBox=null;
+        final LinkedHashMap<String,EditText> extraInputs=new LinkedHashMap<>();
+        for(ModelCatalog.Field extra:ModelCatalog.fieldsFor(engineId)){
+            EditText e=field(form,extra.label,extra.hint,existing==null?"":(existing.fields.containsKey(extra.key)?existing.fields.get(extra.key):""),false);
+            extraInputs.put(extra.key,e);
         }
-        form.addView(text("Keys are stored using Android Keystore encryption. Blank keys are for endpoints that don't require authentication.",12,MUTED,false));space(form,18);
+        form.addView(text("Extra fields and keys are encrypted with the Android Keystore.",12,MUTED,false));space(form,18);
         form.addView(button("Save provider",true,()->{
             try{
-                String preset=providers[choice[0]];
-                String base=Store.normalizeBase(url.getText().toString());
-                String k=key.getText().toString().trim();
-                Store.Provider saved;
-                if(existing==null)saved=store.addProvider(preset,base,k);
-                else{store.updateProvider(existing.id,preset,base,k);saved=existing;}
-                hideKeyboard(key);
-                Store.Profile active=store.activeProfile();
-                boolean affects=active!=null&&saved.id.equals(active.providerId);
-                if(affects)applyProfileChange(active.id,false,this::showSettings);
-                else showSettings();
+                Map<String,String> input=new LinkedHashMap<>();
+                for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
+                final Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
+                final String base=custom?Store.normalizeBase(url.getText().toString()):"";
+                final boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                final String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
+                final boolean dropping=Store.dropsSavedKey(existing,custom,base,fields,k,removeKey);
+                final Runnable saveNow=()->{
+                    try{
+                        Store.Provider saved;
+                        if(custom){
+                            if(existing==null)saved=store.addCustomProvider(base,k);
+                            else{store.updateProvider(existing.id,"Custom",base,k,Collections.<String,String>emptyMap());saved=existing;}
+                        }else{
+                            if(existing==null)saved=store.addBuiltInProvider(engineId,info==null?engineId:info.name,k,fields);
+                            else{store.updateProvider(existing.id,existing.name,existing.base,k,fields);saved=existing;}
+                        }
+                        modelCache.remove(saved.id);
+                        hideKeyboardIfAny();
+                        Store.Profile active=store.activeProfile();
+                        boolean affects=active!=null&&saved.id.equals(active.providerId);
+                        if(affects)applyProfileChange(active.id,false,this::showSettings);
+                        else showSettings();
+                    }catch(Exception ex){alert("Provider error",ex.getMessage());}
+                };
+                if(dropping){
+                    String msg=custom&&!removeKey
+                        ?"Saving the changed URL with no key removes the old key from the Android Keystore."
+                        :"Removing the saved key makes this a keyless Custom endpoint.";
+                    new AlertDialog.Builder(this).setTitle("Remove saved key?").setMessage(msg)
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Remove key",(d,w)->saveNow.run()).show();
+                }else saveNow.run();
             }catch(Exception ex){alert("Provider error",ex.getMessage());}
         }));
         space(form,12);
-        TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request after checking Pi's credential.",13,MUTED,false);
+        final String[] testModelChoice={null};
+        final TextView[] testModelButton={null};
+        final Runnable updateTestModelLabel=()->{
+            if(testModelButton[0]!=null)testModelButton[0].setText("Test model · "
+                +(testModelChoice[0]==null?"Auto (tap to choose)":testModelChoice[0]));
+        };
+        testModelButton[0]=button("",false,()->{
+            Store.Provider p=existing;
+            if(p==null){
+                String draftBase="";
+                if(custom)try{draftBase=Store.normalizeBase(url.getText().toString());}catch(Exception ignored){}
+                p=new Store.Provider(custom?"_custom_test":engineId,custom?"Custom":engineId,draftBase,key.getText().toString().trim());
+                if(!custom){
+                    Map<String,String> input=new LinkedHashMap<>();
+                    for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
+                    try{p.fields.putAll(ModelCatalog.normalizeFields(engineId,input));}catch(Exception ignored){}
+                }
+            }
+            showModelSelector("Test model",p,testModelChoice[0]==null?"":testModelChoice[0],custom,(picked,levels)->{
+                if(picked==null||picked.isEmpty())return;
+                testModelChoice[0]=picked;updateTestModelLabel.run();
+            });
+        });
+        updateTestModelLabel.run();
+        form.addView(testModelButton[0]);space(form,6);
+        TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
         TextView[] testButton=new TextView[1];
-        testButton[0]=button("Test authentication",false,()->{
-            if(authTesting){toast("Authentication test already running");return;}
+        final Runnable resetTest=()->{
+            authTesting=false;
+            testButton[0].setEnabled(true);testButton[0].setText("Test authentication");testButton[0].setAlpha(1f);
+        };
+        final Runnable[] startTest=new Runnable[1];
+        startTest[0]=()->{
             try{
-                String preset=providers[choice[0]];
-                String base=Store.normalizeBase(url.getText().toString());
-                String model=testModelForProvider(existing==null?null:existing.id,preset);
-                Engine.Config draft=new Engine.Config("","",preset,base,model,key.getText().toString().trim(),"",Store.DEFAULT_THINKING);
-                authTesting=true;
-                testButton[0].setEnabled(false);testButton[0].setText("Testing…");testButton[0].setAlpha(.6f);
-                authStatus.setTextColor(MUTED);authStatus.setText("Checking "+draft.provider+" · "+draft.model+"…");
+                Map<String,String> input=new LinkedHashMap<>();
+                for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
+                Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
+                String base=custom?Store.normalizeBase(url.getText().toString()):"";
+                boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
+                String model=testModelChoice[0];
+                if(model==null||model.isEmpty()){
+                    model=testModelForProvider(existing==null?null:existing.id,custom?null:engineId,custom);
+                    if(model==null&&!custom&&engineProviderList==null){
+                        authStatus.setTextColor(MUTED);authStatus.setText("Loading models…");
+                        catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+                            if(isDestroyed())return;
+                            if(error!=null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(error);return;}
+                            engineProviderList=providers;
+                            startTest[0].run();
+                        }));
+                        return;
+                    }
+                    if(model==null)throw new IllegalArgumentException("No chat models are listed for this provider.");
+                    testModelChoice[0]=model;updateTestModelLabel.run();
+                }
+                final String testedName=custom?"Custom · "+base
+                    :(("azure".equals(engineId)&&fields.containsKey("endpoint"))?displayName+" · "+fields.get("endpoint"):displayName);
+                final String testModel=model;
+                Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
+                if(!custom)draft.providerFields.putAll(fields);
+                authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+"…");
                 Engine test=new Engine(this,new Engine.Listener(){
                     public void event(JSONObject e){}
                     public void status(String msg){}
@@ -1184,16 +1486,26 @@ public class MainActivity extends Activity {
                     public void extensions(ExtensionCopies copies){}
                 });
                 test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
-                    if(finished)authTesting=false;
+                    if(finished)resetTest.run();
                     if(isDestroyed())return;
                     authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
-                    authStatus.setText(draft.provider+" · "+draft.model+"\n"+message);
-                    if(finished){testButton[0].setEnabled(true);testButton[0].setText("Test authentication");testButton[0].setAlpha(1f);}
+                    authStatus.setText(testedName+" · "+testModel+"\n"+message);
                 }));
-            }catch(Exception e){authStatus.setTextColor(RED);authStatus.setText(e.getMessage());}
+            }catch(Exception e){
+                resetTest.run();
+                authStatus.setTextColor(RED);authStatus.setText(e.getMessage());
+            }
+        };
+        testButton[0]=button("Test authentication",false,()->{
+            if(authTesting){toast("Authentication test already running");return;}
+            authTesting=true;
+            testButton[0].setEnabled(false);testButton[0].setText("Testing…");testButton[0].setAlpha(.6f);
+            authStatus.setTextColor(MUTED);authStatus.setText("Checking…");
+            startTest[0].run();
         });
         form.addView(testButton[0]);space(form,9);form.addView(authStatus);
     }
+
     private String levelLabel(String level){
         if(level.equals("xhigh"))return "X-High";
         return Character.toUpperCase(level.charAt(0))+level.substring(1);
@@ -1224,37 +1536,74 @@ public class MainActivity extends Activity {
         form.addView(text("Provider",14,WHITE,true));space(form,8);
         final ArrayList<Store.Provider> providerList=new ArrayList<>(store.providers);
         final String[] providerChoice={store.providers.isEmpty()?null:(existing!=null?existing.providerId:(active!=null&&store.findProvider(active.providerId)!=null?active.providerId:store.providers.get(0).id))};
-        final LinearLayout[] providerRows=new LinearLayout[providerList.size()];
-        LinearLayout providersBox=column();form.addView(providersBox);space(form,14);
-        for(int i=0;i<providerList.size();i++){
-            final int idx=i;Store.Provider p=providerList.get(i);
-            LinearLayout r=row();pad(r,13,10);
-            LinearLayout col=column();col.addView(text(p.preset,15,WHITE,true));space(col,2);
-            TextView sub=text(p.base,12,MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(sub);expand(r,col);
-            r.setOnClickListener(v->{
-                providerChoice[0]=providerList.get(idx).id;
-                for(int j=0;j<providerRows.length;j++)providerRows[j].setBackground(shape(j==idx?SELECTED:PANEL,j==idx?GREEN:LINE,10));
-            });
-            providerRows[i]=r;r.setBackground(shape(p.id.equals(providerChoice[0])?SELECTED:PANEL,p.id.equals(providerChoice[0])?GREEN:LINE,10));
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);providersBox.addView(r,lp);
-        }
-        String initialProvider=providerChoice[0];
-        Store.Provider selected=initialProvider==null?null:store.findProvider(initialProvider);
-        String initialModel=existing!=null?existing.model:Store.presetModel(selected==null?"Custom":selected.preset);
-        EditText model=field(form,"Model ID","e.g. openai/gpt-4.1-mini",initialModel,false);
-        form.addView(text("Thinking level",14,WHITE,true));space(form,8);
-        final String[] thinking={existing==null?Store.DEFAULT_THINKING:Store.normalizeThinking(existing.thinking)};
+        final String[] modelChoice={existing!=null&&existing.model!=null?existing.model:""};
         final String[] levels=Store.THINKING;
+        final String[] thinking={existing==null?Store.DEFAULT_THINKING:Store.normalizeThinking(existing.thinking)};
+        final ArrayList<ArrayList<String>> allowedLevels=new ArrayList<>();
+        allowedLevels.add(new ArrayList<>(Arrays.asList(Store.THINKING)));
+        final boolean[] modelUnknown={false};
         final TextView[] thinkingChips=new TextView[levels.length];
-        LinearLayout thinkingRow1=row(),thinkingRow2=row();
-        form.addView(thinkingRow1);space(form,6);form.addView(thinkingRow2);
-        Runnable updateThinking=()->{
+        final TextView[] thinkingNote={text("",12,AMBER,false)};
+        final TextView[] modelButton=new TextView[1];
+        final Runnable updateModelLabel=()->modelButton[0].setText("Model · "+(modelChoice[0]==null||modelChoice[0].isEmpty()?"Choose":modelChoice[0]));
+        final Runnable updateThinking=()->{
+            boolean offUnsupported="off".equals(thinking[0])
+                &&(!allowedLevels.get(0).contains("off")||modelUnknown[0]);
+            if(offUnsupported){
+                thinkingNote[0].setText(allowedLevels.get(0).contains("off")
+                    ?"Unlisted model: Off uses provider default."
+                    :"Off not supported: provider default.");
+                thinkingNote[0].setVisibility(View.VISIBLE);
+            }else{
+                if(!allowedLevels.get(0).contains(thinking[0]))
+                    thinking[0]=allowedLevels.get(0).isEmpty()?Store.DEFAULT_THINKING:allowedLevels.get(0).get(0);
+                thinkingNote[0].setVisibility(View.GONE);
+            }
             for(int j=0;j<thinkingChips.length;j++){
+                boolean allowed=allowedLevels.get(0).contains(levels[j]);
+                thinkingChips[j].setVisibility(allowed?View.VISIBLE:View.GONE);
                 boolean on=levels[j].equals(thinking[0]);
                 thinkingChips[j].setBackground(shape(on?GREEN:PANEL,on?0:LINE,10));
                 thinkingChips[j].setTextColor(on?INK:WHITE);
             }
         };
+        final LinearLayout[] providerRows=new LinearLayout[providerList.size()];
+        LinearLayout providersBox=column();form.addView(providersBox);space(form,14);
+        for(int i=0;i<providerList.size();i++){
+            final int idx=i;Store.Provider p=providerList.get(i);
+            LinearLayout r=row();pad(r,13,10);
+            LinearLayout col=column();col.addView(text(p.label(),15,WHITE,true));space(col,2);
+            String subText=p.keyError?"Key unavailable":(p.custom()?p.base:"API key saved");
+            TextView sub=text(subText,12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(sub);expand(r,col);
+            r.setOnClickListener(v->{
+                if(providerList.get(idx).id.equals(providerChoice[0]))return;
+                providerChoice[0]=providerList.get(idx).id;
+                for(int j=0;j<providerRows.length;j++)providerRows[j].setBackground(shape(j==idx?SELECTED:PANEL,j==idx?GREEN:LINE,10));
+                modelChoice[0]="";updateModelLabel.run();
+                allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                modelUnknown[0]=false;updateThinking.run();
+            });
+            providerRows[i]=r;r.setBackground(shape(p.id.equals(providerChoice[0])?SELECTED:PANEL,p.id.equals(providerChoice[0])?GREEN:LINE,10));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);providersBox.addView(r,lp);
+        }
+        modelButton[0]=button("",false,()->{
+            Store.Provider p=providerChoice[0]==null?null:store.findProvider(providerChoice[0]);
+            showModelSelector("Profile model",p,modelChoice[0],false,(picked,pickedLevels)->{
+                modelChoice[0]=picked;updateModelLabel.run();
+                if(pickedLevels!=null&&!pickedLevels.isEmpty()){
+                    allowedLevels.set(0,new ArrayList<>(pickedLevels));
+                    modelUnknown[0]=false;
+                }else{
+                    allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                    modelUnknown[0]=true;
+                }
+                updateThinking.run();
+            });
+        });
+        updateModelLabel.run();form.addView(modelButton[0]);space(form,14);
+        form.addView(text("Thinking level",14,WHITE,true));space(form,8);
+        LinearLayout thinkingRow1=row(),thinkingRow2=row();
+        form.addView(thinkingRow1);space(form,6);form.addView(thinkingRow2);
         for(int i=0;i<levels.length;i++){
             final int idx=i;
             TextView chip=text(levelLabel(levels[i]),12,WHITE,true);pad(chip,8,8);chip.setGravity(Gravity.CENTER);chip.setClickable(true);
@@ -1265,7 +1614,31 @@ public class MainActivity extends Activity {
             int pos=i<4?i:i-4;if(pos>0)lp.leftMargin=dp(6);
             target.addView(chip,lp);
         }
+        thinkingNote[0].setVisibility(View.GONE);
+        form.addView(thinkingNote[0]);
         updateThinking.run();space(form,22);
+        if(existing!=null&&providerChoice[0]!=null&&!providerChoice[0].isEmpty()&&!modelChoice[0].isEmpty()){
+            Store.Provider initialProvider=store.findProvider(providerChoice[0]);
+            if(initialProvider!=null&&!initialProvider.custom()){
+                loadModels(initialProvider,false,modelChoice[0],(models,error)->{
+                    if(isDestroyed())return;
+                    boolean applied=false;
+                    if(error==null&&models!=null)for(ModelCatalog.Model m:models)if(m.id.equals(modelChoice[0])){
+                        if(m.thinkingLevels!=null&&!m.thinkingLevels.isEmpty()){
+                            allowedLevels.set(0,new ArrayList<>(m.thinkingLevels));
+                            modelUnknown[0]=false;
+                            applied=true;
+                        }
+                        break;
+                    }
+                    if(!applied){
+                        allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                        modelUnknown[0]=true;
+                    }
+                    updateThinking.run();
+                });
+            }
+        }
         form.addView(text("Voice",14,WHITE,true));space(form,4);
         form.addView(text("Default view for a voice launch, the spoken language and the voice. Typed messages still get silent replies.",13,MUTED,false));space(form,8);
         final String[] voiceMode={existing==null?Voice.MODE_TEXT:Voice.normalizeMode(existing.voiceMode)};
@@ -1358,7 +1731,8 @@ public class MainActivity extends Activity {
                 String pr=prompt.getText().toString().trim();
                 String pid=providerChoice[0];
                 if(pid==null||store.findProvider(pid)==null)throw new IllegalArgumentException("Choose a provider.");
-                String md=Store.checkModel(model.getText().toString());
+                if(modelChoice[0]==null||modelChoice[0].trim().isEmpty())throw new IllegalArgumentException("Choose a model.");
+                String md=Store.checkModel(modelChoice[0]);
                 String th=Store.normalizeThinking(thinking[0]);
                 Store.Profile saved;
                 boolean removedGrant=false;
@@ -1557,7 +1931,7 @@ public class MainActivity extends Activity {
         if(error!=null)alert("Command guard","Running sessions do not protect this profile yet. Stop them. "+error);
     }
     private void restoreProfile(Quarantine.Item item){
-        String id=item.extra("profileId"), provider=item.extra("provider");
+        String id=item.extra("profileId"), provider=store.resolveProviderId(item.extra("provider"));
         if(store.findProfile(id)!=null){alert("Restore error","That profile record still exists.");return;}
         if(store.findProvider(provider)==null){alert("Restore error","Its provider no longer exists. Add the provider first.");return;}
         try{

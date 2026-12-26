@@ -237,7 +237,7 @@ final class ApprovalsUi {
 
     private String providerText(Store store, String providerId) {
         Store.Provider p = store == null ? null : store.findProvider(providerId);
-        return Proposals.visibleText(p == null ? String.valueOf(providerId) : p.preset + " (" + p.id + ")");
+        return Proposals.visibleText(p == null ? String.valueOf(providerId) : p.label() + " (" + p.id + ")");
     }
 
     private String ruleArgsText(Proposals.Change c) {

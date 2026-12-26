@@ -17,7 +17,7 @@ final class Store {
         String[] encrypt(String value) throws Exception;
         String decrypt(String iv, String data) throws Exception;
     }
-    static final String SCHEMA = "5";
+    static final String SCHEMA = "6";
     static final String DEFAULT_PROFILE_NAME = "Default";
     static final String GRANT_ASK = "ask", GRANT_ALLOW = "allow";
     static final int DEFAULT_CONFIRM_TIMEOUT = 60, MIN_CONFIRM_TIMEOUT = 5, MAX_CONFIRM_TIMEOUT = 600;
@@ -27,18 +27,30 @@ final class Store {
     static final String SUGGESTED_EXTRACTION_MODEL = "cloudflare/clairic";
     // Spoken routed commands: read a short sentence (default), play a chime, or stay silent.
     static final String ROUTE_SPEAK = "speak", ROUTE_CHIME = "chime", ROUTE_SILENCE = "silence";
-    static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
-    static final String[] PRESET_BASE = {"https://openrouter.ai/api/v1", "https://opencode.ai/inference/go/openai/v1", ""};
-    static final String[] PRESET_MODEL = {"openai/gpt-4.1-mini", "kimi-k3", "openai/gpt-4.1-mini"};
     static final String[] THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
 
     static final class Provider {
+        static final String CUSTOM = "Custom", API_KEY = "api_key";
         final String id;
-        String preset, base, key;
+        // "Custom" for a user endpoint; the engine provider id for a built-in provider.
+        String preset, name, base, key;
+        // Extra provider fields (Azure endpoint, Bedrock region, Cloudflare ids), kept encrypted.
+        final LinkedHashMap<String,String> fields = new LinkedHashMap<>();
+        String authType = API_KEY;
         boolean keyError;
         Provider(String id, String preset, String base, String key) {
             this.id = id; this.preset = preset; this.base = base; this.key = key == null ? "" : key;
+            this.name = CUSTOM.equals(preset) ? CUSTOM : preset;
         }
+        boolean custom() { return CUSTOM.equals(preset); }
+        String engineId() { return custom() ? "" : preset; }
+        // Custom endpoints are told apart by their URL wherever a provider is named.
+        String label() {
+            if (custom()) return base == null || base.isEmpty() ? CUSTOM : CUSTOM + " · " + base;
+            return name == null || name.isEmpty() ? id : name;
+        }
+        String decisionBase() { return custom() ? base : ModelCatalog.decisionBase(engineId()); }
+        boolean decisionAllowed() { return ModelCatalog.decisionProviderAllowed(engineId(), custom()); }
     }
     static final class Rule {
         final String tool;
@@ -192,6 +204,8 @@ final class Store {
     String extractionProviderId = "", extractionModel = "";
     // App-wide MCP server that is Home Assistant, and a profile's routed-result voice.
     String homeAssistantServerId = "";
+    // Old provider id -> current id after schema 6 migration, for quarantined profiles and proposals.
+    final LinkedHashMap<String,String> providerAliases = new LinkedHashMap<>();
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -204,13 +218,14 @@ final class Store {
         String schema = bytes.get("schema", "");
         boolean current = SCHEMA.equals(schema);
         if (!current) {
-            if ("2".equals(schema) || "3".equals(schema) || "4".equals(schema)) {
+            if ("2".equals(schema) || "3".equals(schema) || "4".equals(schema) || "5".equals(schema)) {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
                 // Schema 4 already defaulted new profiles to off; a later choice of medium stays.
-                if (!"4".equals(schema)) store.dropOldThinkingDefault(w);
+                if ("2".equals(schema) || "3".equals(schema)) store.dropOldThinkingDefault(w);
                 store.assignMissingFolders(w);
                 store.ensureBuilder(w);
+                store.upgradeProviders(w);
                 w.commit(bytes);
                 store.retryLegacyKey(legacy);
             } else if (legacy != null && legacy.configured) store.migrate(legacy);
@@ -225,6 +240,7 @@ final class Store {
             Write w = new Write();
             boolean changed = store.assignMissingFolders(w);
             changed |= store.ensureBuilder(w);
+            changed |= store.clearMissingRouting(w);
             if (changed) w.commit(bytes);
             store.retryLegacyKey(legacy);
         }
@@ -237,6 +253,8 @@ final class Store {
     private static String keyIv(String id) { return field(id, "key_iv"); }
     private static String keyData(String id) { return field(id, "key_data"); }
     private static String keyErrorKey(String id) { return field(id, "key_error"); }
+    private static String fieldsIv(String id) { return field(id, "fields_iv"); }
+    private static String fieldsData(String id) { return field(id, "fields_data"); }
     private static String grantsKey(String id) { return "profile." + id + ".grants"; }
     private static String rulesKey(String id) { return "profile." + id + ".rules"; }
     private static String profileSkillsKey(String id) { return "profile." + id + ".skills"; }
@@ -274,6 +292,26 @@ final class Store {
             try { out.put(unb64(part.substring(0, i)), level); } catch (IllegalArgumentException ignored) {}
         }
     }
+    private static String encodeFields(Map<String,String> fields) {
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String,String> e : fields.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty() || e.getValue() == null || e.getValue().isEmpty()) continue;
+            if (b.length() > 0) b.append(',');
+            b.append(b64(e.getKey())).append(':').append(b64(e.getValue()));
+        }
+        return b.toString();
+    }
+    private static void decodeFields(String s, Map<String,String> out) {
+        out.clear();
+        if (s == null || s.isEmpty()) return;
+        for (String part : s.split(",")) {
+            int i = part.indexOf(':');
+            if (i <= 0 || i + 1 >= part.length()) continue;
+            try { out.put(unb64(part.substring(0, i)), unb64(part.substring(i + 1))); }
+            catch (IllegalArgumentException ignored) {}
+        }
+    }
+
     private static String encodeRules(List<Rule> rules) {
         StringBuilder b = new StringBuilder();
         for (Rule r : rules) {
@@ -348,8 +386,14 @@ final class Store {
         String pids = bytes.get("provider_ids", "");
         if (!pids.isEmpty()) for (String id : pids.split(",")) {
             if (id.isEmpty()) continue;
-            Provider p = new Provider(id, bytes.get(field(id, "preset"), "Custom"),
-                bytes.get(field(id, "base"), ""), "");
+            String preset = bytes.get(field(id, "preset"), Provider.CUSTOM);
+            if (!Provider.CUSTOM.equals(preset)) preset = ModelCatalog.legacyEngineId(preset) != null
+                ? ModelCatalog.legacyEngineId(preset) : preset;
+            Provider p = new Provider(id, preset, bytes.get(field(id, "base"), ""), "");
+            String savedName = bytes.get(field(id, "name"), "");
+            p.name = savedName.isEmpty() ? (p.custom() ? Provider.CUSTOM
+                : (ModelCatalog.legacyName(preset) != null ? ModelCatalog.legacyName(preset) : preset)) : savedName;
+            p.authType = bytes.get(field(id, "auth"), Provider.API_KEY);
             boolean marker = "1".equals(bytes.get(keyErrorKey(id), ""));
             String data = bytes.get(keyData(id), "");
             if (!data.isEmpty()) {
@@ -364,8 +408,18 @@ final class Store {
                 p.key = "";
                 p.keyError = marker;
             }
+            String fields = bytes.get(fieldsData(id), "");
+            if (!fields.isEmpty()) {
+                try {
+                    decodeFields(secrets.decrypt(bytes.get(fieldsIv(id), ""), fields), p.fields);
+                } catch (Exception e) {
+                    p.fields.clear();
+                    p.keyError = true;
+                }
+            }
             providers.add(p);
         }
+        decodeFields(bytes.get("provider_aliases", ""), providerAliases);
         decodeProfileFolders(bytes.get("profile_folders", ""), profileFolders);
         String fids = bytes.get("profile_ids", "");
         if (!fids.isEmpty()) for (String id : fids.split(",")) {
@@ -488,20 +542,69 @@ final class Store {
         return true;
     }
 
+    private String legacyProviderId(Legacy legacy) {
+        String engineId = legacy == null ? null : ModelCatalog.legacyEngineId(legacy.preset);
+        return engineId != null && defaultBuiltInBase(engineId, legacy.base) ? engineId : "legacy-p";
+    }
+
+    private static String legacyDefaultModel(String preset) {
+        if ("OpenCode Go".equals(preset)) return "kimi-k3";
+        return "openai/gpt-4.1-mini";
+    }
+
+    // A built-in id is only safe when the saved base is empty or the provider's own base; an
+    // edited base means the user pointed that key at another host, so it stays Custom.
+    private static boolean defaultBuiltInBase(String engineId, String base) {
+        if (base == null || base.trim().isEmpty()) return true;
+        String legacy = ModelCatalog.legacyBase(engineId);
+        if (legacy.isEmpty()) return false;
+        String b = base.trim().replaceAll("/+$", "");
+        String l = legacy.trim().replaceAll("/+$", "");
+        return b.equalsIgnoreCase(l);
+    }
+
+    private void remapProposals(Write w, Map<String,String> mapping) {
+        if (mapping.isEmpty()) return;
+        for (Proposals.Proposal p : proposals) {
+            boolean changed = false;
+            for (Proposals.Change c : p.changes) {
+                if (c.provider == null) continue;
+                String mapped = mapping.get(c.provider);
+                if (mapped == null) mapped = resolveProviderId(c.provider);
+                if (mapped != null && !mapped.equals(c.provider)) {
+                    c.provider = mapped;
+                    changed = true;
+                }
+            }
+            if (changed) w.put(proposalKey(p.id, "data"), Proposals.encode(p));
+        }
+    }
+
     private void migrate(Legacy legacy) {
-        int presetIndex = presetIndex(legacy.preset);
-        String preset = presetIndex < 0 ? "Custom" : PRESETS[presetIndex];
-        String base = legacy.base == null || legacy.base.isEmpty() ? PRESET_BASE[presetIndex < 0 ? PRESETS.length - 1 : presetIndex] : legacy.base;
-        String model = legacy.model == null || legacy.model.trim().isEmpty() ? presetModel(preset) : legacy.model.trim();
-        Provider provider = findProvider("legacy-p");
+        String legacyEngine = ModelCatalog.legacyEngineId(legacy.preset);
+        boolean builtIn = legacyEngine != null && defaultBuiltInBase(legacyEngine, legacy.base);
+        String engineId = builtIn ? legacyEngine : null;
+        String engineName = builtIn ? ModelCatalog.legacyName(legacy.preset) : null;
+        String legacyPreset = engineId != null ? engineId : Provider.CUSTOM;
+        String base = legacy.base == null || legacy.base.trim().isEmpty()
+            ? (legacyEngine != null ? ModelCatalog.legacyBase(legacyEngine) : "")
+            : legacy.base.trim();
+        String model = legacy.model == null || legacy.model.trim().isEmpty()
+            ? legacyDefaultModel(legacy.preset) : legacy.model.trim();
+        String id = legacyProviderId(legacy);
+        Provider provider = findProvider(id);
         if (provider == null) {
-            provider = new Provider("legacy-p", preset, base, legacy.keyUnavailable ? "" : legacy.key);
+            provider = new Provider(id, legacyPreset, base, legacy.keyUnavailable ? "" : legacy.key);
+            provider.name = engineName != null ? engineName : Provider.CUSTOM;
+            provider.keyError = legacy.keyUnavailable;
             providers.add(provider);
         } else {
-            provider.preset = preset; provider.base = base;
+            provider.preset = legacyPreset;
+            provider.name = engineName != null ? engineName : Provider.CUSTOM;
+            provider.base = base;
             provider.key = legacy.keyUnavailable ? "" : legacy.key;
+            provider.keyError = legacy.keyUnavailable;
         }
-        provider.keyError = legacy.keyUnavailable;
         Profile profile = findProfile("legacy-f");
         if (profile == null) {
             profile = new Profile("legacy-f", DEFAULT_PROFILE_NAME, DEFAULT_PROMPT, provider.id, model, DEFAULT_THINKING);
@@ -528,6 +631,9 @@ final class Store {
         w.put("profile_folders", encodeProfileFolders(profileFolders));
         putLists(w);
         w.put("active_profile", profile.id);
+        if (!"legacy-p".equals(provider.id)) providerAliases.put("legacy-p", provider.id);
+        if (!providerAliases.isEmpty()) w.put("provider_aliases", encodeFields(providerAliases));
+        remapProposals(w, providerAliases);
         w.put("schema", SCHEMA);
         w.commit(bytes);
         activeProfileId = profile.id;
@@ -537,11 +643,15 @@ final class Store {
     private void retryLegacyKey(Legacy legacy) {
         if (legacy == null || !legacy.configured) return;
         if (legacy.keyUnavailable || legacy.key == null || legacy.key.isEmpty()) return;
-        Provider provider = findProvider("legacy-p");
+        Provider provider = findProvider(resolveProviderId("legacy-p"));
+        if (provider == null) provider = findProvider(legacyProviderId(legacy));
         if (provider == null || !provider.keyError || !provider.key.isEmpty()) return;
         if (!bytes.get(keyData(provider.id), "").isEmpty()) return;
         Provider staged = new Provider(provider.id, provider.preset, provider.base, legacy.key);
+        staged.name = provider.name;
         staged.keyError = false;
+        staged.authType = provider.authType;
+        staged.fields.putAll(provider.fields);
         Write w = new Write();
         try {
             putProvider(w, staged);
@@ -578,9 +688,32 @@ final class Store {
         }
     }
 
+    private void removeProviderFields(Write w, String id) {
+        for (String name : new String[]{"preset", "name", "base", "auth", "key_iv", "key_data", "key_error",
+                "fields_iv", "fields_data"})
+            w.remove(field(id, name));
+    }
+
+    private boolean clearMissingRouting(Write w) {
+        boolean changed = false;
+        if (!decisionProviderId.isEmpty() && findProvider(decisionProviderId) == null) {
+            decisionProviderId = ""; decisionModel = "";
+            w.remove("decision_provider"); w.remove("decision_model");
+            changed = true;
+        }
+        if (!extractionProviderId.isEmpty() && findProvider(extractionProviderId) == null) {
+            extractionProviderId = ""; extractionModel = "";
+            w.remove("extraction_provider"); w.remove("extraction_model");
+            changed = true;
+        }
+        return changed;
+    }
+
     private void putProvider(Write w, Provider p) throws Exception {
         w.put(field(p.id, "preset"), p.preset);
-        w.put(field(p.id, "base"), p.base);
+        w.put(field(p.id, "name"), p.name == null || p.name.isEmpty() ? (p.custom() ? Provider.CUSTOM : p.preset) : p.name);
+        w.put(field(p.id, "base"), p.base == null ? "" : p.base);
+        w.put(field(p.id, "auth"), p.authType == null || p.authType.isEmpty() ? Provider.API_KEY : p.authType);
         if (p.key == null || p.key.isEmpty()) {
             w.remove(keyIv(p.id));
             w.remove(keyData(p.id));
@@ -589,8 +722,102 @@ final class Store {
             w.put(keyIv(p.id), pair[0]);
             w.put(keyData(p.id), pair[1]);
         }
+        if (p.fields.isEmpty()) {
+            w.remove(fieldsIv(p.id));
+            w.remove(fieldsData(p.id));
+        } else {
+            String[] pair = secrets.encrypt(encodeFields(p.fields));
+            w.put(fieldsIv(p.id), pair[0]);
+            w.put(fieldsData(p.id), pair[1]);
+        }
         if (p.keyError) w.put(keyErrorKey(p.id), "1");
         else w.remove(keyErrorKey(p.id));
+    }
+
+    // Schema 5 -> 6: OpenRouter/OpenCode Go entries become built-in providers keyed by engine id;
+    // a second entry on one built-in provider becomes a Custom provider so no key is lost.
+    private void upgradeProviders(Write w) {
+        ArrayList<Provider> next = new ArrayList<>();
+        LinkedHashMap<String,String> mapping = new LinkedHashMap<>();
+        LinkedHashSet<String> used = new LinkedHashSet<>();
+        LinkedHashMap<String,String> rawIv = new LinkedHashMap<>(), rawData = new LinkedHashMap<>();
+        for (Provider old : providers) {
+            rawIv.put(old.id, bytes.get(keyIv(old.id), ""));
+            rawData.put(old.id, bytes.get(keyData(old.id), ""));
+        }
+        for (Provider old : providers) {
+            String engineId = old.custom() ? null : old.preset;
+            boolean builtIn = engineId != null && !engineId.isEmpty() && !used.contains(engineId)
+                && defaultBuiltInBase(engineId, old.base);
+            Provider np;
+            String newId;
+            if (builtIn) {
+                newId = engineId;
+                String base = old.base == null || old.base.trim().isEmpty()
+                    ? ModelCatalog.legacyBase(engineId) : old.base.trim();
+                np = new Provider(newId, engineId, base, old.key);
+                String display = old.name == null || old.name.isEmpty() || old.name.equals(old.preset)
+                    ? (ModelCatalog.legacyName(engineId) != null ? ModelCatalog.legacyName(engineId) : engineId)
+                    : old.name;
+                np.name = display;
+            } else {
+                newId = old.id;
+                while (used.contains(newId) || newId.equals("Custom") || ModelCatalog.legacyEngineId(newId) != null)
+                    newId = "custom-" + UUID.randomUUID();
+                String base = old.base == null ? "" : old.base.trim();
+                if (base.isEmpty() && engineId != null) base = ModelCatalog.legacyBase(engineId);
+                np = new Provider(newId, Provider.CUSTOM, base, old.key);
+                np.name = Provider.CUSTOM;
+            }
+            np.keyError = old.keyError;
+            np.authType = old.authType == null || old.authType.isEmpty() ? Provider.API_KEY : old.authType;
+            if (builtIn) np.fields.putAll(old.fields);
+            if (rawData.get(old.id) != null && !rawData.get(old.id).isEmpty() && !rawData.containsKey(np.id)) {
+                rawIv.put(np.id, rawIv.get(old.id));
+                rawData.put(np.id, rawData.get(old.id));
+            }
+            used.add(newId);
+            mapping.put(old.id, newId);
+            if (!old.id.equals(newId)) providerAliases.put(old.id, newId);
+            next.add(np);
+        }
+        for (Provider old : providers) removeProviderFields(w, old.id);
+        // Encrypted copies whose old id was replaced by a new id stay available for a later decrypt retry.
+        for (Provider np : next) {
+            try {
+                putProvider(w, np);
+            } catch (Exception e) {
+                np.key = "";
+                np.keyError = true;
+                try { putProvider(w, np); } catch (Exception ignored) {}
+            }
+            String iv = rawIv.get(np.id), data = rawData.get(np.id);
+            if (np.keyError && np.key.isEmpty() && data != null && !data.isEmpty()) {
+                w.put(keyIv(np.id), iv);
+                w.put(keyData(np.id), data);
+            }
+        }
+        providers.clear();
+        providers.addAll(next);
+        w.put("provider_ids", joinProviderIds(providers));
+        for (Profile p : profiles) {
+            String mapped = mapping.get(p.providerId);
+            if (mapped != null && !mapped.equals(p.providerId)) {
+                p.providerId = mapped;
+                w.put("profile." + p.id + ".provider", mapped);
+            }
+        }
+        String d = mapping.get(decisionProviderId);
+        if (d != null && !d.equals(decisionProviderId)) {
+            decisionProviderId = d; w.put("decision_provider", d);
+        }
+        String x = mapping.get(extractionProviderId);
+        if (x != null && !x.equals(extractionProviderId)) {
+            extractionProviderId = x; w.put("extraction_provider", x);
+        }
+        if (!providerAliases.isEmpty()) w.put("provider_aliases", encodeFields(providerAliases));
+        remapProposals(w, providerAliases);
+        clearMissingRouting(w);
     }
     private void putProfile(Write w, Profile p) {
         w.put("profile." + p.id + ".name", p.name);
@@ -625,6 +852,17 @@ final class Store {
         for (Provider p : providers) if (p.id.equals(id)) return p;
         return null;
     }
+    // Follows schema 6 id aliases so old quarantined profiles and proposals still resolve.
+    String resolveProviderId(String id) {
+        String cur = id == null ? "" : id;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        while (!cur.isEmpty() && seen.add(cur)) {
+            String next = providerAliases.get(cur);
+            if (next == null || next.isEmpty()) break;
+            cur = next;
+        }
+        return cur;
+    }
     Profile findProfile(String id) {
         for (Profile p : profiles) if (p.id.equals(id)) return p;
         return null;
@@ -638,11 +876,35 @@ final class Store {
     Profile activeProfile() { return findProfile(activeProfileId); }
     Provider providerFor(Profile profile) { return profile == null ? null : findProvider(profile.providerId); }
 
-    Provider addProvider(String preset, String base, String key) throws Exception {
-        String p = normalizePreset(preset);
-        String b = normalizeBase(base);
-        Provider provider = new Provider(UUID.randomUUID().toString(), p, b, key == null ? "" : key.trim());
+    private static String cleanKey(String key) {
+        String k = key == null ? "" : key.trim();
+        if (k.length() > 4000) throw new IllegalArgumentException("The API key is too long.");
+        for (int i = 0; i < k.length(); i++) {
+            char c = k.charAt(i);
+            if (c < 0x20 || c == 0x7f) throw new IllegalArgumentException("The API key contains an invalid character.");
+        }
+        return k;
+    }
+
+    private Provider addBuiltInProvider(String engineId, String name, String base, String key,
+            Map<String,String> fields) throws Exception {
+        String id = engineId == null ? "" : engineId.trim();
+        if (id.isEmpty() || id.length() > 80 || !id.matches("[A-Za-z0-9._-]+"))
+            throw new IllegalArgumentException("Unknown provider.");
+        if (Provider.CUSTOM.equals(id)) throw new IllegalArgumentException("Unknown provider.");
+        if (findProvider(id) != null) throw new IllegalArgumentException("That provider is already added.");
+        String k = cleanKey(key);
+        if (k.isEmpty()) throw new IllegalArgumentException("Enter an API key.");
+        String n = name == null || name.trim().isEmpty() ? id : name.trim();
+        if (n.length() > 120 || n.indexOf('\n') >= 0 || n.indexOf('\r') >= 0)
+            throw new IllegalArgumentException("Enter a shorter provider name.");
+        String b = base == null || base.trim().isEmpty() ? "" : normalizeBase(base);
+        LinkedHashMap<String,String> f = ModelCatalog.normalizeFields(id, fields);
+        Provider provider = new Provider(id, id, b, k);
+        provider.name = n;
+        provider.fields.putAll(f);
         provider.keyError = false;
+        provider.authType = Provider.API_KEY;
         Write w = new Write();
         putProvider(w, provider);
         w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
@@ -650,18 +912,92 @@ final class Store {
         providers.add(provider);
         return provider;
     }
-    void updateProvider(String id, String preset, String base, String key) throws Exception {
+
+    Provider addBuiltInProvider(String engineId, String name, String key, Map<String,String> fields) throws Exception {
+        return addBuiltInProvider(engineId, name, "", key, fields);
+    }
+
+    Provider addCustomProvider(String base, String key) throws Exception {
+        String b = normalizeBase(base);
+        String k = cleanKey(key);
+        Provider provider = new Provider(UUID.randomUUID().toString(), Provider.CUSTOM, b, k);
+        provider.name = Provider.CUSTOM;
+        provider.keyError = false;
+        provider.authType = Provider.API_KEY;
+        Write w = new Write();
+        putProvider(w, provider);
+        w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
+        w.commit(bytes);
+        providers.add(provider);
+        return provider;
+    }
+
+    // Old three-argument form used by existing tests and old callers: maps the old presets.
+    Provider addProvider(String preset, String base, String key) throws Exception {
+        String engineId = ModelCatalog.legacyEngineId(preset);
+        if (engineId != null)
+            return addBuiltInProvider(engineId, ModelCatalog.legacyName(preset), base, key, null);
+        return addCustomProvider(base, key);
+    }
+
+    void updateProvider(String id, String name, String base, String key, Map<String,String> fields) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
-        Provider staged = new Provider(id, normalizePreset(preset), normalizeBase(base), key == null ? "" : key.trim());
+        Provider staged;
+        if (existing.custom()) {
+            staged = new Provider(id, Provider.CUSTOM, normalizeBase(base), cleanKey(key));
+            staged.name = Provider.CUSTOM;
+        } else {
+            String k = cleanKey(key);
+            if (k.isEmpty()) throw new IllegalArgumentException("Enter an API key.");
+            String n = name == null || name.trim().isEmpty() ? existing.name : name.trim();
+            if (n.length() > 120 || n.indexOf('\n') >= 0 || n.indexOf('\r') >= 0)
+                throw new IllegalArgumentException("Enter a shorter provider name.");
+            String b = base == null || base.trim().isEmpty() ? existing.base : normalizeBase(base);
+            staged = new Provider(id, existing.preset, b, k);
+            staged.name = n;
+            staged.fields.putAll(ModelCatalog.normalizeFields(existing.engineId(), fields));
+        }
         staged.keyError = false;
+        staged.authType = existing.authType == null || existing.authType.isEmpty() ? Provider.API_KEY : existing.authType;
         Write w = new Write();
         putProvider(w, staged);
         w.commit(bytes);
-        existing.preset = staged.preset;
+        existing.name = staged.name;
         existing.base = staged.base;
         existing.key = staged.key;
         existing.keyError = false;
+        existing.fields.clear();
+        existing.fields.putAll(staged.fields);
+    }
+
+    void updateProvider(String id, String preset, String base, String key) throws Exception {
+        Provider existing = findProvider(id);
+        if (existing == null) throw new IllegalArgumentException("Provider not found.");
+        if (existing.custom()) updateProvider(id, Provider.CUSTOM, base, key, Collections.<String,String>emptyMap());
+        else updateProvider(id, existing.name, base == null || base.trim().isEmpty() ? existing.base : base, key, existing.fields);
+    }
+
+    void removeProvider(String id) {
+        Provider existing = findProvider(id);
+        if (existing == null) throw new IllegalArgumentException("Provider not found.");
+        for (Profile p : profiles)
+            if (id.equals(p.providerId)) throw new IllegalArgumentException("Profiles still use this provider.");
+        ArrayList<Provider> remaining = new ArrayList<>();
+        for (Provider p : providers) if (!p.id.equals(id)) remaining.add(p);
+        Write w = new Write();
+        removeProviderFields(w, id);
+        w.put("provider_ids", joinProviderIds(remaining));
+        if (id.equals(decisionProviderId)) {
+            decisionProviderId = ""; decisionModel = "";
+            w.remove("decision_provider"); w.remove("decision_model");
+        }
+        if (id.equals(extractionProviderId)) {
+            extractionProviderId = ""; extractionModel = "";
+            w.remove("extraction_provider"); w.remove("extraction_model");
+        }
+        w.commit(bytes);
+        providers.remove(existing);
     }
     Profile addProfile(String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
         return addProfile(name, systemPrompt, providerId, model, thinking, null);
@@ -912,7 +1248,10 @@ final class Store {
         String m = model == null ? "" : model.trim();
         if (m.isEmpty()) p = "";
         else {
-            if (findProvider(p) == null) throw new IllegalArgumentException("Choose a provider.");
+            Provider chosen = findProvider(p);
+            if (chosen == null) throw new IllegalArgumentException("Choose a provider.");
+            if (!chosen.decisionAllowed())
+                throw new IllegalArgumentException("That provider cannot be used for decision models.");
             m = checkModel(m);
         }
         String oldProvider = decision ? decisionProviderId : extractionProviderId;
@@ -990,6 +1329,7 @@ final class Store {
             String routeVoice) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be restored.");
+        providerId = resolveProviderId(providerId);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String n = checkName(name);
         if (Builder.NAME.equalsIgnoreCase(n)) throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
@@ -1955,23 +2295,6 @@ final class Store {
         profile.rules.clear(); profile.rules.addAll(rules);
     }
 
-    static String normalizePreset(String preset) {
-        int i = presetIndex(preset);
-        return i < 0 ? "Custom" : PRESETS[i];
-    }
-    static int presetIndex(String preset) {
-        if (preset == null) return -1;
-        for (int i = 0; i < PRESETS.length; i++) if (PRESETS[i].equals(preset)) return i;
-        return -1;
-    }
-    static String presetBase(String preset) {
-        int i = presetIndex(preset);
-        return i < 0 ? "" : PRESET_BASE[i];
-    }
-    static String presetModel(String preset) {
-        int i = presetIndex(preset);
-        return PRESET_MODEL[i < 0 ? PRESET_MODEL.length - 1 : i];
-    }
     static String normalizeThinking(String thinking) {
         if (thinking != null) for (String level : THINKING) if (level.equals(thinking)) return level;
         return DEFAULT_THINKING;
@@ -1989,10 +2312,55 @@ final class Store {
             throw new IllegalArgumentException("Enter an HTTPS base URL without query parameters.");
         return b;
     }
+
+    // True when the edited endpoint would send a request to a different URL than the saved one.
+    static boolean providerEndpointChanged(Provider existing, boolean custom, String base, Map<String,String> fields) {
+        if (existing == null) return false;
+        if (custom) return !existing.base.equals(base);
+        if ("azure".equals(existing.engineId())) {
+            String oldEndpoint = existing.fields.get("endpoint");
+            String newEndpoint = fields == null ? null : fields.get("endpoint");
+            if (oldEndpoint == null) oldEndpoint = "";
+            if (newEndpoint == null) newEndpoint = "";
+            return !oldEndpoint.equals(newEndpoint);
+        }
+        return false;
+    }
+
+    // Reuses a saved key only for the same endpoint; a changed URL must not receive the old key.
+    static String keyForEdit(Provider existing, boolean custom, String typed, String base,
+            Map<String,String> fields, boolean removeKey) {
+        String k = typed == null ? "" : typed.trim();
+        if (existing == null) return k;
+        if (removeKey) return "";
+        if (!k.isEmpty()) return k;
+        if (existing.keyError)
+            throw new IllegalArgumentException("The stored key is unavailable. Enter it again or remove the saved key.");
+        if (providerEndpointChanged(existing, custom, base, fields)) {
+            if (!custom) throw new IllegalArgumentException("Enter the API key again when the endpoint changes.");
+            return "";
+        }
+        return existing.key;
+    }
+
+    // True when saving this edit removes the stored key, so the UI can ask first.
+    static boolean dropsSavedKey(Provider existing, boolean custom, String base, Map<String,String> fields,
+            String nextKey, boolean removeKey) {
+        if (existing == null) return false;
+        if (!existing.keyError && (existing.key == null || existing.key.isEmpty())) return false;
+        String k = nextKey == null ? "" : nextKey.trim();
+        if (!k.isEmpty()) return false;
+        return removeKey || (custom && providerEndpointChanged(existing, true, base, fields));
+    }
     static String checkModel(String value) {
         String m = value == null ? "" : value.trim();
-        if (m.isEmpty() || m.length() > 180 || m.indexOf('\n') >= 0 || m.indexOf('\r') >= 0)
+        if (m.isEmpty() || m.length() > 180)
             throw new IllegalArgumentException("Enter a valid model ID.");
+        for (int i = 0; i < m.length(); i++) {
+            char c = m.charAt(i);
+            if (Character.isWhitespace(c) || c < 0x20 || c == 0x7f)
+                throw new IllegalArgumentException("A model ID cannot contain spaces or control characters.");
+        }
         return m;
     }
     static String checkName(String value) {

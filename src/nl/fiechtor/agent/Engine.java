@@ -35,6 +35,11 @@ final class Engine {
         final ArrayList<ExtensionLibrary.Runtime> extensions=new ArrayList<>();
         final ArrayList<String> extensionNotices=new ArrayList<>();
         final HashMap<String,String> extraEnv=new HashMap<>();
+        // Extra provider fields (Azure endpoint, Bedrock region, Cloudflare ids) kept with the key.
+        final LinkedHashMap<String,String> providerFields=new LinkedHashMap<>();
+        boolean refreshCatalog;
+        // Normal sessions never contact pi.dev; only the owner's Refresh turns this off.
+        boolean offlineCatalog=true;
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -148,9 +153,30 @@ final class Engine {
         dns();
     }
     private static String keyValue(Config cfg){return cfg.key.isEmpty()?"no-key":cfg.key;}
+    private static String providerId(Config cfg){
+        String legacy=ModelCatalog.legacyEngineId(cfg.provider);
+        if(legacy!=null)return legacy;
+        String p=cfg.provider==null?"":cfg.provider.trim();
+        return "Custom".equals(p)?"":p;
+    }
+    private static boolean customProvider(Config cfg){return providerId(cfg).isEmpty();}
+    private static String providerArg(Config cfg){String p=providerId(cfg);return p.isEmpty()?"lab":p;}
+    private static boolean isOpenCodeBase(String base){
+        try{
+            java.net.URI u=new java.net.URI(base==null?"":base.trim());
+            return "https".equalsIgnoreCase(u.getScheme())&&"opencode.ai".equalsIgnoreCase(u.getHost());
+        }catch(Exception e){return false;}
+    }
     static void configure(File agent,Config cfg) throws Exception {
-        String session=cfg.provider.equals("OpenCode Go")?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
-        put(new File(agent,"models.json"),EngineFiles.modelsJson(cfg.provider,cfg.base,cfg.model,session,cfg.thinking));
+        String provider=providerId(cfg);
+        File models=new File(agent,"models.json");
+        if(provider.isEmpty()){
+            String session=isOpenCodeBase(cfg.base)?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
+            put(models,EngineFiles.modelsJson("Custom",cfg.base,cfg.model,session,cfg.thinking));
+        }else{
+            // Built-in providers use Pi's own catalog and auth; Pi adds OpenCode's session header itself.
+            models.delete();
+        }
         put(new File(agent,"settings.json"),EngineFiles.settingsJson(cfg.model,cfg.thinking));
     }
     static String safeId(String id){
@@ -181,7 +207,20 @@ final class Engine {
         env.put("PI_PACKAGE_DIR",new File(prefix,"share/pi-bolt").getPath());
         env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
-        env.put("AGENT_LAB_KEY",keyValue(cfg));
+        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("AGENT_LAB_SESSION"); env.remove("PI_OFFLINE");
+        for(String name:new String[]{"AZURE_OPENAI_BASE_URL","AZURE_OPENAI_RESOURCE_NAME","AWS_REGION","AWS_DEFAULT_REGION",
+                "CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_GATEWAY_ID","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_LOCATION"})
+            env.remove(name);
+        String provider=providerId(cfg);
+        if(provider.isEmpty())env.put("AGENT_LAB_KEY",keyValue(cfg));
+        else if(!cfg.key.isEmpty()){
+            env.put("AGENT_LAB_KEY",cfg.key);
+            env.put("AGENT_LAB_PROVIDER",provider);
+            env.putAll(ModelCatalog.extraEnv(provider,cfg.providerFields));
+        }
+        env.put("AGENT_LAB_THINKING",Store.normalizeThinking(cfg.thinking));
+        if(cfg.refreshCatalog)env.put("AGENT_LAB_REFRESH","1");
+        if(cfg.offlineCatalog)env.put("PI_OFFLINE","1");
         File files=prefix.getParentFile();
         env.put("CC_SAFETY_NET_HOME",ShellGuard.policyDir(files,cfg.profileId).getPath());
         env.put("CC_SAFETY_NET_PROJECT_TIGHTEN_ONLY","1");
@@ -358,22 +397,30 @@ final class Engine {
                 prepare();
                 test=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"pi-auth-").toFile();
                 File agent=new File(test,".pi/agent"),cwd=new File(test,"workspace");cwd.mkdirs();agent.mkdirs();
+                File auth=new File(agent,"auth.js");copy("auth.js",auth);
                 configure(agent,cfg);
-                CommandResult check=run(builder(Arrays.asList(executable(),"auth","check","--provider","lab","--model",cfg.model,"--json","--credentials","--no-refresh"),test,agent,cwd,cfg),15);
-                if(check.timeout){callback.update("Local credential check timed out.",true,false);return;}
-                JSONObject result=authResult(check.output);
-                if(check.exit!=0||result==null||!"ready".equals(result.optString("status"))){
-                    callback.update("Pi credential check failed: "+(result!=null&&"not_ready".equals(result.optString("status"))?"not ready.":"invalid or unavailable."),true,false);return;
+                boolean builtIn=!customProvider(cfg);
+                String local;
+                if(!builtIn){
+                    CommandResult check=run(builder(Arrays.asList(executable(),"auth","check","--provider","lab","--model",cfg.model,"--json","--credentials","--no-refresh"),test,agent,cwd,cfg),15);
+                    if(check.timeout){callback.update("Local credential check timed out.",true,false);return;}
+                    JSONObject result=authResult(check.output);
+                    if(check.exit!=0||result==null||!"ready".equals(result.optString("status"))){
+                        callback.update("Pi credential check failed: "+(result!=null&&"not_ready".equals(result.optString("status"))?"not ready.":"invalid or unavailable."),true,false);return;
+                    }
+                    String resolved=result.optString("credentials","");
+                    if(!MessageDigest.isEqual(resolved.getBytes(StandardCharsets.UTF_8),keyValue(cfg).getBytes(StandardCharsets.UTF_8))){
+                        callback.update("Pi found a credential, but it does not match the entered key. Provider not contacted.",true,false);return;
+                    }
+                    local=cfg.key.isEmpty()?"Local check passed (no key configured; keyless mode).":"Local check passed: Pi resolved the entered key exactly.";
+                }else{
+                    local="Built-in provider: the key is supplied in memory, so the inference request below is the check.";
                 }
-                String resolved=result.optString("credentials","");
-                if(!MessageDigest.isEqual(resolved.getBytes(StandardCharsets.UTF_8),keyValue(cfg).getBytes(StandardCharsets.UTF_8))){
-                    callback.update("Pi found a credential, but it does not match the entered key. Provider not contacted.",true,false);return;
-                }
-                String local=cfg.key.isEmpty()?"Local check passed (no key configured; keyless mode).":"Local check passed: Pi resolved the entered key exactly.";
                 callback.update(local+"\nTesting the configured model with a tiny inference request…",false,false);
-                List<String> cmd=Arrays.asList(executable(),"--mode","json","--print","--no-session","--provider","lab","--model",cfg.model,
-                    "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
-                    "--system-prompt","This is a connectivity check. Reply with OK only.","Reply OK.");
+                ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(),"--mode","json","--print","--no-session","--provider",providerArg(cfg),"--model",cfg.model,
+                    "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files"));
+                cmd.add("-e");cmd.add(auth.getPath());
+                cmd.add("--system-prompt");cmd.add("This is a connectivity check. Reply with OK only.");cmd.add("Reply OK.");
                 CommandResult probe=run(builder(cmd,test,agent,cwd,cfg),45);
                 if(probe.timeout){callback.update(local+"\nProvider test timed out.",true,false);return;}
                 boolean completed=false;String error="";
@@ -389,11 +436,152 @@ final class Engine {
                     }catch(JSONException ignored){}
                 }
                 if(probe.exit==0&&completed)callback.update(local+"\nProvider test passed: authenticated model request completed.",true,true);
-                else callback.update(local+"\n"+providerFailure(error.isEmpty()?probe.output:error),true,false);
+                else callback.update(local+"\n"+providerFailure(redact(error.isEmpty()?probe.output:error,cfg)),true,false);
             }catch(Exception e){callback.update("Auth test could not run ("+e.getClass().getSimpleName()+"). Verify engine setup and network.",true,false);}
             finally{if(test!=null)removeTree(test);}
         },"pi-auth-test").start();
     }
+
+    private static String redact(String text,Config cfg){
+        String value=text==null?"":text;
+        for(String secret:ModelCatalog.credentialValues(cfg.key,cfg.providerFields)){
+            if(secret.length()>=3)value=value.replace(secret,"…");
+        }
+        String cleaned=McpServers.clean(value);
+        return cleaned.length()>300?cleaned.substring(0,300)+"…":cleaned;
+    }
+
+    interface CatalogProviders {void done(List<ModelCatalog.Provider> providers,String error);}
+    interface CatalogModels {void done(List<ModelCatalog.Model> models,String error);}
+
+    private static final class CatalogRun {
+        String providersLine,availableLine,error;
+    }
+
+    // A short-lived tool-less RPC engine that only lists providers or one provider's models.
+    // Never writes credentials to disk: built-in keys reach it through auth.js and AGENT_LAB_KEY.
+    private CatalogRun runCatalog(Config cfg,boolean withAuth,boolean waitRefresh,boolean wantAvailable){
+        if(!waitRefresh)cfg.offlineCatalog=true;
+        CatalogRun result=new CatalogRun();
+        File test=null;
+        Process p=null;
+        Thread errReader=null,outReader=null;
+        try{
+            prepare();
+            test=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"pi-catalog-").toFile();
+            File home=new File(test,"home"),agent=new File(home,".pi/agent"),cwd=new File(test,"workspace");
+            home.mkdirs();agent.mkdirs();cwd.mkdirs();
+            configure(agent,cfg);
+            File auth=null;
+            if(withAuth){auth=new File(agent,"auth.js");copy("auth.js",auth);}
+            ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(),"--mode","rpc","--no-session",
+                "--no-extensions","--no-skills","--no-prompt-templates","--no-context-files","--no-tools","--no-mcp",
+                "--provider",providerArg(cfg),"--model",cfg.model==null||cfg.model.isEmpty()?"test-model":cfg.model));
+            if(auth!=null){cmd.add("-e");cmd.add(auth.getPath());}
+            p=builder(cmd,home,agent,cwd,cfg).start();
+            final BufferedWriter w=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));
+            final java.util.concurrent.LinkedBlockingQueue<String> lines=new java.util.concurrent.LinkedBlockingQueue<>();
+            final StringBuilder stderr=new StringBuilder();
+            final Process proc=p;
+            errReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getErrorStream(),StandardCharsets.UTF_8))){
+                String line;while((line=r.readLine())!=null)synchronized(stderr){if(stderr.length()<3500)stderr.append(line).append('\n');}
+            }catch(IOException ignored){}},"pi-catalog-stderr");
+            errReader.setDaemon(true);errReader.start();
+            outReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getInputStream(),StandardCharsets.UTF_8))){
+                String line;while((line=r.readLine())!=null)lines.offer(line);
+            }catch(IOException ignored){}},"pi-catalog-out");
+            outReader.setDaemon(true);outReader.start();
+            synchronized(w){w.write(object("id","boot","type","get_state").toString()+"\n");w.flush();}
+            long deadline=System.currentTimeMillis()+(waitRefresh?18000:12000);
+            boolean booted=false,refreshed=!waitRefresh,refreshFailed=false,sent=false,gotProviders=false,gotModels=!wantAvailable;
+            while(System.currentTimeMillis()<deadline&&(!gotProviders||!gotModels)){
+                String line=lines.poll(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);
+                if(line==null){if(!proc.isAlive())break;continue;}
+                if(!line.startsWith("{"))continue;
+                try{
+                    JSONObject event=new JSONObject(line);
+                    if("extension_ui_request".equals(event.optString("type"))&&"notify".equals(event.optString("method"))){
+                        String message=event.optString("message","");
+                        if("agentlab-models:refreshed".equals(message))refreshed=true;
+                        else if("agentlab-models:failed".equals(message)){refreshed=true;refreshFailed=true;}
+                    }
+                    if("response".equals(event.optString("type"))){
+                        String id=event.optString("id","");
+                        if("boot".equals(id))booted=true;
+                        else if("providers".equals(id)){result.providersLine=line;gotProviders=true;}
+                        else if("models".equals(id)){result.availableLine=line;gotModels=true;}
+                    }
+                }catch(JSONException ignored){}
+                if(booted&&refreshed&&!sent){
+                    sent=true;
+                    synchronized(w){
+                        w.write(object("id","providers","type","get_providers").toString()+"\n");
+                        if(wantAvailable)w.write(object("id","models","type","get_available_models").toString()+"\n");
+                        w.flush();
+                    }
+                }
+            }
+            if(refreshFailed)result.error="Could not refresh models. Check the connection and try again.";
+            else if(!gotProviders)result.error=waitRefresh&&!refreshed
+                ?"Refreshing models timed out. Check the connection and try again."
+                :"The engine did not answer the provider list.";
+        }catch(Throwable e){
+            result.error="Could not load provider lists ("+e.getClass().getSimpleName()+").";
+        }finally{
+            if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(1,TimeUnit.SECONDS);}}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+            if(errReader!=null)try{errReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            if(outReader!=null)try{outReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            if(test!=null)removeTree(test);
+        }
+        return result;
+    }
+
+    void listProviders(final CatalogProviders callback){
+        new Thread(()->{
+            CatalogRun run=runCatalog(catalogConfig("openrouter","","",null,"test-model"),false,false,false);
+            if(run.error!=null){callback.done(null,run.error);return;}
+            List<ModelCatalog.Provider> providers=ModelCatalog.parseProviders(run.providersLine);
+            if(providers==null){callback.done(null,"The engine sent an unreadable provider list.");return;}
+            callback.done(providers,null);
+        },"pi-providers").start();
+    }
+
+    void listModels(final String providerId,final String base,final String key,final Map<String,String> fields,
+            final String model,final boolean refresh,final CatalogModels callback){
+        new Thread(()->{
+            Config cfg=catalogConfig(providerId,base,key,fields,model);
+            boolean custom=providerId==null||providerId.isEmpty()||"Custom".equals(providerId);
+            if(custom){callback.done(new ArrayList<ModelCatalog.Model>(),null);return;}
+            cfg.refreshCatalog=refresh;
+            cfg.offlineCatalog=!refresh;
+            CatalogRun run=runCatalog(cfg,true,refresh,true);
+            if(run.error!=null){callback.done(null,run.error);return;}
+            List<ModelCatalog.Provider> providers=ModelCatalog.parseProviders(run.providersLine);
+            if(providers==null){callback.done(null,"The engine sent an unreadable provider list.");return;}
+            ModelCatalog.Provider chosen=null;
+            for(ModelCatalog.Provider p:providers)if(providerId.equals(p.id)){chosen=p;break;}
+            if(chosen==null){callback.done(null,"The engine did not list that provider.");return;}
+            List<ModelCatalog.Model> list=ModelCatalog.visibleModels(chosen);
+            Map<String,Map<String,ModelCatalog.Model>> details=run.availableLine==null?null:ModelCatalog.parseAvailableModels(run.availableLine);
+            Map<String,ModelCatalog.Model> detail=details==null?null:details.get(providerId);
+            if(detail!=null){
+                ArrayList<ModelCatalog.Model> merged=new ArrayList<>();
+                for(ModelCatalog.Model m:list)merged.add(ModelCatalog.mergeDetail(m,detail.get(m.id)));
+                list=merged;
+            }
+            callback.done(list,null);
+        },"pi-models").start();
+    }
+
+    private Config catalogConfig(String providerId,String base,String key,Map<String,String> fields,String model){
+        String provider=providerId==null?"":providerId.trim();
+        String m=model==null||model.trim().isEmpty()?"test-model":model.trim();
+        Config cfg=new Config("","",provider.isEmpty()?"Custom":provider,base==null?"":base,m,key==null?"":key,
+            Store.DEFAULT_PROMPT,Store.DEFAULT_THINKING,Collections.<String>emptyList(),null,null,false);
+        if(fields!=null)cfg.providerFields.putAll(fields);
+        return cfg;
+    }
+
     void start(Config cfg) {
         new Thread(()->{
             SkillCopies skills=null;
@@ -417,6 +605,8 @@ final class Engine {
                 copy("sessions.js",sessions);
                 File route=new File(agent,"route.js");
                 copy("route.js",route);
+                File auth=new File(agent,"auth.js");
+                copy("auth.js",auth);
                 boolean builder=Builder.isBuiltinId(cfg.profileId);
                 File builderExt=new File(agent,"builder.js");
                 if(builder)copy("builder.js",builderExt);
@@ -441,7 +631,7 @@ final class Engine {
                 listener.skills(skills);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
-                    "--mode","rpc","--provider","lab","--model",cfg.model,
+                    "--mode","rpc","--provider",providerArg(cfg),"--model",cfg.model,
                     // A saved session otherwise resumes at the level it recorded, not the profile's.
                     "--thinking",Store.normalizeThinking(cfg.thinking),
                     "--no-extensions"));
@@ -453,6 +643,7 @@ final class Engine {
                 cmd.add("--no-skills");
                 for(String skill:skills.paths){cmd.add("--skill");cmd.add(skill);}
                 cmd.add("--no-prompt-templates");
+                cmd.add("-e");cmd.add(auth.getPath());
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
@@ -478,6 +669,9 @@ final class Engine {
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
+                // Sessions keep Pi's startup offline mode (offlineMode is fixed before extensions load)
+                // but auth.js clears PI_OFFLINE on session_start so grep/find can fetch missing rg/fd.
+                cfg.extraEnv.put("AGENT_LAB_SESSION","1");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 pb.environment().putAll(cfg.mcp.env);
                 pb.environment().putAll(cfg.extraEnv);

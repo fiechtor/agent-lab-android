@@ -145,18 +145,30 @@ final class RoutingUi {
         card.addView(app.text(description, 12, app.MUTED, false));
         app.space(card, 8);
 
-        final String[] providerChoice = {savedProvider != null ? savedProvider.id
-            : (app.store.providers.isEmpty() ? null : app.store.providers.get(0).id)};
+        final String[] providerChoice = {savedProvider != null && savedProvider.decisionAllowed() ? savedProvider.id : null};
+        final String[] modelChoice = {savedModel == null ? "" : savedModel};
         final TextView[] providerButton = new TextView[1];
+        final TextView[] modelButton = new TextView[1];
         final Runnable updateProvider = () -> {
             Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            providerButton[0].setText("Provider · " + (p == null ? "Choose" : p.preset));
+            providerButton[0].setText("Provider · " + (p == null ? "Choose" : p.label()));
         };
+        final Runnable updateModel = () -> modelButton[0].setText("Model · " + (modelChoice[0].isEmpty() ? "Type an ID" : modelChoice[0]));
         providerButton[0] = app.button("", false, () -> pickProvider(title + " provider", providerChoice, updateProvider));
         updateProvider.run();
         card.addView(providerButton[0]);
         app.space(card, 8);
-        EditText model = app.field(card, "Model ID", "Suggested: " + suggested, savedModel, false);
+        modelButton[0] = app.button("", false, () -> {
+            Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
+            app.showModelSelector(title, p, modelChoice[0], true, (picked, levels) -> {
+                modelChoice[0] = picked == null ? "" : picked;
+                updateModel.run();
+            });
+        });
+        updateModel.run();
+        card.addView(modelButton[0]);
+        app.space(card, 4);
+        card.addView(app.text("The engine's provider list gives chat models only; type the model ID here. Suggested: " + suggested + ".", 12, app.MUTED, false));
         app.space(card, 2);
 
         final TextView status = app.text("", 12, app.MUTED, false);
@@ -165,10 +177,10 @@ final class RoutingUi {
         buttons.addView(app.button("Save", true, () -> {
             Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
             try {
-                app.hideKeyboard(model);
-                if (decision) app.store.setDecisionModel(p == null ? "" : p.id, model.getText().toString());
-                else app.store.setExtractionModel(p == null ? "" : p.id, model.getText().toString());
+                if (decision) app.store.setDecisionModel(p == null ? "" : p.id, modelChoice[0]);
+                else app.store.setExtractionModel(p == null ? "" : p.id, modelChoice[0]);
                 boolean cleared = decision ? app.store.decisionModel.isEmpty() : app.store.extractionModel.isEmpty();
+                if (cleared) { modelChoice[0] = ""; updateModel.run(); }
                 status.setTextColor(app.GREEN);
                 status.setText(cleared ? "Cleared." : "Saved.");
             } catch (Exception ex) {
@@ -180,16 +192,25 @@ final class RoutingUi {
         app.marginLeft(buttons, test, 6);
         test.setOnClickListener(v -> {
             Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            String modelId = model.getText().toString().trim();
+            String modelId = modelChoice[0] == null ? "" : modelChoice[0].trim();
             if (p == null) { status.setTextColor(app.RED); status.setText("Choose a provider."); return; }
+            if (!p.decisionAllowed()) { status.setTextColor(app.RED); status.setText("That provider cannot be used for decision models."); return; }
             if (p.keyError) { status.setTextColor(app.RED); status.setText("Stored key unavailable. Update the provider first."); return; }
+            String base = p.decisionBase();
+            if (base == null || base.isEmpty()) { status.setTextColor(app.RED); status.setText("That provider has no decision endpoint."); return; }
             if (modelId.isEmpty()) { status.setTextColor(app.RED); status.setText("Enter a model ID."); return; }
+            String savedProviderId = decision ? app.store.decisionProviderId : app.store.extractionProviderId;
+            String savedModelId = decision ? app.store.decisionModel : app.store.extractionModel;
+            if (!p.id.equals(savedProviderId) || !modelId.equals(savedModelId)) {
+                status.setTextColor(app.AMBER);
+                status.setText("Save first; Test uses the saved model.");
+                return;
+            }
             final int request = decision ? ++decisionTest : ++extractionTest;
             final View screen = app.frame;
-            final String base = p.base, key = p.key;
-            app.hideKeyboard(model);
+            final String key = p.key;
             status.setTextColor(app.MUTED);
-            status.setText("Testing " + p.preset + " · " + modelId + "…");
+            status.setText("Testing " + p.label() + " · " + modelId + "…");
             test.setEnabled(false);
             test.setAlpha(.6f);
             new Thread(() -> {
@@ -239,13 +260,14 @@ final class RoutingUi {
     }
 
     private void pickProvider(String title, final String[] choice, final Runnable changed) {
-        if (app.store.providers.isEmpty()) { app.toast("Add a provider first"); return; }
-        final List<Store.Provider> list = new ArrayList<>(app.store.providers);
+        final List<Store.Provider> list = new ArrayList<>();
+        for (Store.Provider p : app.store.providers) if (p.decisionAllowed()) list.add(p);
+        if (list.isEmpty()) { app.toast("Add a provider allowed for decision models first"); return; }
         String[] labels = new String[list.size()];
-        int selected = 0;
+        int selected = -1;
         for (int i = 0; i < list.size(); i++) {
             Store.Provider p = list.get(i);
-            labels[i] = p.preset + " · " + p.base + (p.keyError ? " · Key unavailable" : "");
+            labels[i] = p.label() + (p.keyError ? " · Key unavailable" : "");
             if (p.id.equals(choice[0])) selected = i;
         }
         new AlertDialog.Builder(app).setTitle(title)
