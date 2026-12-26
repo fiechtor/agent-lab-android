@@ -67,6 +67,22 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/Routing.java \
   src/nl/fiechtor/agent/RouteSessions.java \
   src/nl/fiechtor/agent/TimedCommands.java \
+  src/nl/fiechtor/agent/AgentLab.java \
+  src/nl/fiechtor/agent/AudioFeatures.java \
+  src/nl/fiechtor/agent/ContextReason.java \
+  src/nl/fiechtor/agent/ContextRules.java \
+  src/nl/fiechtor/agent/FallbackGate.java \
+  src/nl/fiechtor/agent/KeywordPhrases.java \
+  src/nl/fiechtor/agent/MicrophoneRetryPolicy.java \
+  src/nl/fiechtor/agent/RearmFlow.java \
+  src/nl/fiechtor/agent/RearmPolicy.java \
+  src/nl/fiechtor/agent/ScoreText.java \
+  src/nl/fiechtor/agent/SpeakerProfile.java \
+  src/nl/fiechtor/agent/SpeechGate.java \
+  src/nl/fiechtor/agent/TemplateGate.java \
+  src/nl/fiechtor/agent/TestObservations.java \
+  src/nl/fiechtor/agent/WakeTemplate.java \
+  src/nl/fiechtor/agent/WakeVerifier.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/ModelCatalogTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
@@ -91,7 +107,21 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/RouterTest.java \
   tests/java/nl/fiechtor/agent/RoutingTest.java \
   tests/java/nl/fiechtor/agent/RouteSessionsTest.java \
-  tests/java/nl/fiechtor/agent/TimedCommandsTest.java
-for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest; do
+  tests/java/nl/fiechtor/agent/TimedCommandsTest.java \
+  tests/java/nl/fiechtor/agent/AgentLabTest.java \
+  tests/java/nl/fiechtor/agent/ContextReasonTest.java \
+  tests/java/nl/fiechtor/agent/ContextRulesTest.java \
+  tests/java/nl/fiechtor/agent/FallbackGateTest.java \
+  tests/java/nl/fiechtor/agent/KeywordPhrasesTest.java \
+  tests/java/nl/fiechtor/agent/MicrophoneRetryPolicyTest.java \
+  tests/java/nl/fiechtor/agent/PersonalizationTest.java \
+  tests/java/nl/fiechtor/agent/RearmFlowTest.java \
+  tests/java/nl/fiechtor/agent/RearmPolicyTest.java \
+  tests/java/nl/fiechtor/agent/ScoreTextTest.java \
+  tests/java/nl/fiechtor/agent/SpeakerProfileTest.java \
+  tests/java/nl/fiechtor/agent/SpeechGateTest.java \
+  tests/java/nl/fiechtor/agent/TemplateGateTest.java \
+  tests/java/nl/fiechtor/agent/TestObservationsTest.java
+for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest AgentLabTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
