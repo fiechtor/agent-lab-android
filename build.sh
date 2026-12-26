@@ -56,11 +56,50 @@ if [ ! -f "$DEPS_OUT/done" ]; then
   "$BT/d8" --release --min-api 28 --lib "$ANDROID" --output "$DEPS_OUT/dex" "$DEPS_OUT"/jars/*.jar
   touch "$DEPS_OUT/done"
 fi
+# Wake word engine models, pinned by SHA-256 at their upstream releases. Kept in build/models like the
+# other build inputs, so a cached checkout does not download them again.
+mkdir -p build/models
+KWS=sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20
+missing=0
+for f in decoder-epoch-13-avg-2-chunk-16-left-64.onnx encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx \
+         joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx tokens.txt en.phone; do
+  [ -s "build/models/$f" ] || missing=1
+done
+if [ "$missing" = 1 ]; then
+  KWS_TAR=build/$KWS.tar.bz2
+  if [ ! -f "$KWS_TAR" ]; then
+    curl -fsSL --retry 2 -o "$KWS_TAR.tmp" "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$KWS.tar.bz2"
+    mv "$KWS_TAR.tmp" "$KWS_TAR"
+  fi
+  echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  $KWS_TAR" | sha256sum -c --quiet
+  python3 - "$KWS_TAR" build/models "$KWS" <<'PY'
+import sys, tarfile
+tar, out, root = sys.argv[1:]
+with tarfile.open(tar, "r:bz2") as t:
+    for name in ("decoder-epoch-13-avg-2-chunk-16-left-64.onnx", "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+                 "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx", "tokens.txt", "en.phone"):
+        open(f"{out}/{name}", "wb").write(t.extractfile(f"{root}/{name}").read())
+PY
+fi
+model() { f=build/models/$1; [ -f "$f" ] || { curl -fsSL --retry 2 -o "$f.tmp" "$3"; mv "$f.tmp" "$f"; }; echo "$2  $f" | sha256sum -c --quiet; }
+model silero_vad.onnx 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+model speaker_embedding.onnx 00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833 \
+  'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B.onnx'
+while read -r sha name; do echo "$sha  build/models/$name" | sha256sum -c --quiet; done <<'EOF'
+63a22dd60f40fff082ac3e09afa507f6787da36df76ded2fbe145fa233e22c21 decoder-epoch-13-avg-2-chunk-16-left-64.onnx
+408bbd740838c42d5bf6d1c5b80b3c88b616c7860b92d980328b5b068c76ae48 encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx
+190d4067b4cc20b72a42a1916e69d92052000fb7051a427ebb1bc72a69207dc1 joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx
+2d3f32311f9b692b964da3c90e830258d3e78e013cb0c992dbfb15cd5a1a71b0 tokens.txt
+f7000ec3a90544c0c7c16090d8951779c2b322e14dad5006290f498567d439ea en.phone
+EOF
 CP=$(printf '%s:' "$DEPS_OUT"/jars/*.jar)
 rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
 cp -a assets/. build/combined-assets/
 cp -a build/engine-pack/assets/. build/combined-assets/
+mkdir -p build/combined-assets/model
+cp -a build/models/. build/combined-assets/model/
 # commonmark-java reads entities.txt with Class.getResourceAsStream; package it in assets and as a root zip entry.
 mkdir -p build/combined-assets/org/commonmark/internal/util
 unzip -p build/deps/commonmark-0.33.0.jar org/commonmark/internal/util/entities.txt \
@@ -68,6 +107,7 @@ unzip -p build/deps/commonmark-0.33.0.jar org/commonmark/internal/util/entities.
 # Notices for the libraries, shown in Settings.
 mkdir -p build/combined-assets/licenses
 cp licenses/LIBRARIES.md licenses/Apache-2.0 build/combined-assets/licenses/
+cp licenses/LICENSE-*.txt build/combined-assets/licenses/
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" link -I "$ANDROID" --manifest AndroidManifest.xml -A build/combined-assets --version-code "$VERSION_CODE" --version-name "$VERSION" --replace-version -o build/base.apk build/res.zip
 if command -v javac >/dev/null; then
@@ -86,6 +126,13 @@ n=2
 for dex in "$DEPS_OUT"/dex/classes*.dex; do cp "$dex" "build/dex/classes$n.dex"; n=$((n+1)); done
 (cd build/dex && zip -q ../unsigned.apk classes*.dex)
 (cd build/engine-pack && zip -qr ../unsigned.apk lib)
+# sherpa-onnx's arm64 native libraries, from the pinned AAR.
+rm -rf build/apk-libs
+mkdir -p build/apk-libs/lib/arm64-v8a
+for lib in libonnxruntime.so libsherpa-onnx-jni.so; do
+  unzip -p build/deps/sherpa-onnx-2.0.4.aar "jni/arm64-v8a/$lib" > "build/apk-libs/lib/arm64-v8a/$lib"
+done
+(cd build/apk-libs && zip -qr ../unsigned.apk lib)
 "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" -alias agentlab -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Agent Lab Prototype'

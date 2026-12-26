@@ -38,8 +38,8 @@ for f in "${inputs[@]}"; do
     [ -f "$from" ] && { cp -c "$from" "$tree/build/$f" 2>/dev/null || cp "$from" "$tree/build/$f"; break; }
   done
 done
-# The libraries and their dex, so a probe build does not download and dex them again.
-for d in deps deps-out; do
+# The libraries, their dex and the wake word models, so a probe build does not download or dex them again.
+for d in deps deps-out models; do
   for from in "$cache/inputs/$d" "$main/build/$d"; do
     [ -d "$from" ] && { cp -R "$from" "$tree/build/$d"; break; }
   done
@@ -74,7 +74,7 @@ AGENTLAB_KEYSTORE_DIR="$cache/no-release-key" tools/docker-build.sh
 
 cp "build/$signer" "$cache/$signer"
 for f in "${inputs[@]}"; do [ -f "$cache/inputs/$f" ] || cp "build/$f" "$cache/inputs/$f"; done
-for d in deps deps-out; do
+for d in deps deps-out models; do
   [ ! -d "build/$d" ] || { rm -rf "${cache:?}/inputs/$d"; cp -R "build/$d" "$cache/inputs/$d"; }
 done
 apk=$cache/probe.apk   # one file: each is about 100 MB

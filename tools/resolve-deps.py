@@ -17,6 +17,11 @@ REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/ma
 # Gradle would align these through constraints; this resolver does not read them.
 DROP = ("kotlin-stdlib-jdk7", "kotlin-stdlib-jdk8")  # merged into kotlin-stdlib since 1.8
 PIN = {"kotlinx-coroutines-android": "1.11.0"}
+# Not in a Maven repository, so not part of the dependency graph above. sherpa-onnx's AAR carries its Java
+# classes and the arm64 native libraries for the wake word engine; build.sh extracts its libs into the APK.
+# The Wake Router also pinned kotlin-stdlib 2.1.20, but droid-mcp already brings the newer 2.4.21.
+EXTRA = [("1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc",
+          "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar")]
 def get(url):
     try:
         with urllib.request.urlopen(url, timeout=60) as r: return r.read()
@@ -74,3 +79,5 @@ for key in sorted(chosen):
     data = get(url)
     if data is None: sys.exit("missing artifact " + url)
     print(hashlib.sha256(data).hexdigest(), url)
+for sha, url in EXTRA:
+    print(sha, url)

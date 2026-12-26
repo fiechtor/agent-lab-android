@@ -29,6 +29,7 @@ jobs:
             build/pi-bolt-linux-arm64-*.tar.gz
             build/deps
             build/deps-out
+            build/models
           key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py', 'deps.lock') }}
       - run: tools/docker-build.sh
         env:
