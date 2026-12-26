@@ -24,13 +24,24 @@ function redactError(value) {
   return text || "Sign in failed.";
 }
 
+function rawErrorText(value) {
+  let text;
+  try { text = value && typeof value.message === "string" ? value.message : String(value == null ? "" : value); }
+  catch (e) { text = ""; }
+  let status = 0;
+  try { status = Number(value && (value.status || value.statusCode)) || 0; } catch (e) { status = 0; }
+  if (status > 0 && !new RegExp("\\b" + status + "\\b").test(text)) text = status + " " + text;
+  return text;
+}
+
 function refreshErrorKind(value) {
-  const text = redactError(value).toLowerCase();
-  if (/(fetch failed|network|timed out|timeout|enotfound|econnrefused|econnreset|socket|tls|ssl|certificate|dns|offline|temporarily|too many requests|\b429\b|\b500\b|\b502\b|\b503\b|\b504\b)/.test(text))
+  // Classify the raw error, before display redaction truncates it.
+  const text = rawErrorText(value).toLowerCase();
+  if (/(fetch failed|network|timed out|timeout|enotfound|econnrefused|econnreset|socket|tls|ssl|certificate|dns|offline|temporarily|too many requests|rate limit|\b403\b|\b404\b|\b408\b|\b409\b|\b425\b|\b429\b|\b5\d\d\b)/.test(text))
     return "retryable";
-  if (/(invalid_grant|invalid_token|token_revoked|revoked|unauthorized|sign in again|access_denied|refresh_token_reused|invalid_client|expired|no longer valid)/.test(text))
+  if (/\b401\b/.test(text)) return "rejected";
+  if (/(invalid_grant|invalid_token|token_revoked|access_denied|refresh_token_reused|invalid_client|unauthorized_client|sign in again)/.test(text))
     return "rejected";
-  if (/\b(400|401|403|404)\b/.test(text)) return "rejected";
   return "retryable";
 }
 

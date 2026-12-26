@@ -1462,8 +1462,12 @@ final class SessionRuntime {
         }
         if ("input".equals(method) && AuthProtocol.TOKEN_TAG.equals(e.optString("title"))) {
             final String requestId = e.optString("id");
+            if (config == null || !config.oauth) {
+                if (engine != null) engine.cancelExtension(requestId);
+                return;
+            }
             final String requested = e.optString("placeholder", "");
-            final String providerId = config == null ? "" : Engine.providerId(config);
+            final String providerId = Engine.providerId(config);
             final int run = runNumber;
             final boolean runActive = running && !stopping;
             new Thread(() -> {

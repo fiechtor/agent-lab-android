@@ -150,6 +150,11 @@ final class SessionManager {
         else auth.setStore(store);
         if (loginFlow == null) loginFlow = new LoginFlow(appContext, auth);
         else loginFlow.setAuth(auth);
+        loginFlow.setCredentialChanged(new LoginFlow.CredentialChanged() {
+            public void providerChanged(final String providerId) {
+                main.post(() -> applyProviderChange(providerId, null));
+            }
+        });
     }
 
     boolean canScheduleExactAlarms() {
@@ -798,6 +803,25 @@ final class SessionManager {
         ArrayList<SessionRuntime> idle = new ArrayList<>();
         for (SessionRuntime r : runtimes.values()) {
             if (!profileId.equals(r.profileId)) continue;
+            if (r.isActive()) r.configStale = true;
+            else idle.add(r);
+        }
+        if (!idle.isEmpty()) removeRuntimes(idle, false, true, after);
+        else if (after != null) main.post(after);
+    }
+
+    // A saved login, sign-out or new key affects every profile on that provider: idle sessions
+    // are closed and restarted on the next open, and a running/queued reply finishes on the old
+    // engine but is not kept afterwards.
+    void applyProviderChange(String providerId, final Runnable after) {
+        if (providerId == null || providerId.isEmpty() || store == null) {
+            if (after != null) main.post(after);
+            return;
+        }
+        ArrayList<SessionRuntime> idle = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) {
+            Store.Profile profile = store.findProfile(r.profileId);
+            if (profile == null || !providerId.equals(profile.providerId)) continue;
             if (r.isActive()) r.configStale = true;
             else idle.add(r);
         }

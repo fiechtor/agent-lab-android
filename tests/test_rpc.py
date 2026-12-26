@@ -1115,7 +1115,7 @@ export default function (pi) {
 
     # loginauth.js runs Pi's own login/refresh against a local fake OAuth server. The fetch fixture
     # is only for the test; the app's login/refresh engines load loginauth.js alone.
-    oauth_state={"reject":False}
+    oauth_state={"reject":False,"status":0,"long_reject":False}
     class OAuthFake(http.server.BaseHTTPRequestHandler):
         def log_message(self,*a): pass
         def send_json(self,obj,status=200):
@@ -1128,6 +1128,11 @@ export default function (pi) {
             else: self.send_json({"error":"not found"},404)
         def do_GET(self):
             if self.path=="/copilot_internal/v2/token":
+                if oauth_state["status"]:
+                    status=int(oauth_state["status"])
+                    self.send_json({"message":"rate limit exceeded" if status==403 else "temporary failure"},status); return
+                if oauth_state["long_reject"]:
+                    self.send_json({"error":("x"*300)+" invalid_grant"},400); return
                 if oauth_state["reject"]: self.send_json({"error":"invalid_grant"},400); return
                 tok="tid=fake;exp=%d;proxy-ep=proxy.individual.githubcopilot.com;" % (int(time.time())+3600)
                 self.send_json({"token":tok,"expires_at":int(time.time())+3600,"refresh_in":1800,"sku":"copilot"})
@@ -1210,9 +1215,21 @@ export default function (pi) {
         events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
         assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
         oauth_state["reject"]=False
+        oauth_state["long_reject"]=True
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
+        oauth_state["long_reject"]=False
+        for code in (403,404):
+            oauth_state["status"]=code
+            events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+            assert error and error.get("kind")=="retryable" and error.get("message")!="Sign in again",(code,error,result,err)
+        oauth_state["status"]=401
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
+        oauth_state["status"]=0
         events,result,error,err=run_loginauth("refresh","github-copilot",{"PROOF_NETWORK_FAIL":"1"},credential=cred)
         assert error and error.get("kind")=="retryable" and "gho_fake" not in json.dumps(error),(error,)
-        print("PASS: loginauth.js refresh returns rotated credentials, classifies invalid_grant as rejected and network failures as retryable.")
+        print("PASS: loginauth.js refresh returns rotated credentials, classifies invalid_grant/401 as rejected, 403/404/network failures as retryable and raw text before truncation.")
     finally: oauth_fake.shutdown()
 
 server.shutdown()

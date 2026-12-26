@@ -3,6 +3,7 @@ package nl.fiechtor.agent;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 // Pure-Java record store for providers and profiles. Android supplies Bytes and Secrets;
 // desktop tests supply in-memory versions.
@@ -188,7 +189,7 @@ final class Store {
 
     final Bytes bytes;
     final Secrets secrets;
-    final ArrayList<Provider> providers = new ArrayList<>();
+    final List<Provider> providers = new CopyOnWriteArrayList<>();
     final ArrayList<Profile> profiles = new ArrayList<>();
     // Persistent profileId -> Documents/AgentLab folder. Entries stay after deletion so a
     // deleted profile's folder is not reused and restore gives the profile its own folder back.
@@ -890,7 +891,7 @@ final class Store {
         return b.toString();
     }
 
-    Provider findProvider(String id) {
+    synchronized Provider findProvider(String id) {
         for (Provider p : providers) if (p.id.equals(id)) return p;
         return null;
     }
@@ -928,7 +929,7 @@ final class Store {
         return k;
     }
 
-    private Provider addBuiltInProvider(String engineId, String name, String base, String key,
+    private synchronized Provider addBuiltInProvider(String engineId, String name, String base, String key,
             Map<String,String> fields) throws Exception {
         String id = engineId == null ? "" : engineId.trim();
         if (id.isEmpty() || id.length() > 80 || !id.matches("[A-Za-z0-9._-]+"))
@@ -959,7 +960,7 @@ final class Store {
         return addBuiltInProvider(engineId, name, "", key, fields);
     }
 
-    Provider addCustomProvider(String base, String key) throws Exception {
+    synchronized Provider addCustomProvider(String base, String key) throws Exception {
         String b = normalizeBase(base);
         String k = cleanKey(key);
         Provider provider = new Provider(UUID.randomUUID().toString(), Provider.CUSTOM, b, k);
@@ -982,7 +983,7 @@ final class Store {
         return addCustomProvider(base, key);
     }
 
-    void updateProvider(String id, String name, String base, String key, Map<String,String> fields) throws Exception {
+    synchronized void updateProvider(String id, String name, String base, String key, Map<String,String> fields) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         Provider staged;
@@ -1019,7 +1020,7 @@ final class Store {
         existing.revision++;
     }
 
-    void updateProvider(String id, String preset, String base, String key) throws Exception {
+    synchronized void updateProvider(String id, String preset, String base, String key) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         if (existing.custom()) updateProvider(id, Provider.CUSTOM, base, key, Collections.<String,String>emptyMap());
@@ -1187,7 +1188,7 @@ final class Store {
         existing.revision++;
     }
 
-    void removeProvider(String id) {
+    synchronized void removeProvider(String id) {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         for (Profile p : profiles)

@@ -12,8 +12,9 @@ import java.util.*;
 final class LoginFlow {
     interface Observer {
         void changed();
-        void finished(String providerId, String displayName, boolean signedIn, String message);
+        void finished(String providerId, String displayName, boolean signedIn, boolean credentialChanged, String message);
     }
+    interface CredentialChanged { void providerChanged(String providerId); }
 
     static final class Option {
         final String id, label, description;
@@ -38,6 +39,7 @@ final class LoginFlow {
     private final Handler main = new Handler(Looper.getMainLooper());
     private AuthManager auth;
     private Observer observer;
+    private CredentialChanged credentialChanged;
 
     boolean active;
     String providerId = "", engineId = "", providerName = "", displayName = "";
@@ -57,6 +59,7 @@ final class LoginFlow {
     }
 
     void setAuth(AuthManager auth) { this.auth = auth; }
+    void setCredentialChanged(CredentialChanged listener) { this.credentialChanged = listener; }
     void setObserver(Observer observer) {
         this.observer = observer;
         if (observer != null) observer.changed();
@@ -164,19 +167,19 @@ final class LoginFlow {
     private void handleResult(int mySerial, String credentialJson) {
         if (!current(mySerial)) return;
         try { AuthCredential.parse(credentialJson); }
-        catch (IllegalArgumentException e) { finish(mySerial, false, "The provider returned an unreadable sign-in credential."); return; }
+        catch (IllegalArgumentException e) { finish(mySerial, false, false, "The provider returned an unreadable sign-in credential."); return; }
         boolean committed = auth.commitLogin(providerId, engineId, providerName, snapshot, credentialJson);
-        if (committed) finish(mySerial, true, "Signed in to " + displayName + ".");
-        else finish(mySerial, false, "Sign-in was not saved because the provider changed.");
+        if (committed) finish(mySerial, true, true, "Signed in to " + displayName + ".");
+        else finish(mySerial, false, false, "Sign-in was not saved because the provider changed.");
     }
 
     private void handleError(int mySerial, String kind, String message) {
         if (!current(mySerial)) return;
         String shown = message == null || message.trim().isEmpty() ? "Sign in failed. Try again." : message;
-        finish(mySerial, false, shown);
+        finish(mySerial, false, false, shown);
     }
 
-    private void finish(int mySerial, boolean signedIn, String message) {
+    private void finish(int mySerial, boolean signedIn, boolean changedCredential, String message) {
         if (!current(mySerial)) return;
         serial++;
         active = false;
@@ -186,7 +189,9 @@ final class LoginFlow {
         String pid = providerId, display = displayName;
         if (observer != null) {
             observer.changed();
-            observer.finished(pid, display, signedIn, message);
+            observer.finished(pid, display, signedIn, changedCredential, message);
+        } else if (changedCredential && credentialChanged != null) {
+            credentialChanged.providerChanged(pid);
         }
     }
 
@@ -210,7 +215,7 @@ final class LoginFlow {
         String pid = providerId, display = displayName;
         if (observer != null) {
             observer.changed();
-            observer.finished(pid, display, false, "Sign-in cancelled.");
+            observer.finished(pid, display, false, false, "Sign-in cancelled.");
         }
     }
 }

@@ -19,9 +19,9 @@ final class AuthUi {
     private final MainActivity app;
     private final LoginFlow.Observer observer = new LoginFlow.Observer() {
         public void changed() { render(); }
-        public void finished(String providerId, String displayName, boolean signedIn, String message) {
+        public void finished(String providerId, String displayName, boolean signedIn, boolean credentialChanged, String message) {
             render();
-            app.onAuthFinished(providerId, signedIn, message);
+            app.onAuthFinished(providerId, signedIn, credentialChanged, message);
         }
     };
     private AlertDialog sheet, promptDialog;
@@ -92,7 +92,7 @@ final class AuthUi {
                         try {
                             SessionManager.INSTANCE.auth.signOut(existing.id);
                             app.modelCache.remove(existing.id);
-                            app.onAuthFinished(existing.id, false, "Signed out.");
+                            app.onAuthFinished(existing.id, false, true, "Signed out.");
                         } catch (Exception ex) { app.alert("Sign out error", ex.getMessage()); }
                     }).show();
             }));

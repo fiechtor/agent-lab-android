@@ -18,8 +18,23 @@ public class AuthTest {
             + "\",\"expires\":" + expires + (extra == null ? "" : "," + extra) + "}";
     }
 
-    static Store newStore(StoreTest.MapBytes bytes, StoreTest.FakeSecrets secrets) {
+    static Store newStore(StoreTest.MapBytes bytes, Store.Secrets secrets) {
         return Store.load(bytes, secrets, null);
+    }
+
+    static final class BlockingSecrets implements Store.Secrets {
+        final StoreTest.FakeSecrets base = new StoreTest.FakeSecrets();
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        volatile boolean block;
+        public String[] encrypt(String value) throws Exception {
+            if (block) {
+                entered.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("encrypt wait timed out");
+            }
+            return base.encrypt(value);
+        }
+        public String decrypt(String iv, String data) throws Exception { return base.decrypt(iv, data); }
     }
 
     public static void main(String[] args) throws Exception {
@@ -27,6 +42,7 @@ public class AuthTest {
         storeLoginLifecycle();
         staleAndConcurrent();
         managerTokensAndRefresh();
+        keySaveWaitsForRefreshCommit();
         loginStaleness();
         loginEngineContract();
         System.out.println("PASS: AuthTest " + checks + " checks");
@@ -304,6 +320,58 @@ public class AuthTest {
         Store.Provider kim = store.findProvider("kimi-coding");
         check(!kim.isOAuth() && "sk-new-key".equals(kim.key) && kim.credential.isEmpty(),
             "new key during refresh is not overwritten by refreshed login");
+    }
+
+    // A new API key saved while a refresh is encrypting its rotated credential must wait for
+    // the refresh commit, then replace it; the old login must never overwrite the new key.
+    static void keySaveWaitsForRefreshCommit() throws Exception {
+        StoreTest.MapBytes bytes = new StoreTest.MapBytes();
+        BlockingSecrets secrets = new BlockingSecrets();
+        Store store = newStore(bytes, secrets);
+        final long now = 1000L;
+        store.commitLoginCredential("anthropic", "anthropic", "Anthropic", store.loginSnapshot("anthropic"),
+            credential("old-access", "old-refresh", now + 1, null));
+        secrets.block = true;
+        final AuthManager mgr = new AuthManager(store,
+            (id, cred) -> AuthManager.Result.ok(credential("new-access", "new-refresh", now + 9000000, null)), () -> now);
+        final String[] token = {null};
+        final Throwable[] refreshError = {null};
+        Thread refresh = new Thread(() -> {
+            try { token[0] = mgr.accessToken("anthropic"); }
+            catch (Throwable t) { refreshError[0] = t; }
+        }, "refresh-test");
+        refresh.start();
+        check(secrets.entered.await(5, TimeUnit.SECONDS), "refresh reached the encrypted credential write");
+
+        final boolean[] saved = {false};
+        final Throwable[] saveError = {null};
+        Thread saver = new Thread(() -> {
+            try { store.updateProvider("anthropic", "Anthropic", "", "sk-new-key", null); saved[0] = true; }
+            catch (Throwable t) { saveError[0] = t; }
+        }, "key-save-test");
+        saver.start();
+        long deadline = System.currentTimeMillis() + 2000;
+        while (saver.isAlive() && saver.getState() != Thread.State.BLOCKED && System.currentTimeMillis() < deadline)
+            Thread.sleep(5);
+        check(saver.isAlive() && saver.getState() == Thread.State.BLOCKED,
+            "saving a new key waits while the refresh commit is encrypting");
+        secrets.block = false;
+        secrets.release.countDown();
+        refresh.join(5000);
+        saver.join(5000);
+        check(!refresh.isAlive() && !saver.isAlive(), "refresh and key save both finish");
+        check(refreshError[0] == null, "refresh completes without error: " + refreshError[0]);
+        check(saveError[0] == null && saved[0], "key save completes: " + saveError[0]);
+        equal("new-access", token[0], "refreshed access token returned before the key save");
+        Store.Provider after = store.findProvider("anthropic");
+        check(!after.isOAuth() && "sk-new-key".equals(after.key) && after.credential.isEmpty(),
+            "new key is saved and the old login is not restored");
+        check(!bytes.map.containsKey("provider.anthropic.login_data"),
+            "login secret fields are removed by the key save");
+        Store reloaded = Store.load(bytes, secrets, null);
+        Store.Provider again = reloaded.findProvider("anthropic");
+        check(again != null && !again.isOAuth() && "sk-new-key".equals(again.key),
+            "new key survives a reload without the old credential");
     }
 
     static void loginEngineContract() {

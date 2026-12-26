@@ -590,6 +590,10 @@ public class MainActivity extends Activity {
         deleting=true;resetConfirmUiState();
         sessions.applyProfileChange(profileId,restartRunning,()->afterSessionChange(after));
     }
+    void applyProviderChange(String providerId,Runnable after){
+        deleting=true;resetConfirmUiState();
+        sessions.applyProviderChange(providerId,()->afterSessionChange(after));
+    }
     void applyServerChange(String serverId,Runnable after){
         deleting=true;resetConfirmUiState();
         sessions.restartUsing(serverId,()->afterSessionChange(after));
@@ -1182,24 +1186,19 @@ public class MainActivity extends Activity {
         }));
     }
 
-    void onAuthFinished(String providerId,boolean signedIn,String message){
-        modelCache.remove(providerId);
+    void onAuthFinished(String providerId,boolean signedIn,boolean credentialChanged,String message){
         if(message!=null&&!message.isEmpty())toast(message);
-        Store.Profile active=store==null?null:store.activeProfile();
-        boolean activeUses=active!=null&&providerId.equals(active.providerId);
-        if(settings){
+        if(credentialChanged){
+            modelCache.remove(providerId);
+            applyProviderChange(providerId,()->{
+                if(isDestroyed())return;
+                if(settings)showSettings();
+                else{updateStatus();updateControls();}
+            });
+        }else if(settings){
             showSettings();
-        }else if(activeUses){
-            if(signedIn){
-                if(runtime==null||runtime.closed||!runtime.ready)openCurrentSelection();
-                else runtime.configStale=true;
-                updateStatus();updateControls();
-            }else if(runtime!=null&&!runtime.closed){
-                sessions.closeProfile(active.id,true,()->{
-                    if(isDestroyed())return;
-                    openCurrentSelection();updateStatus();updateControls();
-                });
-            }else updateStatus();
+        }else{
+            updateStatus();updateControls();
         }
         if(runtime!=null)sessions.notifyRuntime(runtime);
     }
@@ -1492,10 +1491,7 @@ public class MainActivity extends Activity {
                         }
                         modelCache.remove(saved.id);
                         hideKeyboardIfAny();
-                        Store.Profile active=store.activeProfile();
-                        boolean affects=active!=null&&saved.id.equals(active.providerId);
-                        if(affects)applyProfileChange(active.id,false,this::showSettings);
-                        else showSettings();
+                        applyProviderChange(saved.id,this::showSettings);
                     }catch(Exception ex){alert("Provider error",ex.getMessage());}
                 };
                 if(dropping){
