@@ -57,3 +57,23 @@ _Avoid_: Secure send, blind send
 **Routing**:
 Carrying out a spoken home command with decision and extraction models instead of the LLM.
 _Avoid_: Intent detection, fast path
+
+**Wake word**:
+A locally detected phrase (with optional natural prefixes and aliases) that opens one Agent Lab profile for a voice or text turn.
+_Avoid_: Hotword, route
+
+**Wake command**:
+The optional speech that follows a wake word in the same breath. While the phone is locked, only routed home commands may run, and only with Allow grants or matching rules.
+_Avoid_: Launch prompt
+
+**Personalization**:
+The optional per-wake-word verifier trained from positive and negative spoken examples, compared against the baseline detector by held-out evaluation.
+_Avoid_: Training (reserved for voice training)
+
+**Voice training**:
+Owner voice enrollment, three guided speech samples producing normalized speaker embeddings for owner-only wake words. It is a convenience filter, not authentication.
+_Avoid_: Personalization
+
+**Wake diagnostics**:
+The optional local log of the last 100 wake events and test-mode observations (correct, false trigger, missed trigger), exportable or clearable by the owner.
+_Avoid_: Telemetry
