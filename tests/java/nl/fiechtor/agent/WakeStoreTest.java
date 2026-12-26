@@ -112,7 +112,7 @@ public class WakeStoreTest {
         equal(0, wake.observations().falseTriggers, "zero false trigger observations");
         equal(0, wake.observations().missed, "zero missed observations");
 
-        // A master-shaped store has schema 5 records and no wake.* keys.
+        // A 0.11.0 schema 6 store has provider/profile records and no wake.* keys.
         MapBytes master = new MapBytes();
         Secrets secrets = new Secrets();
         Store store = Store.load(master, secrets, null);
@@ -123,6 +123,7 @@ public class WakeStoreTest {
         int commits = master.commits;
         WakeStore upgraded = new WakeStore(master);
         equal(commits, master.commits, "loading wake store writes nothing on an upgraded install");
+        equal(Store.SCHEMA, master.map.get("schema"), "fixture is a 0.11.0 schema 6 store");
         check(before.equals(master.map), "loading wake store does not alter existing records");
         check(upgraded.wakeWords().isEmpty(), "upgraded install has no wake words");
         for (String key : master.map.keySet()) check(!key.startsWith("wake."), "fresh load writes no wake key: " + key);
@@ -134,7 +135,7 @@ public class WakeStoreTest {
         upgraded.saveSettings(settings);
         for (Map.Entry<String,String> e : before.entrySet())
             equal(e.getValue(), master.map.get(e.getKey()), "existing key unchanged: " + e.getKey());
-        equal("5", master.map.get("schema"), "schema is not bumped");
+        equal("6", master.map.get("schema"), "schema 6 is not bumped by wake records");
         Store reloaded = Store.load(master, secrets, null);
         equal(1, reloaded.providers.size(), "provider survives");
         equal("sk-secret", reloaded.findProvider(provider.id).key, "provider key survives");

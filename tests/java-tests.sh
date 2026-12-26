@@ -141,6 +141,11 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SpeakerProfileTest.java \
   tests/java/nl/fiechtor/agent/SpeechGateTest.java \
   tests/java/nl/fiechtor/agent/TemplateGateTest.java \
-for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest WakeStoreTest WakeGuardTest WakeHandoverTest SpeakerFactsTest WavAudioSourceTest WakeServiceStateTest AppAudioTest WakeUiModelTest WakeHardeningTest SessionServiceGuardTest; do
+  tests/java/nl/fiechtor/agent/SessionServiceGuardTest.java \
+  tests/java/nl/fiechtor/agent/TestObservationsTest.java \
+  tests/java/nl/fiechtor/agent/WakeGuardTest.java \
+  tests/java/nl/fiechtor/agent/WakeHardeningTest.java \
+  tests/java/nl/fiechtor/agent/WakeUiModelTest.java
+for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest WakeStoreTest WakeHandoverTest SpeakerFactsTest WavAudioSourceTest WakeServiceStateTest AppAudioTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest SessionServiceGuardTest TestObservationsTest WakeGuardTest WakeHardeningTest WakeUiModelTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
