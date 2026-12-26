@@ -61,6 +61,7 @@ public class StoreTest {
         schema2UpgradePreservesProfiles();
         schema4UpgradeKeepsProfiles();
         routingSettingsAndProfileFlag();
+        homeAssistantServerSetting();
         upgradeMovesMediumToOffOnce();
         profileDefaultsAndGrantCrud();
         rulesLifecycle();
@@ -627,6 +628,60 @@ public class StoreTest {
         rejected = false;
         try { store.setRouteSimpleCommands("missing", true); } catch (IllegalArgumentException expected) { rejected = true; }
         check(rejected, "route flag needs an existing profile");
+
+        equal(Store.ROUTE_SPEAK, store.findProfile(profile.id).routeVoice, "routed voice defaults to speaking");
+        before = bytes.commits;
+        store.setRouteVoice(profile.id, "chime");
+        equal(before + 1, bytes.commits, "changing routed voice is one commit");
+        equal(Store.ROUTE_CHIME, store.findProfile(profile.id).routeVoice, "routed voice saved");
+        equal(Store.ROUTE_CHIME, Store.load(bytes, secrets, null).findProfile(profile.id).routeVoice, "routed voice reloads");
+        store.setRouteVoice(profile.id, "nonsense");
+        equal(Store.ROUTE_SPEAK, store.findProfile(profile.id).routeVoice, "unknown routed voice falls back to speak");
+        after = Store.load(bytes, secrets, null);
+        after.updateProfile(profile.id, "Renamed", "", provider.id, "m2", "high");
+        equal(Store.ROUTE_SPEAK, after.findProfile(profile.id).routeVoice, "profile update keeps routed voice");
+        after.removeProfile(profile.id);
+        check(!bytes.map.containsKey("profile." + profile.id + ".route_voice"), "deleting removes routed voice key");
+        Store.Profile restored2 = after.restoreProfile(profile.id, "Renamed", "", provider.id, "m2", "high",
+            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE, false, Store.ROUTE_SILENCE);
+        equal(Store.ROUTE_SILENCE, restored2.routeVoice, "restore brings routed voice back");
+        equal(Store.ROUTE_SILENCE, Store.load(bytes, secrets, null).findProfile(profile.id).routeVoice, "restored routed voice reloads");
+    }
+
+    static void homeAssistantServerSetting() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        equal("", store.homeAssistantServerId, "no Home Assistant server by default");
+        check(store.homeAssistantServer() == null, "no Home Assistant server resolved by default");
+        Store.Provider provider = store.addProvider("Custom", "https://api.example.com/v1", "k");
+        store.addProfile("P", "", provider.id, "m", "off");
+        McpServers.Server ha = store.addServer("home-assistant", "https://ha/mcp", Collections.<String,String>emptyMap());
+        McpServers.Server other = store.addServer("other", "https://other/mcp", Collections.<String,String>emptyMap());
+        int before = bytes.commits;
+        store.setHomeAssistantServer(ha.id);
+        equal(before + 1, bytes.commits, "picking Home Assistant is one commit");
+        equal(ha.id, store.homeAssistantServerId, "id saved");
+        check(store.homeAssistantServer() == ha, "server resolved");
+        before = bytes.commits;
+        store.setHomeAssistantServer(ha.id);
+        equal(before, bytes.commits, "same Home Assistant server writes nothing");
+        Store again = Store.load(bytes, secrets, null);
+        equal(ha.id, again.homeAssistantServerId, "Home Assistant server reloads");
+        boolean rejected = false;
+        try { again.setHomeAssistantServer("missing"); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "Home Assistant must be an existing server");
+        again.removeServer(ha.id);
+        equal("", again.homeAssistantServerId, "deleting it clears the setting");
+        check(!bytes.map.containsKey("routing_ha_server"), "deleting removes the setting key");
+        again.setHomeAssistantServer(other.id);
+        before = bytes.commits;
+        again.setHomeAssistantServer("");
+        equal(before + 1, bytes.commits, "clearing is one commit");
+        check(!bytes.map.containsKey("routing_ha_server"), "cleared setting key removed");
+        // A stored id whose server no longer exists is ignored on load.
+        bytes.map.put("routing_ha_server", "gone");
+        equal("", Store.load(bytes, secrets, null).homeAssistantServerId, "stale id ignored on load");
     }
 
     static Store.Profile profileFor(Store store, String id) { return store.findProfile(id); }

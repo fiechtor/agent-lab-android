@@ -25,6 +25,8 @@ final class Store {
     static final String DEFAULT_THINKING = "off";
     static final String SUGGESTED_DECISION_MODEL = "google/gemini-decision-2";
     static final String SUGGESTED_EXTRACTION_MODEL = "cloudflare/clairic";
+    // Spoken routed commands: read a short sentence (default), play a chime, or stay silent.
+    static final String ROUTE_SPEAK = "speak", ROUTE_CHIME = "chime", ROUTE_SILENCE = "silence";
     static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
     static final String[] PRESET_BASE = {"https://openrouter.ai/api/v1", "https://opencode.ai/inference/go/openai/v1", ""};
     static final String[] PRESET_MODEL = {"openai/gpt-4.1-mini", "kimi-k3", "openai/gpt-4.1-mini"};
@@ -116,6 +118,8 @@ final class Store {
         String voiceMode, voiceName, voiceLanguage;
         // Whether spoken commands may take the fast routing path. Off by default.
         boolean routeSimpleCommands;
+        // What a spoken routed command does with its result: speak, chime or silence.
+        String routeVoice = ROUTE_SPEAK;
         final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
         final ArrayList<Rule> rules = new ArrayList<>();
         // Skill ids picked for this profile, in the order picked.
@@ -186,6 +190,8 @@ final class Store {
     // App-wide decision and extraction models, each a provider id and a model id.
     String decisionProviderId = "", decisionModel = "";
     String extractionProviderId = "", extractionModel = "";
+    // App-wide MCP server that is Home Assistant, and a profile's routed-result voice.
+    String homeAssistantServerId = "";
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -373,6 +379,7 @@ final class Store {
                 bytes.get("profile." + id + ".voice_name", ""),
                 bytes.get("profile." + id + ".language", Voice.DEFAULT_LANGUAGE));
             profile.routeSimpleCommands = "1".equals(bytes.get("profile." + id + ".route_commands", ""));
+            profile.routeVoice = normalizeRouteVoice(bytes.get("profile." + id + ".route_voice", ROUTE_SPEAK));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
             profile.grants.keySet().removeIf(Builder::isTool);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
@@ -393,6 +400,16 @@ final class Store {
         decisionModel = bytes.get("decision_model", "");
         extractionProviderId = bytes.get("extraction_provider", "");
         extractionModel = bytes.get("extraction_model", "");
+        homeAssistantServerId = bytes.get("routing_ha_server", "");
+        if (!homeAssistantServerId.isEmpty() && findServer(homeAssistantServerId) == null) homeAssistantServerId = "";
+    }
+
+    static String normalizeRouteVoice(String value) {
+        if (value == null) return ROUTE_SPEAK;
+        String mode = value.trim().toLowerCase(Locale.ROOT);
+        if (ROUTE_CHIME.equals(mode)) return ROUTE_CHIME;
+        if (ROUTE_SILENCE.equals(mode)) return ROUTE_SILENCE;
+        return ROUTE_SPEAK;
     }
 
     // "medium" was the default before schema 4 and some providers reject it. Moved once; a later
@@ -451,6 +468,7 @@ final class Store {
             String renamed = uniqueProfileName(p.name, profiles);
             Profile staged = new Profile(p.id, renamed, p.systemPrompt, p.providerId, p.model, p.thinking, p.documentsFolder);
             staged.routeSimpleCommands = p.routeSimpleCommands;
+            staged.routeVoice = p.routeVoice;
             putProfile(w, staged);
             p.name = renamed;
         }
@@ -584,6 +602,7 @@ final class Store {
         w.put("profile." + p.id + ".voice_name", Voice.normalizeVoiceName(p.voiceName));
         w.put("profile." + p.id + ".language", Voice.normalizeLanguage(p.voiceLanguage));
         w.put("profile." + p.id + ".route_commands", p.routeSimpleCommands ? "1" : "0");
+        w.put("profile." + p.id + ".route_voice", normalizeRouteVoice(p.routeVoice));
     }
     private void putGrants(Write w, Profile p) { w.put(grantsKey(p.id), encodeGrants(p.grants)); }
     private void putRules(Write w, Profile p) { w.put(rulesKey(p.id), encodeRules(p.rules)); }
@@ -684,6 +703,7 @@ final class Store {
             Profile staged = new Profile(builder.id, builder.name, builder.systemPrompt,
                 providerId, m, builder.thinking, builder.documentsFolder);
             staged.routeSimpleCommands = builder.routeSimpleCommands;
+            staged.routeVoice = builder.routeVoice;
             putProfile(w, staged);
         }
         w.put("profile_folders", encodeProfileFolders(profileFolders));
@@ -719,6 +739,7 @@ final class Store {
         Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking),
             profile.documentsFolder, voiceMode, voiceName, voiceLanguage);
         staged.routeSimpleCommands = profile.routeSimpleCommands;
+        staged.routeVoice = profile.routeVoice;
         Write w = new Write();
         putProfile(w, staged);
         w.commit(bytes);
@@ -739,6 +760,29 @@ final class Store {
         w.put("profile." + profileId + ".route_commands", on ? "1" : "0");
         w.commit(bytes);
         profile.routeSimpleCommands = on;
+    }
+    void setRouteVoice(String profileId, String value) {
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        String next = normalizeRouteVoice(value);
+        if (next.equals(profile.routeVoice)) return;
+        Write w = new Write();
+        w.put("profile." + profileId + ".route_voice", next);
+        w.commit(bytes);
+        profile.routeVoice = next;
+    }
+    void setHomeAssistantServer(String serverId) {
+        String next = serverId == null ? "" : serverId.trim();
+        if (!next.isEmpty() && findServer(next) == null) throw new IllegalArgumentException("Server not found.");
+        if (next.equals(homeAssistantServerId)) return;
+        Write w = new Write();
+        if (next.isEmpty()) w.remove("routing_ha_server");
+        else w.put("routing_ha_server", next);
+        w.commit(bytes);
+        homeAssistantServerId = next;
+    }
+    McpServers.Server homeAssistantServer() {
+        return homeAssistantServerId.isEmpty() ? null : findServer(homeAssistantServerId);
     }
     String grantFor(Profile profile, String tool) {
         return profile == null || tool == null ? null : profile.grants.get(tool);
@@ -915,6 +959,7 @@ final class Store {
         w.remove("profile." + id + ".voice_name");
         w.remove("profile." + id + ".language");
         w.remove("profile." + id + ".route_commands");
+        w.remove("profile." + id + ".route_voice");
         w.put("profile_ids", joinProfileIds(remaining));
         if (!nextActive.equals(activeProfileId)) {
             if (nextActive.isEmpty()) w.remove("active_profile");
@@ -937,6 +982,12 @@ final class Store {
     }
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
             String voiceMode, String voiceName, String voiceLanguage, boolean routeSimpleCommands) throws Exception {
+        return restoreProfile(id, name, systemPrompt, providerId, model, thinking,
+            voiceMode, voiceName, voiceLanguage, routeSimpleCommands, ROUTE_SPEAK);
+    }
+    Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+            String voiceMode, String voiceName, String voiceLanguage, boolean routeSimpleCommands,
+            String routeVoice) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be restored.");
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
@@ -950,6 +1001,7 @@ final class Store {
         Profile profile = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(),
             providerId, checkModel(model), normalizeThinking(thinking), folder, voiceMode, voiceName, voiceLanguage);
         profile.routeSimpleCommands = routeSimpleCommands;
+        profile.routeVoice = normalizeRouteVoice(routeVoice);
         // The grants, rules, skill picks and server picks of a deleted profile stay stored under its id.
         decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
         profile.grants.keySet().removeIf(Builder::isTool);
@@ -1844,9 +1896,11 @@ final class Store {
         }
         for (String field : new String[]{"name", "url", "headers", "tools", "revision"}) w.remove(mcpField(id, field));
         w.put("mcp_ids", serverIds(server, null));
+        if (id.equals(homeAssistantServerId)) w.remove("routing_ha_server");
         w.commit(bytes);
         for (Runnable r : apply) r.run();
         mcpServers.remove(server);
+        if (id.equals(homeAssistantServerId)) homeAssistantServerId = "";
     }
 
     // Stages the move of grants and rules from a server's old engine tool names to its new ones;

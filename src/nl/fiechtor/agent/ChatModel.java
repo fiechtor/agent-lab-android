@@ -46,7 +46,7 @@ final class ChatModel {
         final String text;
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
-        boolean live, expanded;
+        boolean live, expanded, routed;
         // Raised on every change, so a view knows when to redraw.
         int version;
 
@@ -95,11 +95,11 @@ final class ChatModel {
         }
         StringBuilder out = new StringBuilder();
         if (waiting != null) out.append("Waiting for you · ").append(waiting.tool);
-        else if (turn.live) {
+        else if (turn.live || current != null) {
             if (current != null) out.append(current.state == State.PREPARING ? "Preparing " : "Running ").append(line(current));
             else if (showThinking && turn.thinkingNow()) out.append("Thinking…");
             else out.append(calls == 0 ? "Working…" : "Working · " + steps(calls));
-        } else out.append(calls == 0 ? "Thought" : "Worked · " + steps(calls));
+        } else out.append(calls == 0 ? "Thought" : (turn.routed ? "Routed · " : "Worked · ") + steps(calls));
         if (failed > 0) out.append(" · ").append(failed).append(" failed");
         if (refused > 0) out.append(" · ").append(refused).append(" refused");
         if (notRun > 0) out.append(" · ").append(notRun).append(" not run");
@@ -170,6 +170,70 @@ final class ChatModel {
 
     void notice(String text) { items.add(new Item(Item.NOTICE, text)); }
 
+    // A routed spoken command is shown without settling the live LLM turn it may run beside.
+    Item spokenOwner(String text) {
+        Item item = new Item(Item.OWNER, text);
+        items.add(item);
+        return item;
+    }
+
+    Item routedTurn() {
+        Item item = new Item(Item.TURN, "");
+        item.routed = true;
+        items.add(item);
+        return item;
+    }
+
+    Part routedCall(Item turn, String callId, String tool, Map<?,?> callArgs) {
+        Part p = new Part(Part.CALL, message, redact);
+        p.callId = callId == null ? "" : callId;
+        p.tool = McpServers.clean(tool == null ? "" : tool);
+        p.args = args(callArgs);
+        p.state = State.PREPARING;
+        turn.parts.add(p);
+        turn.version++;
+        return p;
+    }
+
+    void routedCall(Item turn, Part p, State state, String output, String reason) {
+        if (turn == null || p == null) return;
+        p.state = state == null ? State.DONE : state;
+        p.output = output == null ? "" : output;
+        p.reason = reason == null ? "" : reason;
+        p.ended = true;
+        turn.version++;
+    }
+
+    void routedAnswer(Item turn, String text) {
+        if (turn == null) return;
+        String value = text == null ? "" : text;
+        if (value.isEmpty()) return;
+        Part p = new Part(Part.TEXT, message, redact);
+        p.set(value);
+        p.ended = true;
+        turn.parts.add(p);
+        turn.version++;
+    }
+
+    private void routedDetails(Map<?,?> details) {
+        if (details == null || details.isEmpty()) return;
+        String utterance = string(details.get("utterance"));
+        if (utterance.isEmpty()) return;
+        spokenOwner(utterance);
+        Item turn = routedTurn();
+        Object calls = details.get("calls");
+        if (calls instanceof List) for (Object raw : (List<?>) calls) {
+            Map<?,?> entry = map(raw);
+            String tool = string(entry.get("tool"));
+            if (tool.isEmpty()) continue;
+            Part p = routedCall(turn, string(entry.get("callId")), tool, map(entry.get("args")));
+            State state = State.DONE;
+            try { state = State.valueOf(string(entry.get("state"))); } catch (IllegalArgumentException ignored) {}
+            routedCall(turn, p, state, string(entry.get("output")), string(entry.get("reason")));
+        }
+        routedAnswer(turn, string(details.get("answer")));
+    }
+
     // The turn that still receives parts, or null.
     Item openTurn() { return turn != null && turn.live ? turn : null; }
 
@@ -219,7 +283,7 @@ final class ChatModel {
         for (int i = items.size() - 1; i >= 0; i--) {
             Item item = items.get(i);
             if (item.kind == Item.OWNER) return "";
-            if (item.kind != Item.TURN) continue;
+            if (item.kind != Item.TURN || item.routed) continue;
             StringBuilder out = new StringBuilder();
             int found = -1;
             for (int j = item.parts.size() - 1; j >= 0; j--) {
@@ -393,6 +457,11 @@ final class ChatModel {
             current = byId.get(current.get("parentId"));
         }
         for (Map<?,?> entry : branch) {
+            if ("custom_message".equals(entry.get("type"))) {
+                if ("agentlab-route".equals(string(entry.get("customType"))))
+                    routedDetails(map(entry.get("details")));
+                continue;
+            }
             if (!"message".equals(entry.get("type"))) continue;
             Map<?,?> m = map(entry.get("message"));
             String role = string(m.get("role"));

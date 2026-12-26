@@ -740,6 +740,70 @@ final class VoiceController {
         if (VoiceTurns.autoListensAfterReply(view)) requestListen(ListenFor.PROMPT);
     }
 
+    void onRoutedFinished(SessionRuntime runtime, String spoken, boolean handled) {
+        if (!active || runtime == null || runtime != host.currentRuntime()) return;
+        if (left) {
+            if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) {
+                state = VoiceTurns.State.IDLE; notice = ""; reading = false;
+                render();
+            }
+            return;
+        }
+        stopListening();
+        ++speechGeneration;
+        output.stop();
+        reading = false;
+        caption = spoken == null ? "" : spoken;
+        partial = "";
+        notice = "";
+        if (!handled) {
+            state = VoiceTurns.State.IDLE;
+            notice = "Could not send that prompt.";
+            render();
+            return;
+        }
+        Store.Profile profile = host.currentProfile();
+        String mode = profile == null ? Store.ROUTE_SPEAK : Store.normalizeRouteVoice(profile.routeVoice);
+        final int gen = ++speechGeneration;
+        if (Store.ROUTE_SILENCE.equals(mode) || spoken == null || spoken.trim().isEmpty()) {
+            state = VoiceTurns.State.IDLE;
+            render();
+            finishRoutedVoice(gen);
+            return;
+        }
+        state = VoiceTurns.State.SPEAKING;
+        applyVoiceSettings();
+        render();
+        if (Store.ROUTE_CHIME.equals(mode)) {
+            output.chime(ok -> main.runOnUiThread(() -> finishRoutedVoice(gen)));
+            return;
+        }
+        String said = Voice.cutForSpeech(spoken, Voice.ASK_SPEECH_MAX);
+        output.speak(said, ok -> main.runOnUiThread(() -> {
+            if (gen != speechGeneration) return;
+            if (ok) finishRoutedVoice(gen);
+            else {
+                reading = false; state = VoiceTurns.State.IDLE;
+                notice = "Could not read the reply aloud.";
+                render();
+            }
+        }));
+    }
+
+    private void finishRoutedVoice(int gen) {
+        if (!active || left || gen != speechGeneration) return;
+        SessionRuntime runtime = host.currentRuntime();
+        if (runtime != null && runtime.running) {
+            state = VoiceTurns.State.IDLE; notice = ""; reading = false;
+            render();
+            return;
+        }
+        if (syncCurrentPrompts()) return;
+        state = VoiceTurns.State.IDLE; notice = ""; reading = false;
+        render();
+        if (VoiceTurns.autoListensAfterReply(view)) requestListen(ListenFor.PROMPT);
+    }
+
     // ---- confirmations and questions ----
 
     private boolean syncCurrentPrompts() {

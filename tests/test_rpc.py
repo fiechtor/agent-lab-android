@@ -22,6 +22,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         auth_headers.append(self.headers.get("Authorization"))
         if self.headers.get("Authorization")!="Bearer dummy":
             self.send_response(401);self.send_header("Content-Type","application/json");self.end_headers();self.wfile.write(b'{"error":{"message":"Invalid API key","type":"invalid_request_error","code":"invalid_api_key"}}');return
+        if script.get("delay"): time.sleep(script["delay"])
         self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
         def chunk(delta,finish=None):
             data={"id":"chatcmpl-test","object":"chat.completion.chunk","created":int(time.time()),"model":"test-model","choices":[{"index":0,"delta":delta,"finish_reason":finish}]}
@@ -73,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Flags mirror Engine.start: gate loaded with -e, only granted tools exposed, --no-mcp.
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates",
-         "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked.","--append-system-prompt","MOBILE-VOICE-RULES"]
+         "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),"--system-prompt","Read note.txt when asked.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect():
@@ -128,6 +129,69 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS: real Pi-Bolt boot, gate ready handshake, only read exposed, gate confirms and blocks with reason, tool result returned, second provider turn, streamed reply and agent_settled.")
         print("Gate requests:",json.dumps(gate_requests))
     finally: proc.terminate();proc.wait(timeout=10)
+
+    # Routed context extension command: /agentlab-route appends a hidden custom message for
+    # the next model request without starting a turn, including while a reply is streaming.
+    script["delay"]=0.4
+    script["text"]="Said: "
+    route_text="ROUTED-SMOKE-MARKER-912"
+    route_payload=json.dumps({"context":"Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: "+route_text,
+        "details":{"utterance":route_text,"calls":[{"tool":"mcp__ha__on","args":{"name":"lamp"},"result":"Turned on lamp"}]}})
+    route_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    calls.clear()
+    route_proc=subprocess.Popen(route_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    route_events=queue.Queue()
+    def collect_route():
+        for l in route_proc.stdout:
+            try: route_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        route_events.put(None)
+    threading.Thread(target=collect_route,daemon=True).start()
+    def send_route(x):
+        route_proc.stdin.write(json.dumps(x)+"\n");route_proc.stdin.flush()
+    route_seen=[]
+    def until_route(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=route_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+route_proc.stderr.read())
+            route_seen.append(e)
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_route({"id":"boot","type":"get_state"})
+        until_route(lambda e:e.get("id")=="boot")
+        # Idle route record appends without starting a model turn.
+        send_route({"id":"r0","type":"prompt","message":"/agentlab-route "+route_payload})
+        response=until_route(lambda e:e.get("id")=="r0")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        assert len(calls)==0,calls
+        # While a reply is streaming, the route record is still appended after the turn.
+        send_route({"id":"p1","type":"prompt","message":"Say something."})
+        time.sleep(0.05)
+        send_route({"id":"r1","type":"prompt","message":"/agentlab-route "+route_payload})
+        response=until_route(lambda e:e.get("id")=="r1")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        until_route(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1,("route command must not start a model turn",len(calls))
+        send_route({"id":"entries","type":"get_entries"})
+        entries=until_route(lambda e:e.get("id")=="entries")["data"]["entries"]
+        custom=[e for e in entries if e.get("type")=="custom_message"
+            and e.get("customType")=="agentlab-route"]
+        assert len(custom)>=2,entries
+        assert route_text in custom[-1]["content"] and custom[-1]["display"] is False and route_text in json.dumps(custom[-1]),custom[-1]
+        # The next prompt sends the custom message to the provider as user-role context.
+        send_route({"id":"p2","type":"prompt","message":"What did I say?"})
+        until_route(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==2,len(calls)
+        assert route_text in json.dumps(calls[-1]["messages"]),calls[-1]
+        print("PASS: /agentlab-route appends hidden custom context without a turn, including while streaming, persists it and sends it to the next prompt.")
+    finally:
+        script["delay"]=0
+        route_proc.terminate();route_proc.wait(timeout=10)
 
     # Saved sessions: a run without --no-session writes a session file, and --continue resumes it.
     session_dir=path/"sessions"

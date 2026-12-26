@@ -55,7 +55,7 @@ public class SessionReaderTest {
             s1.append(message("x1", "m2", "user", "\"ABANDONED BRANCH SECRET\"")).append('\n');
             s1.append(message("m3", "m2", "toolResult", "[{\"type\":\"text\",\"text\":\"SECRET TOOL OUTPUT\"}]")).append('\n');
             s1.append(message("m4", "m3", "assistant", "[{\"type\":\"text\",\"text\":\"The next train is at nine.\"}]")).append('\n');
-            s1.append("{\"type\":\"message\",\"id\":\"m5\",\"parentId\":\"m4\",\"timestamp\":\"2025-01-02T10:05:00.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"todo\",\"content\":[{\"type\":\"text\",\"text\":\"Created #1\"}],\"details\":{\"action\":\"create\",\"tasks\":[{\"id\":1,\"subject\":\"Book the train\",\"status\":\"in_progress\"},{\"id\":2,\"subject\":\"Pack\",\"status\":\"pending\"},{\"id\":3,\"subject\":\"Old\",\"status\":\"deleted\"}],\"nextId\":4},\"timestamp\":1735812300000}}\n");
+            s1.append("{\"type\":\"message\",\"id\":\"m5\",\"parentId\":\"m4\",\"timestamp\":\"2025-01-02T10:05:00.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"t1\",\"toolName\":\"todo\",\"content\":[{\"type\":\"text\",\"text\":\"Created #1\"}],\"details\":{\"action\":\"create\",\"tasks\":[{\"id\":1,\"subject\":\"Book the train\",\"status\":\"in_progress\"},{\"id\":2,\"subject\":\"Pack\",\"status\":\"pending\"},{\"id\":3,\"subject\":\"Old\",\"status\":\"deleted\"}],\"nextId\":4},\"timestamp\":1735812300000}}\n");            s1.append("{\"type\":\"custom_message\",\"id\":\"m6\",\"parentId\":\"m5\",\"customType\":\"agentlab-route\",\"content\":\"note\",\"display\":false,\"details\":{\"utterance\":\"turn on the kitchen light\",\"calls\":[{\"tool\":\"mcp__ha__intent__HassTurnOn\",\"args\":{\"name\":\"Kitchen light\"}}],\"answer\":\"Turned on Kitchen light.\"}}\n");
             write(dir.resolve("s1.jsonl"), s1.toString());
             write(dir.resolve("s2.jsonl"),
                 "{\"type\":\"session\",\"version\":3,\"id\":\"s2\"}\n" + message("n1", null, "user", "\"Pack the bags\"") + "\n");
@@ -94,6 +94,9 @@ public class SessionReaderTest {
             contains(transcript.toString(), "Assistant: I will check the timetable.", "reply is shown");
             contains(transcript.toString(), "Tool call: read {\"path\":\"timetable.txt\"}", "tool call is one line with arguments");
             contains(transcript.toString(), "The next train is at nine.", "later reply is shown");
+            contains(transcript.toString(), "You: turn on the kitchen light", "routed command is read");
+            contains(transcript.toString(), "Tool call: mcp__ha__intent__HassTurnOn {\"name\":\"Kitchen light\"}", "routed call is one line");
+            contains(transcript.toString(), "Assistant: Turned on Kitchen light.", "routed result is read");
             absent(transcript.toString(), "SECRET TOOL OUTPUT", "tool results are hidden");
             absent(transcript.toString(), "SECRET THINKING", "thinking is hidden");
             absent(transcript.toString(), "ABANDONED BRANCH SECRET", "abandoned branches are not read");

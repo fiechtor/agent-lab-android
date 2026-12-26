@@ -19,6 +19,8 @@ final class SessionManager {
         void runtimeDelta(SessionRuntime runtime);
         void sessionsChanged();
         void runSettled(SessionRuntime runtime);
+        // A spoken routed command finished (handled), or fell back without sending to the LLM.
+        void routedFinished(SessionRuntime runtime, String spoken, boolean handled);
     }
 
     final Handler main = new Handler(Looper.getMainLooper());
@@ -365,6 +367,20 @@ final class SessionManager {
         return result == RunQueue.Result.QUEUED;
     }
 
+    // Starts routing a spoken command when its profile has routing on; it may run while the
+    // session is busy with the LLM. False means the caller should send it to the LLM as before.
+    boolean routeSpokenIfEnabled(SessionRuntime runtime, String text) {
+        if (runtime == null || runtime.closed || !runtime.ready || store == null) return false;
+        Store.Profile profile = store.findProfile(runtime.profileId);
+        if (profile == null || !profile.routeSimpleCommands) return false;
+        runtime.routeSpoken(text);
+        return true;
+    }
+
+    void routedFinished(SessionRuntime runtime, String spoken, boolean handled) {
+        if (observer != null) observer.routedFinished(runtime, spoken, handled);
+    }
+
     void stop(SessionRuntime runtime) {
         if (runtime == null || runtime.closed) return;
         if (runtime.queued) {
@@ -417,7 +433,7 @@ final class SessionManager {
                 ? profile.documentsFolder : WorkspaceFiles.profileFolderName(runtime.profileName);
             Outbox.copyAsync(app, runtime.profileId, folder, null);
         }
-        if (runtime.confirmations.hasPending()) runtime.confirmations.clear();
+        runtime.confirmations.clearUnrouted();
         if (runtime.asks.hasPending()) runtime.asks.clear();
         boolean looked = isLookingAt(runtime);
         boolean finishNotice = SessionNotices.notifyFinished(appVisible, looked);

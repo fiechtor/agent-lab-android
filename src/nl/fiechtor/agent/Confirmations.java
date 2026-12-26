@@ -24,6 +24,8 @@ final class Confirmations {
         final PhoneTargets.Target phoneTarget;
         // The engine's tool call this is about, so the chat can mark it; empty if unknown.
         String callId = "";
+        // True for a spoken routed command the app runs itself instead of the engine gate.
+        boolean routed;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
             this(id, tool, canonicalArgs, displayArgs, null, null, null);
         }
@@ -152,6 +154,18 @@ final class Confirmations {
         pending = null;
         if (request != null) responder.answer(request, false, why);
         while (!queue.isEmpty()) responder.answer(queue.poll(), false, why);
+    }
+
+    // Drops pending calls that are not spoken routed calls; a routed call keeps waiting for its answer.
+    void clearUnrouted() {
+        if (pending != null && !pending.routed) pending = null;
+        if (!queue.isEmpty()) {
+            ArrayDeque<Request> kept = new ArrayDeque<>();
+            for (Request r : queue) if (r.routed) kept.add(r);
+            queue.clear();
+            queue.addAll(kept);
+        }
+        drain();
     }
 
     void clear() {

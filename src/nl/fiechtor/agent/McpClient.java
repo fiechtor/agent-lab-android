@@ -7,8 +7,8 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-// Pure-Java streamable HTTP client that only lists a server's tools. It blocks: never call it
-// on the UI thread. Header values go into requests and nowhere else.
+// Pure-Java streamable HTTP client for listing a server's tools and calling one. It blocks:
+// never call it on the UI thread. Header values go into requests and nowhere else.
 final class McpClient {
     private static final int MAX_BYTES = 4 * 1024 * 1024, MAX_PAGES = 20, MAX_TOOLS = 500;
 
@@ -35,17 +35,21 @@ final class McpClient {
         finally { client.end(); }
     }
 
+    // The text blocks a tool returned, and whether the server marked the call an error.
+    static final class CallResult {
+        final String text;
+        final boolean isError;
+        CallResult(String text, boolean isError) { this.text = text == null ? "" : text; this.isError = isError; }
+    }
+
+    static CallResult callTool(String url, Map<String,String> headers, String tool, Map<String,Object> args, int timeoutMs) throws IOException {
+        McpClient client = new McpClient(url, headers, timeoutMs);
+        try { return client.call(tool, args); }
+        finally { client.end(); }
+    }
+
     private List<McpServers.Tool> list() throws IOException {
-        LinkedHashMap<String,Object> info = new LinkedHashMap<>();
-        info.put("name", "Agent Lab");
-        info.put("version", "1");
-        LinkedHashMap<String,Object> init = new LinkedHashMap<>();
-        init.put("protocolVersion", "2025-06-18");
-        init.put("capabilities", new LinkedHashMap<String,Object>());
-        init.put("clientInfo", info);
-        Object version = request("initialize", init).get("protocolVersion");
-        protocol = version instanceof String && ((String) version).matches("[0-9-]+") ? (String) version : null;
-        send(message(null, "notifications/initialized", null), null);
+        initialize();
 
         LinkedHashMap<String,McpServers.Tool> tools = new LinkedHashMap<>();
         String cursor = null;
@@ -68,6 +72,42 @@ final class McpClient {
             cursor = (String) next;
         }
         return new ArrayList<>(tools.values());
+    }
+
+    private CallResult call(String tool, Map<String,Object> args) throws IOException {
+        initialize();
+        LinkedHashMap<String,Object> params = new LinkedHashMap<>();
+        params.put("name", tool);
+        params.put("arguments", args == null ? Collections.<String,Object>emptyMap() : args);
+        Map<?,?> result = request("tools/call", params);
+        boolean isError = Boolean.TRUE.equals(result.get("isError"));
+        Object content = result.get("content");
+        StringBuilder text = new StringBuilder();
+        if (content instanceof List) for (Object raw : (List<?>) content) {
+            if (!(raw instanceof Map)) continue;
+            Map<?,?> block = (Map<?,?>) raw;
+            String type = block.get("type") instanceof String ? (String) block.get("type") : "";
+            if (!"text".equals(type)) continue;
+            Object value = block.get("text");
+            if (!(value instanceof String)) continue;
+            if (text.length() > 0) text.append('\n');
+            text.append((String) value);
+        }
+        return new CallResult(text.toString(), isError);
+    }
+
+    private void initialize() throws IOException {
+        if (protocol != null) return;
+        LinkedHashMap<String,Object> info = new LinkedHashMap<>();
+        info.put("name", "Agent Lab");
+        info.put("version", "1");
+        LinkedHashMap<String,Object> init = new LinkedHashMap<>();
+        init.put("protocolVersion", "2025-06-18");
+        init.put("capabilities", new LinkedHashMap<String,Object>());
+        init.put("clientInfo", info);
+        Object version = request("initialize", init).get("protocolVersion");
+        protocol = version instanceof String && ((String) version).matches("[0-9-]+") ? (String) version : null;
+        send(message(null, "notifications/initialized", null), null);
     }
 
     private static String message(Integer id, String method, Map<String,Object> params) {
