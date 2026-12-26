@@ -77,9 +77,11 @@ final class TimedCommands {
         boolean progressed() { return ok() || partial; }
 
         // The details shape the chat model and route.js already understand.
-        LinkedHashMap<String,Object> details() {
+        LinkedHashMap<String,Object> details() { return details("timed-" + id); }
+
+        LinkedHashMap<String,Object> details(String routeId) {
             LinkedHashMap<String,Object> details = new LinkedHashMap<>();
-            details.put("routeId", "timed-" + id);
+            details.put("routeId", routeId == null || routeId.isEmpty() ? "timed-" + id : routeId);
             details.put("utterance", utterance);
             details.put("timedResult", Boolean.TRUE);
             LinkedHashMap<String,Object> call = new LinkedHashMap<>();
@@ -153,14 +155,6 @@ final class TimedCommands {
         return true;
     }
 
-    // Records a result that must outlive a closed session (primary duration call result).
-    synchronized boolean addResult(Result result) throws IOException {
-        if (result == null || result.id == null || result.id.isEmpty()) return false;
-        results.add(result.copy());
-        save();
-        return true;
-    }
-
     // Removes every scheduled command and pending result of a deleted profile.
     synchronized List<Entry> cancelProfile(String profileId) throws IOException {
         ArrayList<Entry> removed = new ArrayList<>();
@@ -212,8 +206,9 @@ final class TimedCommands {
             if (activeIds != null && activeIds.contains(e.id)) continue;
             if (e.inFlight) {
                 entries.remove(e);
-                Result r = result(e, ChatModel.State.NOT_RUN.name(),
-                    "Not run: the scheduled command was interrupted and was not run again.", now);
+                Result r = result(e, ChatModel.State.UNKNOWN.name(),
+                    "Outcome unknown: the scheduled command may have run before the app interrupted it; it was not run again.",
+                    now, true, false);
                 results.add(r);
                 made.add(r.copy());
                 changed = true;

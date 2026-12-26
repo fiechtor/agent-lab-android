@@ -104,9 +104,9 @@ public class TimedCommandsTest {
         check(!unknown.progressed(), "maybe-happened result has not progressed");
         equal(1, reloaded.takeResults("p2", "/different", "session-7").size(), "result matches by session id");
         check(new TimedCommands(file).results().isEmpty(), "session-id match persisted away");
-        TimedCommands.Result extra = TimedCommands.result(byId, ChatModel.State.FAILED.name(), "partial", 8000, false, true);
-        extra.id = "primary-1";
-        check(reloaded.addResult(extra), "closed-session result can be added");
+        TimedCommands.Entry partialEntry = entry("e4", "p3", "/sessions/partial", 8000);
+        reloaded.add(partialEntry);
+        reloaded.complete("e4", TimedCommands.result(partialEntry, ChatModel.State.FAILED.name(), "partial", 9000, false, true));
         TimedCommands.Result savedPartial = new TimedCommands(file).results().get(0);
         check(savedPartial.partial && savedPartial.progressed(), "partial result flag survives reload");
         Files.delete(dir);
@@ -160,7 +160,10 @@ public class TimedCommandsTest {
         check(store.contains("e2"), "active entry stays");
         made = store.reconcile(due + 600_000, Collections.<String>emptySet());
         equal(1, made.size(), "interrupted entry is reported");
-        check(made.get(0).message.contains("interrupted"), "interrupted result wording");
+        equal(ChatModel.State.UNKNOWN.name(), made.get(0).state, "interrupted entry outcome is unknown");
+        check(made.get(0).maybeHappened && !made.get(0).partial, "interrupted entry may have happened");
+        check(made.get(0).message.startsWith("Outcome unknown:") && made.get(0).message.contains("may have run")
+            && made.get(0).message.contains("was not run again"), "interrupted result wording");
         check(!store.contains("e2"), "interrupted entry is not run again");
         Files.delete(dir);
     }

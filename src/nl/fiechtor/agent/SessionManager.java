@@ -210,17 +210,6 @@ final class SessionManager {
         });
     }
 
-    // Stores a primary duration result when its session closed while the call was in flight.
-    void recordTimedResult(TimedCommands.Result result) {
-        if (result == null) return;
-        if (timed == null && app != null) ensureTimed(app);
-        if (timed != null) {
-            try { timed.addResult(result); } catch (IOException ignored) {}
-        }
-        notifyTimedResult(result);
-        deliverTimedResultsToOpen();
-    }
-
     void promptExactAlarm(String message) {
         final MainActivity a = activity;
         if (a == null || a.isDestroyed()) return;

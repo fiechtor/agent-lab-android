@@ -877,12 +877,12 @@ final class SessionRuntime {
     }
 
     // The session closed (restart or removal) while a duration primary was in flight. Its undo
-    // was settled above; keep the primary result as a pending timed result so the session and
-    // owner still see it.
+    // was settled above; replace the job's journal snapshot with the result and notify.
     private void reportClosedPrimary(RoutedJob job, int index, Routing.Result result, long now) {
         if (index < 0 || index >= job.calls.size()) return;
         Routing.Prepared prepared = job.calls.get(index);
         Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
+        if (profile == null) return;
         TimedCommands.Result r = new TimedCommands.Result();
         r.id = "primary-" + UUID.randomUUID().toString();
         r.profileId = profileId;
@@ -902,9 +902,9 @@ final class SessionRuntime {
         r.partial = result.partial;
         r.dueAt = job.inverseDueAt[index] > 0 ? job.inverseDueAt[index] : now;
         r.finishedAt = now;
-        LinkedHashMap<String,Object> details = r.details();
+        LinkedHashMap<String,Object> details = r.details(job.routeId);
         manager.recordRoutedSession(this, sessionId, r.utterance, Routing.timedResultContextText(r), details);
-        manager.recordTimedResult(r);
+        manager.notifyTimedResult(r);
     }
 
     private void finishRoutedCall(RoutedCall routed, Routing.Result result, ChatModel.State state) {
