@@ -7,10 +7,10 @@ import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
 
-// App-side journal for routed commands in a session Pi has not written yet. Pi creates a new
-// session file only after a user or assistant message, so a routed-only session (for example
-// from Wake Router) would otherwise vanish on switch or restart. The journal is materialized
-// into a valid Pi JSONL session once the engine is closed or on the next app start.
+// App-side journal for routed commands whose record is not safely in the Pi session file yet.
+// Pi creates a new session file only after a user or assistant message, and route context is
+// sent asynchronously; the journal is materialized after the engine closes or on the next app
+// start, creating a session file or appending only route records the Pi file does not contain.
 final class RouteSessions {
     static final String JOURNAL_DIR = ".route-journal";
     private static final String SUFFIX = ".journal";
@@ -23,6 +23,13 @@ final class RouteSessions {
         final long time;
         Materialized(File file, String title, long time) {
             this.file = file; this.title = title == null ? "" : title; this.time = time;
+        }
+    }
+
+    private static final class CustomEntry {
+        final String id, line, routeId;
+        CustomEntry(String id, String line, String routeId) {
+            this.id = id; this.line = line; this.routeId = routeId;
         }
     }
 
@@ -46,20 +53,59 @@ final class RouteSessions {
 
     private static String string(Object value) { return value instanceof String ? (String) value : ""; }
 
-    // Adds one completed routed record for sessionPath. When Pi already wrote the session file,
-    // route.js persisted the custom message itself; a stale journal is removed and nothing is stored.
+    private static String routeId(Object details) {
+        if (!(details instanceof Map)) return "";
+        return string(((Map<?,?>) details).get("routeId"));
+    }
+
+    private static String readString(File file) throws IOException {
+        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    // Existing Pi session entries: route ids already present and the current leaf id.
+    private static String existingRouteIds(String content, Set<String> ids, Set<String> entryIds) {
+        String last = null;
+        for (String line : content.split("\r?\n")) {
+            if (line.trim().isEmpty()) continue;
+            Map<String,Object> entry = Json.object(line);
+            if (entry == null) continue;
+            if (entry.get("id") instanceof String) {
+                String id = (String) entry.get("id");
+                entryIds.add(id);
+                last = id;
+            }
+            if ("custom_message".equals(entry.get("type"))
+                    && "agentlab-route".equals(entry.get("customType"))) {
+                String rid = routeId(entry.get("details"));
+                if (!rid.isEmpty()) ids.add(rid);
+            }
+        }
+        return last;
+    }
+
+    private static boolean fileHasRoute(File target, String routeId) {
+        if (routeId == null || routeId.isEmpty() || !target.isFile()) return false;
+        try {
+            Set<String> ids = new HashSet<>();
+            existingRouteIds(readString(target), ids, new HashSet<String>());
+            return ids.contains(routeId);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    // Records one completed routed record. If the Pi file already contains this routeId (route.js
+    // wrote it), nothing is stored; otherwise it stays in the journal even when the session file
+    // exists but has not received the asynchronous route command before the engine closes.
     static boolean record(File profileDir, File sessionsDir, String sessionPath, String sessionId,
             String cwd, String utterance, String context, Map<?,?> details, long timeMs) {
         if (profileDir == null || sessionsDir == null || !SessionPaths.isInside(sessionsDir, sessionPath)
                 || context == null || context.isEmpty()) return false;
         File target = new File(sessionPath);
-        if (target.isFile()) {
-            File stale = journalFile(profileDir, target.getName());
-            if (stale.isFile()) stale.delete();
-            return true;
-        }
         String name = target.getName();
         if (name.isEmpty() || name.contains("/") || name.contains("\\")) return false;
+        String rid = routeId(details);
+        if (target.isFile() && !rid.isEmpty() && fileHasRoute(target, rid)) return true;
         File file = journalFile(profileDir, name);
         Map<String,Object> journal = loadJournal(file);
         if (journal == null) {
@@ -89,12 +135,21 @@ final class RouteSessions {
             entries = new ArrayList<>();
             journal.put("entries", entries);
         }
-        LinkedHashMap<String,Object> entry = new LinkedHashMap<>();
-        entry.put("time", timeMs);
-        entry.put("utterance", utterance == null ? "" : utterance);
-        entry.put("context", context);
-        entry.put("details", details == null ? Collections.<String,Object>emptyMap() : details);
-        entries.add(entry);
+        boolean already = false;
+        if (!rid.isEmpty()) for (Object raw : entries) {
+            if (raw instanceof Map && rid.equals(routeId(((Map<?,?>) raw).get("details")))) {
+                already = true;
+                break;
+            }
+        }
+        if (!already) {
+            LinkedHashMap<String,Object> entry = new LinkedHashMap<>();
+            entry.put("time", timeMs);
+            entry.put("utterance", utterance == null ? "" : utterance);
+            entry.put("context", context);
+            entry.put("details", details == null ? Collections.<String,Object>emptyMap() : details);
+            entries.add(entry);
+        }
         try {
             AtomicFiles.write(file, Grants.canonical(journal));
             return true;
@@ -103,8 +158,8 @@ final class RouteSessions {
         }
     }
 
-    // Writes target sessionPath from its journal if the file still does not exist, then removes
-    // the journal. Returns the target file, or null when there is no pending record.
+    // Writes target sessionPath from its journal if needed, then removes the journal.
+    // Returns the target file, or null when there is no pending record.
     static File materialize(File profileDir, File sessionsDir, String sessionPath) {
         Materialized m = materializeResult(profileDir, sessionsDir, sessionPath);
         return m == null ? null : m.file;
@@ -117,7 +172,6 @@ final class RouteSessions {
         if (name.isEmpty() || name.contains("/") || name.contains("\\")) return null;
         File file = journalFile(profileDir, name);
         if (!file.isFile()) return null;
-        if (target.isFile()) { file.delete(); return null; }
         Map<String,Object> journal = loadJournal(file);
         if (journal == null) return null;
         Object entriesValue = journal.get("entries");
@@ -129,47 +183,77 @@ final class RouteSessions {
         String cwd = string(journal.get("cwd"));
         String title = string(journal.get("title"));
         long time = journal.get("time") instanceof Number ? ((Number) journal.get("time")).longValue() : System.currentTimeMillis();
-        long firstTime = time;
-        StringBuilder out = new StringBuilder();
-        LinkedHashMap<String,Object> header = new LinkedHashMap<>();
-        header.put("type", "session");
-        header.put("version", 3);
-        header.put("id", sessionId);
-        if (entries.get(0) instanceof Map && ((Map<?,?>) entries.get(0)).get("time") instanceof Number)
-            firstTime = ((Number) ((Map<?,?>) entries.get(0)).get("time")).longValue();
-        header.put("timestamp", Instant.ofEpochMilli(firstTime).toString());
-        header.put("cwd", cwd);
-        out.append(Grants.canonical(header)).append('\n');
-        String parent = null;
-        int index = 0;
+
+        String existing = "";
+        if (target.isFile()) {
+            try { existing = readString(target); } catch (IOException e) { return null; }
+        }
+        Set<String> presentRoutes = new HashSet<>();
+        Set<String> usedIds = new HashSet<>();
+        String parent = existingRouteIds(existing, presentRoutes, usedIds);
+        StringBuilder added = new StringBuilder();
+        int addedCount = 0, index = 0;
         for (Object raw : entries) {
             if (!(raw instanceof Map)) continue;
             Map<?,?> entry = (Map<?,?>) raw;
             String context = string(entry.get("context"));
             if (context.isEmpty()) continue;
-            Object details = entry.get("details") instanceof Map ? entry.get("details") : Collections.emptyMap();
+            String rid = routeId(entry.get("details"));
+            index++;
+            if (!rid.isEmpty() && presentRoutes.contains(rid)) continue;
             long entryTime = entry.get("time") instanceof Number ? ((Number) entry.get("time")).longValue() : time;
-            String id = idFor(sessionId, index++, entryTime);
-            LinkedHashMap<String,Object> custom = new LinkedHashMap<>();
-            custom.put("type", "custom_message");
-            custom.put("customType", "agentlab-route");
-            custom.put("content", context);
-            custom.put("display", false);
-            custom.put("details", details);
-            custom.put("id", id);
-            custom.put("parentId", parent);
-            custom.put("timestamp", Instant.ofEpochMilli(entryTime).toString());
-            out.append(Grants.canonical(custom)).append('\n');
-            parent = id;
+            CustomEntry custom = buildCustom(sessionId, index, entryTime, rid, context,
+                entry.get("details") instanceof Map ? entry.get("details") : Collections.emptyMap(), parent, usedIds);
+            added.append(custom.line).append('\n');
+            parent = custom.id;
+            presentRoutes.add(rid);
+            addedCount++;
         }
-        if (parent == null) { file.delete(); return null; }
+        if (addedCount == 0) {
+            file.delete();
+            return null;
+        }
         try {
-            AtomicFiles.write(target, out.toString());
+            if (existing.isEmpty()) {
+                long firstTime = time;
+                if (entries.get(0) instanceof Map && ((Map<?,?>) entries.get(0)).get("time") instanceof Number)
+                    firstTime = ((Number) ((Map<?,?>) entries.get(0)).get("time")).longValue();
+                LinkedHashMap<String,Object> header = new LinkedHashMap<>();
+                header.put("type", "session");
+                header.put("version", 3);
+                header.put("id", sessionId);
+                header.put("timestamp", Instant.ofEpochMilli(firstTime).toString());
+                header.put("cwd", cwd);
+                AtomicFiles.write(target, Grants.canonical(header) + "\n" + added.toString());
+            } else {
+                String separator = existing.endsWith("\n") || existing.isEmpty() ? "" : "\n";
+                AtomicFiles.write(target, existing + separator + added.toString());
+            }
         } catch (IOException e) {
             return null;
         }
         file.delete();
         return new Materialized(target, title, time);
+    }
+
+    private static CustomEntry buildCustom(String sessionId, int index, long timeMs, String rid,
+            String context, Object details, String parent, Set<String> usedIds) {
+        String id = idFor(sessionId, index, timeMs);
+        int bump = index;
+        while (!usedIds.add(id)) {
+            bump++;
+            id = idFor(sessionId, bump, timeMs);
+        }
+        LinkedHashMap<String,Object> custom = new LinkedHashMap<>();
+        custom.put("type", "custom_message");
+        custom.put("customType", "agentlab-route");
+        custom.put("content", context);
+        custom.put("display", false);
+        custom.put("details", details);
+        custom.put("id", id);
+        custom.put("parentId", parent);
+        custom.put("timestamp", Instant.ofEpochMilli(timeMs).toString());
+        return new CustomEntry(id, Grants.canonical(custom), rid);
     }
 
     private static String sessionIdFromName(String name) {
@@ -195,7 +279,6 @@ final class RouteSessions {
             String name = file.getName().substring(0, file.getName().length() - SUFFIX.length());
             File target = new File(sessionsDir, name);
             if (!SessionPaths.isInside(sessionsDir, target.getPath())) { file.delete(); continue; }
-            if (target.isFile()) { file.delete(); continue; }
             Materialized m = materializeResult(profileDir, sessionsDir, target.getPath());
             if (m == null) continue;
             out.add(m);

@@ -60,6 +60,7 @@ final class SessionRuntime {
     }
     private static final class RoutedJob {
         final RoutedRequest request;
+        final String routeId;
         final String serverId, serverUrl, sessionId;
         final int serverRevision;
         final LinkedHashMap<String,String> serverHeaders;
@@ -78,7 +79,8 @@ final class SessionRuntime {
         RoutedJob(RoutedRequest request, String serverId, int serverRevision, String serverUrl, String sessionId,
                 LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item turn,
                 Routing.Prepared[] inverse, long[] dueAt, long[] inverseDueAt, boolean anyTimed) {
-            this.request = request; this.serverId = serverId; this.serverRevision = serverRevision;
+            this.request = request; this.routeId = UUID.randomUUID().toString();
+            this.serverId = serverId; this.serverRevision = serverRevision;
             this.serverUrl = serverUrl; this.sessionId = sessionId;
             this.serverHeaders = serverHeaders; this.calls = calls; this.turn = turn;
             this.inverse = inverse; this.dueAt = dueAt; this.inverseDueAt = inverseDueAt;
@@ -533,6 +535,7 @@ final class SessionRuntime {
         chat.routedAnswer(turn, answer);
         manager.notifyDelta(this);
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", UUID.randomUUID().toString());
         details.put("utterance", req.utterance);
         details.put("calls", callList);
         details.put("answer", answer);
@@ -766,21 +769,21 @@ final class SessionRuntime {
     private void completeRoutedJob(RoutedJob job) {
         if (job.finished) return;
         job.finished = true;
-        boolean anyOk = false;
+        boolean anyProgress = false;
         boolean allScheduled = !job.scheduledEntries.isEmpty();
         for (int i = 0; i < job.results.length; i++) {
             Routing.Result r = job.results[i];
-            if (r != null && r.ok) anyOk = true;
+            if (r != null && r.progressed()) anyProgress = true;
             if (job.states[i] != ChatModel.State.SCHEDULED) allScheduled = false;
         }
-        if (anyOk && activeRoute == job.request && job.request.generation == routeGeneration)
+        if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
         if (!job.undoSummary.isEmpty()) answer = answer.isEmpty() ? job.undoSummary : answer + " " + job.undoSummary;
         if (answer.isEmpty()) answer = "Done.";
         chat.routedAnswer(job.turn, answer);
         manager.notifyDelta(this);
-        LinkedHashMap<String,Object> payload = routePayload(job, answer, allScheduled, anyOk);
+        LinkedHashMap<String,Object> payload = routePayload(job, answer, allScheduled, anyProgress);
         @SuppressWarnings("unchecked")
         Map<String,Object> details = (Map<String,Object>) payload.get("details");
         manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
@@ -794,6 +797,7 @@ final class SessionRuntime {
     private LinkedHashMap<String,Object> routePayload(RoutedJob job, String answer,
             boolean allScheduled, boolean anyOk) {
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", job.routeId);
         details.put("utterance", job.request.utterance);
         ArrayList<Object> calls = new ArrayList<>();
         for (int i = 0; i < job.calls.size(); i++) {
@@ -814,7 +818,7 @@ final class SessionRuntime {
         LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
         String context;
         if (allScheduled) context = Routing.scheduledContextText(job.request.utterance, job.scheduledEntries);
-        else if (!anyOk && job.anyTimed) context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(job.results));
+        else if (!anyProgress && job.anyTimed) context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(job.results));
         else context = Routing.contextText(job.request.utterance, job.calls, Arrays.asList(job.results), job.scheduledEntries);
         payload.put("context", context);
         payload.put("details", details);
@@ -1617,6 +1621,7 @@ final class SessionRuntime {
             manager.confirmationChanged(this);
             manager.notifyRuntime(this);
         }
+        continueRouteQueue();
     }
 
     Engine detachEngine() {

@@ -17,6 +17,7 @@ public class RouteSessionsTest {
 
     static Map<String,Object> details(String utterance, String callId, String answer) {
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", "route-" + callId);
         details.put("utterance", utterance);
         LinkedHashMap<String,Object> call = new LinkedHashMap<>();
         call.put("callId", callId);
@@ -32,7 +33,7 @@ public class RouteSessionsTest {
 
     public static void main(String[] args) throws Exception {
         journalMaterializes();
-        existingSessionRemovesStaleJournal();
+        existingSessionAppendsMissingRecord();
         System.out.println("RouteSessionsTest: " + checks + " checks passed.");
     }
 
@@ -107,7 +108,7 @@ public class RouteSessionsTest {
         }
     }
 
-    static void existingSessionRemovesStaleJournal() throws Exception {
+    static void existingSessionAppendsMissingRecord() throws Exception {
         File root = Files.createTempDirectory("agentlab-route-sessions-stale-").toFile();
         try {
             File profile = new File(root, "profile");
@@ -115,11 +116,29 @@ public class RouteSessionsTest {
             check(sessions.mkdirs(), "sessions dir created");
             String name = "2026-12-26T00-00-01-000Z_s2.jsonl";
             File target = new File(sessions, name);
-            Files.write(target.toPath(), "{\"type\":\"session\"}\n".getBytes(StandardCharsets.UTF_8));
+            String headerLine = "{\"type\":\"session\",\"version\":3,\"id\":\"s2\",\"timestamp\":\"2026-12-26T00:00:01.000Z\",\"cwd\":\"/w\"}";
+            String leafLine = "{\"type\":\"message\",\"id\":\"leaf1\",\"parentId\":null,\"timestamp\":\"2026-12-26T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":[]}}";
+            Files.write(target.toPath(), (headerLine + "\n" + leafLine + "\n").getBytes(StandardCharsets.UTF_8));
+            Map<String,Object> details = details("turn on", "r3", "Done.");
             check(RouteSessions.record(profile, sessions, target.getAbsolutePath(), "s2", "/w",
-                "turn on", "context", details("turn on", "r3", "Done."), 3000L), "existing session record accepted");
-            equal(0, RouteSessions.materializeAll(profile, sessions, new SessionIndex()).size(), "nothing to materialize");
-            equal("{\"type\":\"session\"}\n", new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8), "existing Pi file untouched");
+                "turn on", "context", details, 3000L), "existing session missing routeId journaled");
+            equal(1, RouteSessions.materializeAll(profile, sessions, new SessionIndex()).size(), "missing record appended");
+            List<String> lines = Files.readAllLines(target.toPath(), StandardCharsets.UTF_8);
+            equal(3, lines.size(), "header, existing leaf and appended route record");
+            equal(headerLine, lines.get(0), "existing header kept");
+            equal(leafLine, lines.get(1), "existing message kept");
+            Map<String,Object> added = Json.object(lines.get(2));
+            equal("custom_message", added.get("type"), "appended route is a custom message");
+            equal("agentlab-route", added.get("customType"), "appended route custom type");
+            equal("leaf1", added.get("parentId"), "appended route follows existing leaf");
+            Map<?,?> addedDetails = (Map<?,?>) added.get("details");
+            equal("route-r3", addedDetails.get("routeId"), "appended route keeps details routeId");
+
+            // Once the routeId is in the file, recording it again creates no journal.
+            check(RouteSessions.record(profile, sessions, target.getAbsolutePath(), "s2", "/w",
+                "turn on", "context", details, 3000L), "already present route accepted");
+            equal(0, RouteSessions.materializeAll(profile, sessions, new SessionIndex()).size(), "already present route not duplicated");
+            equal(3, Files.readAllLines(target.toPath(), StandardCharsets.UTF_8).size(), "file unchanged for present route");
         } finally {
             delete(root);
         }

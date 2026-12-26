@@ -127,6 +127,11 @@ final class ChatViews {
             this.item = item;
             if (item.kind != ChatModel.Item.TURN) {
                 boolean owner = item.kind == ChatModel.Item.OWNER;
+                if (item.progress) {
+                    root = box(host.PANEL, host.LINE);
+                    root.addView(plain(item.text, 13, host.MUTED));
+                    return;
+                }
                 root = box(owner ? host.SELECTED : host.PANEL, owner ? 0 : host.LINE);
                 root.addView(host.text(owner ? "You" : "Error", 12, owner ? host.GREEN : host.MUTED, true));
                 host.space(root, 7);

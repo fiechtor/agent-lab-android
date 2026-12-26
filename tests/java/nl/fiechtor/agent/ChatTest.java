@@ -145,6 +145,8 @@ public class ChatTest {
         equal("Working on it", chat.lastReplyText(), "routed owner and turn do not hide the live LLM reply");
         chat.routeNotice("Routing spoken command…");
         check(chat.hasRouteNotice() && chat.items.get(chat.items.size() - 1).text.contains("Routing"), "route progress notice shown");
+        check(chat.items.get(chat.items.size() - 1).progress, "route notice is muted progress, not an error card");
+        equal("Working on it", chat.lastReplyText(), "route progress notice does not hide the live LLM reply");
         chat.clearRouteNotice();
         check(!chat.hasRouteNotice(), "route progress notice cleared");
         send(chat, "{'type':'agent_settled'}");

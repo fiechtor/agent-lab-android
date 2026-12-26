@@ -76,6 +76,7 @@ final class TimedCommands {
         // The details shape the chat model and route.js already understand.
         LinkedHashMap<String,Object> details() {
             LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+            details.put("routeId", "timed-" + id);
             details.put("utterance", utterance);
             details.put("timedResult", Boolean.TRUE);
             LinkedHashMap<String,Object> call = new LinkedHashMap<>();
