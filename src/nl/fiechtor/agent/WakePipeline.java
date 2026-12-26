@@ -131,6 +131,26 @@ final class WakePipeline {
         try {
             WakeTemplate template = WakeTemplate.fromPcm(recent);
             WakeVerifier.Decision decision = WakeVerifier.verify(template, profile.positives, profile.negatives, profile.threshold);
+            if (!decision.accepted) {
+                // A one-breath command can begin before the KWS emits its phrase result, so the
+                // history includes the command too. Try each speech segment with the same 80 ms
+                // boundary padding used when templates are recorded.
+                List<SpeakerSegments.Segment> segments = SpeakerSegments.segments(recent);
+                for (SpeakerSegments.Segment segment : segments) {
+                    try {
+                        WakeTemplate candidate = WakeTemplate.fromPcm(paddedSegment(recent, segment.start, segment.end));
+                        WakeVerifier.Decision segmentDecision = WakeVerifier.verify(candidate,
+                            profile.positives, profile.negatives, profile.threshold);
+                        if (segmentDecision.accepted) {
+                            double ms = (System.nanoTime() - start) / 1000000.0;
+                            store.addDiagnostic("personalization",
+                                ScoreText.decision(segmentDecision) + " · " + String.format(Locale.US, "%.1f", ms) + " ms",
+                                word.phrase, null, null);
+                            return true;
+                        }
+                    } catch (IllegalArgumentException ignored) {}
+                }
+            }
             double ms = (System.nanoTime() - start) / 1000000.0;
             store.addDiagnostic("personalization",
                 ScoreText.decision(decision) + " · " + String.format(Locale.US, "%.1f", ms) + " ms",
@@ -145,6 +165,29 @@ final class WakePipeline {
         }
     }
 
+    private static short[] paddedSegment(short[] pcm, int start, int end) {
+        int len = Math.max(0, end - start), pad = 1280;
+        short[] segment = new short[len + pad * 2];
+        if (len > 0) System.arraycopy(pcm, start, segment, pad, len);
+        return segment;
+    }
+
+    private boolean verifySpeakerAudio(SpeakerVerifier verifier, short[] pcm, String phrase) {
+        List<SpeakerSegments.Segment> segments = SpeakerSegments.segments(pcm);
+        if (segments.isEmpty()) {
+            store.addDiagnostic("speaker", "Rejected · no usable speech segment", phrase, null, null);
+            return false;
+        }
+        boolean all = true;
+        for (SpeakerSegments.Segment segment : segments) {
+            SpeakerVerifier.Result result = verifier.verify(paddedSegment(pcm, segment.start, segment.end));
+            store.addDiagnostic("speaker", ScoreText.speaker(result.accepted, result.reason,
+                result.similarity, result.threshold, result.speechMs), phrase, null, null);
+            if (!result.accepted) all = false;
+        }
+        return all;
+    }
+
     private boolean verifySpeaker(WakeStore.WakeWord word, short[] recent, SpeakerVerifier verifier) {
         if (word == null) return true;
         if (!word.ownerOnly()) return true;
@@ -152,10 +195,7 @@ final class WakePipeline {
             store.addDiagnostic("speaker", "Rejected · owner profile or speaker model unavailable", word.phrase, null, null);
             return false;
         }
-        SpeakerVerifier.Result result = verifier.verify(recent);
-        String detail = ScoreText.speaker(result.accepted, result.reason, result.similarity, result.threshold, result.speechMs);
-        store.addDiagnostic("speaker", detail, word.phrase, null, null);
-        return result.accepted;
+        return verifySpeakerAudio(verifier, recent, word.phrase);
     }
 
     private int templateCandidate(short[] recent, SpeakerVerifier verifier) {
@@ -196,26 +236,16 @@ final class WakePipeline {
             store.addDiagnostic("speaker", "Rejected · insufficient command speech", null, null, null);
             return SpeakerFacts.Fact.MISMATCH;
         }
-        final SpeakerVerifier active = verifier;
-        SpeakerVerifier.Result whole = active.verify(commandAudio);
-        store.addDiagnostic("speaker", ScoreText.speaker(whole.accepted, whole.reason,
-            whole.similarity, whole.threshold, whole.speechMs), null, null, null);
-        if (!whole.accepted) return SpeakerFacts.Fact.MISMATCH;
-        boolean all = SpeakerSegments.allMatch(commandAudio, (pcm, start, end) -> {
-            try {
-                int len = end - start;
-                int pad = 1280; // 80 ms silence on each side so activeDurationMs measures this segment only
-                short[] segment = new short[len + pad * 2];
-                System.arraycopy(pcm, start, segment, pad, len);
-                SpeakerVerifier.Result result = active.verify(segment);
-                store.addDiagnostic("speaker", ScoreText.speaker(result.accepted, result.reason,
-                    result.similarity, result.threshold, result.speechMs), null, null, null);
-                return result.accepted;
-            } catch (Throwable e) {
-                return false;
-            }
-        });
-        return all ? SpeakerFacts.Fact.MATCH : SpeakerFacts.Fact.MISMATCH;
+        try {
+            SpeakerVerifier.Result whole = verifier.verify(commandAudio);
+            store.addDiagnostic("speaker", ScoreText.speaker(whole.accepted, whole.reason,
+                whole.similarity, whole.threshold, whole.speechMs), null, null, null);
+            if (!whole.accepted) return SpeakerFacts.Fact.MISMATCH;
+            return verifySpeakerAudio(verifier, commandAudio, null)
+                ? SpeakerFacts.Fact.MATCH : SpeakerFacts.Fact.MISMATCH;
+        } catch (Throwable e) {
+            return SpeakerFacts.Fact.MISMATCH;
+        }
     }
 
     private static boolean frameSpeech(Vad vad, float[] frame) {

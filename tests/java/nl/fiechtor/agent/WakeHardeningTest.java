@@ -96,6 +96,12 @@ public class WakeHardeningTest {
         equal(2, middle.size(), "short middle segment merges with nearest neighbour");
         check(SpeakerSegments.allMatch(shortMiddle, (pcm, start, end) -> true), "merged segments all match");
 
+        short[] oneBreath = pcm(700, 80, 1000, 0, 0);
+        List<SpeakerSegments.Segment> breath = SpeakerSegments.segments(oneBreath);
+        equal(2, breath.size(), "short 80 ms gap still separates wake phrase and command segments");
+        check(SpeakerSegments.allMatch(oneBreath, (pcm, start, end) -> start == 0 || start > 8000),
+            "both one-breath segments are checked independently");
+
         short[] silence = new short[AudioFeatures.SAMPLE_RATE];
         equal(0, SpeakerSegments.segments(silence).size(), "silence has no segments");
         check(!SpeakerSegments.allMatch(silence, (pcm, start, end) -> true), "silence never verifies");
