@@ -42,11 +42,11 @@ final class SessionRuntime {
     // Per session: the last routed spoken command, cleared whenever a message goes to the LLM.
     String previousRoutedCommand;
     private final HashMap<String,RoutedCall> routedCalls = new HashMap<>();
-    // A cold start can slow the first Home Assistant and model calls; give routing enough
-    // room that a slow first fetch does not silently fall back to the LLM.
-    private static final int ROUTE_MODEL_BUDGET_MS = 18000, ROUTE_MODEL_TIMEOUT_MS = 15000;
+    // A cold start can slow the first Home Assistant and model calls; the whole routing wait
+    // before falling back to the LLM is capped at about 20 s, shared by metadata and models.
+    private static final long ROUTE_TOTAL_BUDGET_MS = 20000L;
+    private static final int ROUTE_MODEL_TIMEOUT_MS = 15000;
     private static final int ROUTE_MCP_TIMEOUT_MS = 8000, ROUTE_METADATA_TIMEOUT_MS = 15000;
-    private static final long ROUTE_METADATA_BUDGET_MS = 20000;
     // Bumped on every routed utterance and every message sent to the LLM; a route only records
     // the previous routed command while its generation is still current.
     private long routeGeneration;
@@ -404,10 +404,13 @@ final class SessionRuntime {
             LinkedHashMap<String,String> headers, String decBase, String decKey, String decModel,
             String extBase, String extKey, String extModel) {
         try {
+            final long routeDeadline = System.currentTimeMillis() + ROUTE_TOTAL_BUDGET_MS;
             McpClient.CallResult live;
             try {
+                long remaining = routeDeadline - System.currentTimeMillis();
+                if (remaining <= 0) { fallbackFromWorker(req); return; }
                 live = McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
-                    Collections.<String,Object>emptyMap(), ROUTE_METADATA_TIMEOUT_MS, ROUTE_METADATA_BUDGET_MS);
+                    Collections.<String,Object>emptyMap(), ROUTE_METADATA_TIMEOUT_MS, remaining);
             } catch (Exception e) { fallbackFromWorker(req); return; }
             if (live.isError) { fallbackFromWorker(req); return; }
             String liveText = McpServers.redact(live.text, headers.values());
@@ -416,25 +419,29 @@ final class SessionRuntime {
             Router router = new Router(home.areas, home.devices, req.previous, req.utterance);
             final Map<String,Object> decisionQuestions = router.decisionQuestions();
             final Map<String,Object> extractionQuestions = Router.extractionQuestions();
+            long remaining = routeDeadline - System.currentTimeMillis();
+            if (remaining <= 0) { fallbackFromWorker(req); return; }
+            final int modelTimeout = (int) Math.min((long) ROUTE_MODEL_TIMEOUT_MS, Math.max(1L, remaining));
             final DecisionBox decision = new DecisionBox();
-            Thread decisionThread = new Thread(() -> decision.done(askModel(decBase, decKey, decModel, router.state(), decisionQuestions)),
+            Thread decisionThread = new Thread(() -> decision.done(
+                askModel(decBase, decKey, decModel, router.state(), decisionQuestions, modelTimeout)),
                 "route-decision");
             decisionThread.setDaemon(true);
             decisionThread.start();
             final DecisionBox extraction = new DecisionBox();
             if (extBase != null) {
-                Thread extractionThread = new Thread(() ->
-                    extraction.done(askModel(extBase, extKey, extModel, router.state(), extractionQuestions)), "route-extraction");
+                Thread extractionThread = new Thread(() -> extraction.done(
+                    askModel(extBase, extKey, extModel, router.state(), extractionQuestions, modelTimeout)),
+                    "route-extraction");
                 extractionThread.setDaemon(true);
                 extractionThread.start();
             }
-            long deadline = System.currentTimeMillis() + ROUTE_MODEL_BUDGET_MS;
-            DecisionsClient.Reply decided = await(decision, deadline);
+            DecisionsClient.Reply decided = await(decision, routeDeadline);
             if (decided == null || !decided.ok()) { fallbackFromWorker(req); return; }
             Router.Outcome outcome = router.sort(decided.answers);
             if (outcome.kind == Router.Outcome.Kind.VALUES) {
                 if (extBase == null) { fallbackFromWorker(req); return; }
-                DecisionsClient.Reply values = await(extraction, deadline);
+                DecisionsClient.Reply values = await(extraction, routeDeadline);
                 if (values == null || !values.ok()) { fallbackFromWorker(req); return; }
                 outcome = router.finish(decided.answers, values.answers, ZonedDateTime.now());
             }
@@ -450,9 +457,9 @@ final class SessionRuntime {
     }
 
     private static DecisionsClient.Reply askModel(String base, String key, String model, String state,
-            Map<String,Object> questions) {
+            Map<String,Object> questions, int timeoutMs) {
         try {
-            return new DecisionsClient(base, key, ROUTE_MODEL_TIMEOUT_MS).ask(model, state, questions);
+            return new DecisionsClient(base, key, timeoutMs).ask(model, state, questions);
         } catch (RuntimeException e) {
             return null;
         }
@@ -774,6 +781,7 @@ final class SessionRuntime {
                 long provisional = applyNow + p.call.forSeconds * 1000L;
                 TimedCommands.Entry invEntry = timedEntry(profile, server, inv, provisional,
                     Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)), job.request.utterance);
+                invEntry.undo = true;
                 entries.add(invEntry);
                 pendingUndoIds[i] = invEntry.id;
                 pendingUndoAt[i] = provisional;

@@ -269,7 +269,7 @@ final class SessionManager {
         SessionRuntime rt = result.sessionPath == null || result.sessionPath.isEmpty()
             ? null : findRuntime(result.profileId, result.sessionPath);
         if (result.ok() && rt != null && isLookingAt(rt)) return;
-        notifier.showTimedResult(result.profileName, result.utterance, result.message,
+        notifier.showTimedResult(result.profileName, Routing.timedCommandLabel(result), result.message,
             result.profileId, result.sessionPath, result.id);
     }
 

@@ -182,6 +182,35 @@ public class TimedCommandsTest {
         Files.delete(dir);
     }
 
+    static void undoWording() throws Exception {
+        File dir = Files.tempDir();
+        File file = new File(dir, "timed-commands.json");
+        TimedCommands store = new TimedCommands(file);
+        long now = 1_800_000_000_000L;
+        TimedCommands.Entry undo = entry("u1", "p1", "/s", now + 300_000);
+        undo.undo = true;
+        undo.tool = Routing.TURN_OFF;
+        undo.engineTool = "mcp__home_assistant__intent__HassTurnOff";
+        undo.utterance = "turn on the kitchen light for 5 minutes";
+        store.add(undo);
+        check(store.find("u1").undo, "undo flag persists");
+        List<TimedCommands.Result> made = store.accessMissing(now, Collections.<String>emptySet());
+        equal(1, made.size(), "undo access-missing reported");
+        TimedCommands.Result r = made.get(0);
+        check(r.undo, "undo flag kept on result");
+        check(r.message.contains("switch it back by hand"), "undo access-missing says switch it back by hand: " + r.message);
+        check(!r.message.contains("schedule the command again"), "undo access-missing does not say schedule again");
+        TimedCommands.Entry unknown = entry("u2", "p1", "/s", now + 400_000);
+        unknown.undo = true;
+        store.add(unknown);
+        TimedCommands.Result unknownResult = TimedCommands.result(unknown, ChatModel.State.UNKNOWN.name(),
+            "Outcome unknown: the scheduled command may have run.", now, true, false);
+        check(unknownResult.message.contains("by hand"), "unknown undo also says switch it back by hand");
+        TimedCommands.Result saved = new TimedCommands(file).results().get(0);
+        check(saved.undo && saved.message.contains("switch it back by hand"), "undo result wording survives reload");
+        Files.delete(dir);
+    }
+
     static void wording() {
         java.time.ZoneId utc = java.time.ZoneId.of("UTC");
         long now = java.time.ZonedDateTime.of(2026, 12, 26, 20, 0, 0, 0, utc).toInstant().toEpochMilli();
@@ -227,6 +256,7 @@ public class TimedCommandsTest {
         persistence();
         profileCancel();
         window();
+        undoWording();
         wording();
         grants();
         System.out.println("TimedCommandsTest passed " + checks + " checks.");

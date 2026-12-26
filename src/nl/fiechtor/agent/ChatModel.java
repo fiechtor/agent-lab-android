@@ -243,18 +243,20 @@ final class ChatModel {
     // A timed result notice is muted when the command succeeded; red only for a real
     // failure/refusal/not-run, amber for an unknown or partial outcome.
     private static int timedTone(Map<?,?> details) {
-        int tone = Header.QUIET;
+        // An unknown or partial outcome is amber even when its call state is FAILED.
+        if (Boolean.TRUE.equals(details.get("maybeHappened")) || Boolean.TRUE.equals(details.get("partial")))
+            return Header.WAITING;
+        boolean trouble = false, unknown = false;
         Object calls = details.get("calls");
         if (calls instanceof List) for (Object raw : (List<?>) calls) {
             Map<?,?> entry = map(raw);
             State state = State.DONE;
             try { state = State.valueOf(string(entry.get("state"))); } catch (IllegalArgumentException ignored) {}
-            if (state == State.FAILED || state == State.REFUSED || state == State.NOT_RUN) return Header.TROUBLE;
-            if (state == State.UNKNOWN) tone = Header.WAITING;
+            if (state == State.FAILED || state == State.REFUSED || state == State.NOT_RUN) trouble = true;
+            if (state == State.UNKNOWN) unknown = true;
         }
-        if (Boolean.TRUE.equals(details.get("maybeHappened")) || Boolean.TRUE.equals(details.get("partial")))
-            tone = Header.WAITING;
-        return tone;
+        if (trouble) return Header.TROUBLE;
+        return unknown ? Header.WAITING : Header.QUIET;
     }
 
     private void routedDetails(Map<?,?> details) {

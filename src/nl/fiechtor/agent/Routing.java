@@ -538,6 +538,21 @@ final class Routing {
         return out.toString().trim();
     }
 
+    // Notification label: a normal command names its utterance; an undo names its own action
+    // and target, with the original command in parentheses.
+    static String timedCommandLabel(TimedCommands.Result r) {
+        if (r == null) return "";
+        String said = r.utterance == null ? "" : r.utterance.trim();
+        if (!r.undo) return said;
+        String action = actionPhrase(new Router.Call(r.tool, r.args, 0, null));
+        if (action.endsWith(".")) action = action.substring(0, action.length() - 1);
+        if (action.startsWith("Turns ")) action = "Turn " + action.substring(6);
+        else if (action.startsWith("Sets ")) action = "Set " + action.substring(5);
+        else if (action.startsWith("Changes ")) action = "Change " + action.substring(8);
+        else if (action.startsWith("Starts ")) action = "Start " + action.substring(7);
+        return action + (said.isEmpty() ? "" : " (undo of '" + said + "')");
+    }
+
     static String timedResultContextText(TimedCommands.Result r) {
         if (r == null) return "";
         boolean ok = r.ok();

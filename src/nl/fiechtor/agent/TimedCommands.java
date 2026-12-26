@@ -35,6 +35,7 @@ final class TimedCommands {
         long dueAt;
         boolean askConfirmed;
         boolean inFlight;
+        boolean undo;           // this entry switches back a temporary duration
 
         Entry copy() {
             Entry e = new Entry();
@@ -44,7 +45,7 @@ final class TimedCommands {
             e.args = copyMap(args);
             e.canonical = new LinkedHashMap<>(canonical);
             e.display = new LinkedHashMap<>(display);
-            e.dueAt = dueAt; e.askConfirmed = askConfirmed; e.inFlight = inFlight;
+            e.dueAt = dueAt; e.askConfirmed = askConfirmed; e.inFlight = inFlight; e.undo = undo;
             return e;
         }
     }
@@ -60,7 +61,7 @@ final class TimedCommands {
         LinkedHashMap<String,String> display = new LinkedHashMap<>();
         String state = ChatModel.State.NOT_RUN.name();
         String message = "";
-        boolean maybeHappened, partial;
+        boolean maybeHappened, partial, undo;
         long dueAt, finishedAt;
 
         Result copy() {
@@ -71,7 +72,7 @@ final class TimedCommands {
             r.canonical = new LinkedHashMap<>(canonical);
             r.display = new LinkedHashMap<>(display);
             r.state = state; r.message = message; r.maybeHappened = maybeHappened; r.partial = partial;
-            r.dueAt = dueAt; r.finishedAt = finishedAt;
+            r.undo = undo; r.dueAt = dueAt; r.finishedAt = finishedAt;
             return r;
         }
 
@@ -310,9 +311,26 @@ final class TimedCommands {
         r.canonical = new LinkedHashMap<>(e.canonical);
         r.display = new LinkedHashMap<>(e.display);
         r.state = state == null ? ChatModel.State.NOT_RUN.name() : state;
-        r.message = message == null ? "" : message;
+        r.undo = e.undo;
+        r.message = messageFor(e.undo, r.state, message, maybeHappened);
         r.dueAt = e.dueAt; r.finishedAt = now;
         return r;
+    }
+
+    // An undo's result says what undo action failed and tells the owner to switch it back
+    // by hand, rather than suggesting the original timed command be scheduled again.
+    static String messageFor(boolean undo, String state, String message, boolean maybeHappened) {
+        if (!undo || ChatModel.State.DONE.name().equals(state)) return message == null ? "" : message;
+        String m = message == null ? "" : message.trim();
+        if (m.equals(ACCESS_MISSING_MESSAGE))
+            return "Not run: Alarms & reminders access is missing. Allow it in Settings > Routing; "
+                + "this undo did not happen, so switch it back by hand.";
+        if (m.contains("by hand")) return m;
+        String advice = maybeHappened || ChatModel.State.UNKNOWN.name().equals(state)
+            ? "Check and switch it back by hand if needed." : "Switch it back by hand.";
+        if (m.isEmpty()) return advice;
+        boolean ended = m.endsWith(".") || m.endsWith("!") || m.endsWith("?");
+        return m + (ended ? " " : ". ") + advice;
     }
 
     static String clock(long millis) { return clock(millis, ZoneId.systemDefault()); }
@@ -401,6 +419,7 @@ final class TimedCommands {
         m.put("dueAt", e.dueAt);
         m.put("askConfirmed", e.askConfirmed);
         m.put("inFlight", e.inFlight);
+        m.put("undo", e.undo);
         return m;
     }
 
@@ -421,6 +440,7 @@ final class TimedCommands {
         m.put("message", r.message);
         m.put("maybeHappened", r.maybeHappened);
         m.put("partial", r.partial);
+        m.put("undo", r.undo);
         m.put("dueAt", r.dueAt);
         m.put("finishedAt", r.finishedAt);
         return m;
@@ -447,6 +467,7 @@ final class TimedCommands {
         e.dueAt = num(m.get("dueAt"), 0);
         e.askConfirmed = Boolean.TRUE.equals(m.get("askConfirmed"));
         e.inFlight = Boolean.TRUE.equals(m.get("inFlight"));
+        e.undo = Boolean.TRUE.equals(m.get("undo"));
         return e.id.isEmpty() ? null : e;
     }
 
@@ -471,6 +492,7 @@ final class TimedCommands {
         r.message = str(m.get("message"));
         r.maybeHappened = Boolean.TRUE.equals(m.get("maybeHappened"));
         r.partial = Boolean.TRUE.equals(m.get("partial"));
+        r.undo = Boolean.TRUE.equals(m.get("undo"));
         r.dueAt = num(m.get("dueAt"), 0);
         r.finishedAt = num(m.get("finishedAt"), 0);
         return r.id.isEmpty() ? null : r;

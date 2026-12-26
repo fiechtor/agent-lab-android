@@ -286,6 +286,17 @@ public class RoutingTest {
             "undo summary says tomorrow for a next-day time: " + Routing.undoSummary(inv, tomorrow));
         check(Routing.undoCancelledNote(tomorrow).contains("tomorrow at 07:05"),
             "cancelled undo says tomorrow for a next-day time");
+        TimedCommands.Result undoResult = new TimedCommands.Result();
+        undoResult.undo = true;
+        undoResult.tool = Routing.TURN_OFF;
+        undoResult.args = map("name", "Kitchen light");
+        undoResult.utterance = "turn on the kitchen light for 5 minutes";
+        String undoLabel = Routing.timedCommandLabel(undoResult);
+        check(undoLabel.contains("Turn off Kitchen light") && undoLabel.contains("(undo of 'turn on the kitchen light for 5 minutes')"),
+            "undo notification names its own action and original command: " + undoLabel);
+        TimedCommands.Result normalResult = new TimedCommands.Result();
+        normalResult.utterance = "kitchen off at 19:00";
+        equal("kitchen off at 19:00", Routing.timedCommandLabel(normalResult), "normal timed label is the utterance");
     }
 
 

@@ -203,6 +203,14 @@ public class ChatTest {
         ChatModel timedUnknown = model();
         timedUnknown.routedTimedResult(unknownDetails);
         equal(ChatModel.Header.WAITING, timedUnknown.items.get(0).tone, "unknown timed result is amber");
+        Map<String,Object> partialDetails = map("utterance", "turn off the lights at 22:00", "timedResult", true,
+            "partial", true,
+            "calls", Arrays.asList(map("callId", "timed-4", "tool", "mcp__ha__intent__HassTurnOff",
+                "args", map("area", "Kitchen"), "state", "FAILED", "output", "Partly failed: Hall light", "reason", "Partly failed: Hall light")),
+            "answer", "Partly failed: Hall light");
+        ChatModel timedPartial = model();
+        timedPartial.routedTimedResult(partialDetails);
+        equal(ChatModel.Header.WAITING, timedPartial.items.get(0).tone, "failed partial timed result is amber");
         ChatModel stopped = model();
         stopped.spokenOwner("turn on the fan");
         ChatModel.Item stoppedTurn = stopped.routedTurn();
