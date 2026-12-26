@@ -34,6 +34,27 @@ public class WakeHardeningTest {
         return out;
     }
 
+    static short[] tones(int[] freqs, int ms) {
+        int rate = AudioFeatures.SAMPLE_RATE;
+        short[] out = new short[rate * ms * freqs.length / 1000];
+        int pos = 0;
+        for (int freq : freqs) {
+            int n = rate * ms / 1000;
+            for (int i = 0; i < n; i++) {
+                double env = Math.min(1.0, Math.min(i / (0.01 * rate), (n - 1 - i) / (0.01 * rate)));
+                out[pos + i] = (short) Math.round(env * Math.sin(2 * Math.PI * freq * i / rate) * 18000);
+            }
+            pos += n;
+        }
+        return out;
+    }
+
+    static short[] concat(short[] a, short[] b) {
+        short[] out = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
     static int fill(short[] out, int at, int ms, short value) {
         int n = ms * AudioFeatures.SAMPLE_RATE / 1000;
         for (int i = 0; i < n && at < out.length; i++) out[at++] = value;
@@ -43,6 +64,7 @@ public class WakeHardeningTest {
     public static void main(String[] args) {
         stripping();
         speakerSegments();
+        personalizedOneBreath();
         historyRemainder();
         lifecycle();
         handoverFallback();
@@ -102,6 +124,16 @@ public class WakeHardeningTest {
         check(SpeakerSegments.allMatch(oneBreath, (pcm, start, end) -> start == 0 || start > 8000),
             "both one-breath segments are checked independently");
 
+        short[] preRoll = pcm(700, 200, 700, 80, 1000);
+        List<SpeakerSegments.Segment> preRollSegments = SpeakerSegments.segments(preRoll);
+        equal(3, preRollSegments.size(), "pre-roll speaker plus wake phrase and command are separate segments");
+        final int[] preRollCalls = {0};
+        check(!SpeakerSegments.allMatch(preRoll, (pcm, start, end) -> {
+            preRollCalls[0]++;
+            return start > 8000;
+        }), "a mismatching pre-roll segment rejects all fed audio");
+        equal(1, preRollCalls[0], "pre-roll segment is verified first and fails closed");
+
         short[] silence = new short[AudioFeatures.SAMPLE_RATE];
         equal(0, SpeakerSegments.segments(silence).size(), "silence has no segments");
         check(!SpeakerSegments.allMatch(silence, (pcm, start, end) -> true), "silence never verifies");
@@ -141,6 +173,23 @@ public class WakeHardeningTest {
         equal(0, SpeakerSegments.commandStart(buffered, 100L, 90L), "boundary at buffer start");
         equal(10, SpeakerSegments.commandStart(buffered, 100L, 100L), "boundary at buffer end");
         equal(10, SpeakerSegments.commandStart(buffered, 100L, -1L), "unknown boundary fails closed");
+    }
+
+    static void personalizedOneBreath() {
+        short[] wake = tones(new int[]{350, 900, 500, 1300}, 180);
+        short[] command = tones(new int[]{1400, 700, 300, 1600}, 220);
+        short[] oneBreath = concat(wake, command);
+        WakeTemplate enrolled = WakeTemplate.fromPcm(wake);
+        WakeTemplate whole = WakeTemplate.fromPcm(oneBreath);
+        List<WakeTemplate> positives = Collections.singletonList(enrolled);
+        check(!WakeVerifier.verify(whole, positives, null, 0.80f).accepted,
+            "one-breath command makes the whole-snapshot template fail");
+        short[] wakeOnly = SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, wake.length);
+        equal(wake.length, wakeOnly.length, "wake audio stops at the keyword boundary");
+        check(WakeVerifier.verify(WakeTemplate.fromPcm(wakeOnly), positives, null, 0.80f).accepted,
+            "wake-phrase-only audio passes the personalized template verifier");
+        equal(oneBreath.length, SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, -1).length,
+            "unknown boundary does not slice wake audio");
     }
 
     static void historyRemainder() {

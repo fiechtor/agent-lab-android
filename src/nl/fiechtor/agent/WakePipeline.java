@@ -383,12 +383,9 @@ final class WakePipeline {
                             boolean personal = keyWord != null && keyWord.personal && store.personalizationEligible(keyWord.id);
                             boolean needAudio = personal || (keyWord != null && keyWord.ownerOnly());
                             short[] recent = needAudio ? history.snapshot() : null;
-                            short[] wakeAudio = recent;
-                            if (keyWord != null && keyWord.ownerOnly() && recent != null && boundaryAbs >= 0) {
-                                int wakeEnd = SpeakerSegments.commandStart(recent, audioSamples, boundaryAbs);
-                                wakeAudio = Arrays.copyOf(recent, wakeEnd);
-                            }
-                            if (personal && !verifyCandidate(keyWord, recent)) {
+                            short[] wakeAudio = recent == null ? null
+                                : SpeakerSegments.wakeAudio(recent, audioSamples, boundaryAbs);
+                            if (personal && !verifyCandidate(keyWord, wakeAudio)) {
                                 if (keyWord.ownerOnly()) {
                                     segmentGate.speakerRejected();
                                     history.clear();

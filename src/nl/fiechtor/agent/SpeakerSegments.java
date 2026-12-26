@@ -124,6 +124,14 @@ final class SpeakerSegments {
         return (int) offset;
     }
 
+    // Wake-phrase audio is only the prefix before the KWS keyword end boundary, so a
+    // command spoken in the same breath cannot enter personalization templates. An unknown
+    // boundary leaves the snapshot intact; commandFact still rejects insufficient command speech.
+    static short[] wakeAudio(short[] recent, long historyEndSample, long boundaryAbs) {
+        if (recent == null) return null;
+        return Arrays.copyOf(recent, commandStart(recent, historyEndSample, boundaryAbs));
+    }
+
     static boolean enoughCommandSpeech(short[] pcm) {
         return pcm != null && pcm.length > 0
             && AudioFeatures.activeDurationMs(pcm) >= SpeakerFacts.MIN_SPEECH_MS;
