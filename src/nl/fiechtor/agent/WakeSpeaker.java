@@ -29,7 +29,9 @@ final class WakeSpeaker {
     private boolean busy;
     private String message = "";
     private volatile PersonalizationRecorder recorder;
+    private final Object extractorLock = new Object();
     private SpeakerEmbeddingExtractor extractor;
+    private boolean closed;
     private Result lastResult;
     private int ownerAccepted, ownerRejected, otherAccepted, otherRejected;
 
@@ -166,7 +168,8 @@ final class WakeSpeaker {
     }
 
     void close() {
-        synchronized (lock) {
+        synchronized (extractorLock) {
+            closed = true;
             if (extractor != null) {
                 try { extractor.release(); } catch (Throwable ignored) {}
                 extractor = null;
@@ -175,12 +178,15 @@ final class WakeSpeaker {
     }
 
     private float[] embed(short[] pcm) throws Exception {
-        if (extractor == null) {
-            File modelDir = ModelFiles.dir(app);
-            ModelFiles.copy(app, "speaker_embedding.onnx");
-            extractor = SpeakerModel.create(modelDir);
+        synchronized (extractorLock) {
+            if (closed) throw new IllegalStateException("Voice service closed");
+            if (extractor == null) {
+                File modelDir = ModelFiles.dir(app);
+                ModelFiles.copy(app, "speaker_embedding.onnx");
+                extractor = SpeakerModel.create(modelDir);
+            }
+            return SpeakerModel.embed(extractor, pcm);
         }
-        return SpeakerModel.embed(extractor, pcm);
     }
 
     private static boolean clipped(short[] pcm) {

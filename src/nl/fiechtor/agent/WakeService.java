@@ -5,7 +5,6 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.AudioManager;
 import android.media.AudioRecordingConfiguration;
-import android.media.ToneGenerator;
 import android.os.*;
 import java.io.*;
 import java.util.*;
@@ -36,7 +35,7 @@ public class WakeService extends Service {
     private boolean retryScheduled;
     private String lastStatus = "", lastContextState = "";
     private AndroidRecognizer headless;
-    private boolean headlessActive, stopAfterHeadless;
+    private boolean headlessActive, stopAfterHeadless, terminalNoted;
 
     private final Runnable handoffTick = () -> reconcile();
     private final Runnable retryTick = () -> {
@@ -48,8 +47,9 @@ public class WakeService extends Service {
 
     private static final class Capture {
         final boolean resumed;
-        volatile boolean cancelled, listening;
+        volatile boolean cancelled, listening, silenced;
         volatile WakePipeline pipeline;
+        volatile MicAudioSource mic;
         Capture(boolean resumed) { this.resumed = resumed; }
         void cancel() {
             cancelled = true;
@@ -70,44 +70,49 @@ public class WakeService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            WakeStore s = loadStore(this);
+        boolean stopAction = intent != null && ACTION_STOP.equals(intent.getAction());
+        WakeStore loaded = null;
+        WakeStore.Settings initial = new WakeStore.Settings();
+        try { loaded = loadStore(this); initial = loaded.settings(); } catch (RuntimeException ignored) {}
+        WakeLifecycle.Plan plan = WakeLifecycle.plan(stopAction, running, initial.enabled);
+        String notice = plan.action == WakeLifecycle.Action.STOP ? "Stopping wake words…" : "Checking listening conditions…";
+        if (!showForeground(notice, initial)) {
+            if (loaded != null) {
+                try { loaded.addDiagnostic("error", "Unable to start foreground service", null, null, null); } catch (RuntimeException ignored) {}
+            }
+            setStatus("Error · unable to start foreground service");
+            noteTerminal("Wake words stopped", "Could not start wake listening.");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (plan.action == WakeLifecycle.Action.ALREADY_RUNNING) return START_NOT_STICKY;
+        if (plan.action == WakeLifecycle.Action.STOP) {
             try {
-                WakeStore.Settings next = s.settings();
-                next.enabled = false;
-                s.saveSettings(next);
+                if (loaded != null) {
+                    WakeStore.Settings next = loaded.settings();
+                    next.enabled = false;
+                    loaded.saveSettings(next);
+                }
             } catch (RuntimeException ignored) {}
             stopping = true;
             if (capture != null) capture.cancel();
             stopSelf();
             return START_NOT_STICKY;
         }
-        if (running) return START_NOT_STICKY;
-        store = loadStore(this);
-        settings = store.settings();
-        if (!settings.enabled) { stopSelf(); return START_NOT_STICKY; }
+        if (plan.action == WakeLifecycle.Action.DISABLED) {
+            stopping = true;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        store = loaded;
+        settings = initial;
+        terminalNoted = false;
+        WakeNotifier.clearStopped(this);
         try {
             appStore = Store.load(new AppStorage.Prefs(getSharedPreferences("agentlab", MODE_PRIVATE)),
                 new AppStorage.Keys(), null);
         } catch (Exception e) {
             appStore = null;
-        }
-        Notification notification = WakeNotifier.ongoing(this, "Checking listening conditions…");
-        try {
-            if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(WakeNotifier.ONGOING_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                        | (settings.wifi ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0));
-            } else if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(WakeNotifier.ONGOING_ID, notification,
-                    settings.wifi ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0);
-            } else startForeground(WakeNotifier.ONGOING_ID, notification);
-            foregroundShown = true;
-        } catch (RuntimeException e) {
-            store.addDiagnostic("error", "Unable to start foreground service: " + message(e), null, null, null);
-            setStatus("Error · unable to start foreground service");
-            stopSelf();
-            return START_NOT_STICKY;
         }
         running = true;
         stopping = false;
@@ -132,9 +137,36 @@ public class WakeService extends Service {
         } catch (RuntimeException e) {
             store.addDiagnostic("error", "Wake service failed to start: " + message(e), null, null, null);
             setStatus("Error · unable to start wake service");
+            noteTerminal("Wake words stopped", "Could not start wake listening.");
             stopSelf();
         }
         return START_NOT_STICKY;
+    }
+
+    private boolean showForeground(String notice, WakeStore.Settings s) {
+        try {
+            Notification n = WakeNotifier.ongoing(this, notice);
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(WakeNotifier.ONGOING_ID, n,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        | (s != null && s.wifi ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0));
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(WakeNotifier.ONGOING_ID, n,
+                    s != null && s.wifi ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0);
+            } else {
+                startForeground(WakeNotifier.ONGOING_ID, n);
+            }
+            foregroundShown = true;
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void noteTerminal(String title, String text) {
+        if (terminalNoted || stopping) return;
+        terminalNoted = true;
+        try { WakeNotifier.terminal(this, title, text); } catch (RuntimeException ignored) {}
     }
 
     private static String message(Throwable e) {
@@ -195,6 +227,7 @@ public class WakeService extends Service {
         if (stopping || !initialized || monitor == null) return;
         if (capture != null && capture.cancelled) return;
         try {
+            updateSilenced();
             contextState = monitor.state();
             if (!contextState.equals(lastContextState)) {
                 lastContextState = contextState;
@@ -209,8 +242,18 @@ public class WakeService extends Service {
         } catch (RuntimeException e) {
             store.addDiagnostic("error", "Wake service error: " + message(e), null, null, null);
             setStatus("Error · " + message(e));
+            noteTerminal("Wake words stopped", "Wake listening stopped after an error.");
             stopSelf();
         }
+    }
+
+    private void updateSilenced() {
+        Capture c = capture;
+        if (c == null || c.mic == null) return;
+        boolean now = c.mic.silenced();
+        if (now == c.silenced) return;
+        c.silenced = now;
+        store.addDiagnostic("session", now ? "Microphone input silenced by Android" : "Microphone input unsilenced", null, null, null);
     }
 
     private void apply(WakeServiceState.Step step, boolean contextMatches, boolean ownBusy) {
@@ -241,7 +284,10 @@ public class WakeService extends Service {
 
         String next = statusText(step.mode, contextMatches, ownBusy);
         if (next != null) setStatus(next);
-        if (step.stopped && !stopping && !stopAfterHeadless) stopSelf();
+        if (step.stopped && !stopping && !stopAfterHeadless) {
+            noteTerminal("Wake words stopped", "Listening stopped.");
+            stopSelf();
+        }
     }
 
     private String statusText(WakeServiceState.Mode mode, boolean contextMatches, boolean ownBusy) {
@@ -258,6 +304,7 @@ public class WakeService extends Service {
             case MIC_RETRY: return "Paused · Android is blocking the microphone";
             case LISTENING:
                 if (capture == null || !capture.listening) return "Starting local keyword engine…";
+                if (capture.silenced) return "Paused · Android is silencing the microphone";
                 return settings.testMode ? "Listening · test mode" : "Listening · " + store.wakeWords().size() + " wake word(s)";
             case ERROR:
                 if (status != null && status.startsWith("Error")) return status;
@@ -319,7 +366,10 @@ public class WakeService extends Service {
         }
         WakeAudioSource source = null;
         try {
-            source = new MicAudioSource();
+            MicAudioSource mic = new MicAudioSource();
+            source = mic;
+            c.mic = mic;
+            mic.setSilenceListener(() -> main.post(WakeService.this::reconcile));
             final WakePipeline pipeline = new WakePipeline(modelDir, source, store, words, settings,
                 dictionary, new AndroidHandoverSpeech(this), this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
             c.pipeline = pipeline;
@@ -345,8 +395,9 @@ public class WakeService extends Service {
     private boolean isLockedNow() {
         try {
             KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-            return km != null && km.isKeyguardLocked();
-        } catch (RuntimeException e) { return false; }
+            if (km == null) return true;
+            return km.isKeyguardLocked() || km.isDeviceLocked();
+        } catch (RuntimeException e) { return true; }
     }
 
     private void finishCapture(Capture c, WakePipeline.Result result) {
@@ -364,6 +415,24 @@ public class WakeService extends Service {
             return;
         }
         if (result.healthy) state.healthy();
+
+        if (result.matched() && result.fallback) {
+            if (result.lockedAtDetection) {
+                store.addDiagnostic("handover", "Fallback · locked headless listen", result.word.phrase, null, null);
+                WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
+                if (!settings.autoRearm) stopAfterHeadless = true;
+                apply(step, contextMatches, ownBusy);
+                startHeadless(result.word);
+            } else {
+                store.addDiagnostic("handover", "Fallback · unlocked voice view", result.word.phrase, null, null);
+                safeDeliver(result.word, null, result.speaker, false);
+                WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
+                if (step.stopped) noteTerminal("Wake word detected", "Microphone error during hand-over; listening stopped.");
+                apply(step, contextMatches, ownBusy);
+            }
+            return;
+        }
+
         if (result.microphoneFailure) {
             WakeServiceState.Step step = state.captureFailed(true, result.resumed, contextMatches, ownBusy,
                 micKnown, micBusy, now);
@@ -377,6 +446,7 @@ public class WakeService extends Service {
             store.addDiagnostic("error", "Microphone blocked: " + result.error
                 + "; open Agent Lab and start again", null, null, null);
             setStatus("Error · Android is blocking the microphone · open Agent Lab and start again");
+            if (step.stopped) noteTerminal("Wake words stopped", "Android is blocking the microphone. Open Agent Lab and start again.");
             apply(step, contextMatches, ownBusy);
             return;
         }
@@ -385,6 +455,7 @@ public class WakeService extends Service {
                 micKnown, micBusy, now);
             store.addDiagnostic("error", "Recognition failed: " + result.error, null, null, null);
             if (step.mode != WakeServiceState.Mode.PAUSED_CONDITIONS) setStatus("Error · " + result.error);
+            if (step.stopped) noteTerminal("Wake words stopped", "Recognition failed: " + result.error);
             apply(step, contextMatches, ownBusy);
             return;
         }
@@ -394,37 +465,25 @@ public class WakeService extends Service {
             return;
         }
 
-        if (result.fallback) {
-            if (result.lockedAtDetection) {
-                store.addDiagnostic("handover", "Fallback · locked headless listen", result.word.phrase, null, null);
-                WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
-                if (!settings.autoRearm) stopAfterHeadless = true;
-                apply(step, contextMatches, ownBusy);
-                startHeadless(result.word, result.speaker);
-            } else {
-                store.addDiagnostic("handover", "Fallback · unlocked voice view", result.word.phrase, null, null);
-                safeDeliver(result.word, null, result.speaker, false);
-                WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
-                apply(step, contextMatches, ownBusy);
-            }
-            return;
-        }
         if (result.command != null) {
             safeDeliver(result.word, result.command, result.speaker, result.lockedAtDetection);
             WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
+            if (step.stopped) noteTerminal("Wake word detected", "Listening stopped after \"" + result.word.phrase + "\".");
             apply(step, contextMatches, ownBusy);
             return;
         }
         // No command followed the wake phrase.
         if (result.lockedAtDetection) {
-            chime();
             store.addDiagnostic("handover", "No command · locked chime stop", result.word.phrase, null, null);
+            safeDeliver(result.word, null, result.speaker, true);
             WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
+            if (step.stopped) noteTerminal("Wake word detected", "Listening stopped; no command heard.");
             apply(step, contextMatches, ownBusy);
             return;
         }
         safeDeliver(result.word, null, result.speaker, false);
         WakeServiceState.Step step = state.captureMatched(settings.autoRearm, now);
+        if (step.stopped) noteTerminal("Wake word detected", "Listening stopped.");
         apply(step, contextMatches, ownBusy);
     }
 
@@ -437,13 +496,18 @@ public class WakeService extends Service {
         }
     }
 
-    private void startHeadless(WakeStore.WakeWord word, SpeakerFacts.Fact speaker) {
+    private void startHeadless(WakeStore.WakeWord word) {
         stopHeadless();
+        final SpeakerFacts.Fact headlessSpeaker = WakeDeliveryPolicy.headlessFallbackSpeaker(store != null && store.hasSpeakerProfile());
         final AndroidRecognizer recognizer = new AndroidRecognizer(this);
         if (!recognizer.available()) {
             store.addDiagnostic("handover", "Fallback · headless recognizer unavailable", word.phrase, null, null);
             headlessActive = false;
-            if (stopAfterHeadless) { stopAfterHeadless = false; stopSelf(); }
+            if (stopAfterHeadless) {
+                stopAfterHeadless = false;
+                noteTerminal("Wake words stopped", "Headless recognizer unavailable.");
+                stopSelf();
+            }
             return;
         }
         headless = recognizer;
@@ -456,16 +520,27 @@ public class WakeService extends Service {
                 headless = null;
                 recognizer.destroy();
                 String command = WakeHandover.stripWakePhrase(text, word);
-                if (command != null) safeDeliver(word, command, speaker, true);
-                else store.addDiagnostic("handover", "Fallback · headless listen had no command", word.phrase, null, null);
-                if (stopAfterHeadless) { stopAfterHeadless = false; stopSelf(); } else reconcile();
+                if (command != null) safeDeliver(word, command, headlessSpeaker, true);
+                else {
+                    store.addDiagnostic("handover", "Fallback · headless listen had no command", word.phrase, null, null);
+                    safeDeliver(word, null, headlessSpeaker, true);
+                }
+                if (stopAfterHeadless) {
+                    stopAfterHeadless = false;
+                    noteTerminal("Wake word detected", "Listening stopped.");
+                    stopSelf();
+                } else reconcile();
             }
             public void onError(int code, String message) {
                 headlessActive = false;
                 headless = null;
                 recognizer.destroy();
                 store.addDiagnostic("handover", "Fallback · headless listen failed: " + message, word.phrase, null, null);
-                if (stopAfterHeadless) { stopAfterHeadless = false; stopSelf(); } else reconcile();
+                if (stopAfterHeadless) {
+                    stopAfterHeadless = false;
+                    noteTerminal("Wake words stopped", "Headless listening failed: " + message);
+                    stopSelf();
+                } else reconcile();
             }
             public void onLevel(float rms) {}
         });
@@ -477,22 +552,6 @@ public class WakeService extends Service {
             headless = null;
         }
         headlessActive = false;
-    }
-
-    private void chime() {
-        ToneGenerator tone = null;
-        try {
-            tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
-            if (tone.startTone(ToneGenerator.TONE_PROP_BEEP, 140)) {
-                final ToneGenerator playing = tone;
-                main.postDelayed(() -> {
-                    try { playing.stopTone(); } catch (RuntimeException ignored) {}
-                    try { playing.release(); } catch (RuntimeException ignored) {}
-                }, 240);
-                return;
-            }
-        } catch (RuntimeException ignored) {}
-        if (tone != null) try { tone.release(); } catch (RuntimeException ignored) {}
     }
 
     private void acquireCaptureLock() {

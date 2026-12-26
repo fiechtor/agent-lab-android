@@ -18,26 +18,32 @@ final class KwsFactory {
 
     static KeywordSpotter create(File dir, String keywords, int sensitivity) throws Exception {
         File tokens = new File(dir, "tokens.txt");
-        File keyFile = new File(dir, "keywords.txt");
-        try (FileOutputStream out = new FileOutputStream(keyFile)) {
-            out.write(keywords.getBytes(StandardCharsets.UTF_8));
+        // Every spotter gets its own keyword file so evaluation and the wake service cannot race
+        // on a shared keywords.txt. The file is unique even if the native constructor keeps it.
+        File keyFile = File.createTempFile("keywords-", ".txt", dir);
+        try {
+            try (FileOutputStream out = new FileOutputStream(keyFile)) {
+                out.write(keywords.getBytes(StandardCharsets.UTF_8));
+            }
+            OnlineModelConfig model = new OnlineModelConfig();
+            OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
+            transducer.setEncoder(new File(dir, "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx").getAbsolutePath());
+            transducer.setDecoder(new File(dir, "decoder-epoch-13-avg-2-chunk-16-left-64.onnx").getAbsolutePath());
+            transducer.setJoiner(new File(dir, "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx").getAbsolutePath());
+            model.setTransducer(transducer);
+            model.setTokens(tokens.getAbsolutePath());
+            model.setNumThreads(1);
+            model.setProvider("cpu");
+            KeywordSpotterConfig conf = new KeywordSpotterConfig();
+            conf.setModelConfig(model);
+            conf.setKeywordsFile(keyFile.getAbsolutePath());
+            conf.setKeywordsThreshold(threshold(sensitivity));
+            conf.setKeywordsScore(score(sensitivity));
+            conf.setNumTrailingBlanks(2);
+            return new KeywordSpotter(null, conf);
+        } finally {
+            if (!keyFile.delete()) keyFile.deleteOnExit();
         }
-        OnlineModelConfig model = new OnlineModelConfig();
-        OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
-        transducer.setEncoder(new File(dir, "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx").getAbsolutePath());
-        transducer.setDecoder(new File(dir, "decoder-epoch-13-avg-2-chunk-16-left-64.onnx").getAbsolutePath());
-        transducer.setJoiner(new File(dir, "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx").getAbsolutePath());
-        model.setTransducer(transducer);
-        model.setTokens(tokens.getAbsolutePath());
-        model.setNumThreads(1);
-        model.setProvider("cpu");
-        KeywordSpotterConfig conf = new KeywordSpotterConfig();
-        conf.setModelConfig(model);
-        conf.setKeywordsFile(keyFile.getAbsolutePath());
-        conf.setKeywordsThreshold(threshold(sensitivity));
-        conf.setKeywordsScore(score(sensitivity));
-        conf.setNumTrailingBlanks(2);
-        return new KeywordSpotter(null, conf);
     }
 
     static Vad createVad(File dir) throws Exception {

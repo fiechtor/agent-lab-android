@@ -1,0 +1,199 @@
+package nl.fiechtor.agent;
+
+import java.util.*;
+
+public class WakeHardeningTest {
+    static int checks = 0;
+    static void check(boolean ok, String message) {
+        checks++;
+        if (!ok) throw new AssertionError(message);
+    }
+    static void equal(Object expected, Object actual, String message) {
+        check(expected == null ? actual == null : expected.equals(actual),
+            message + " (expected " + expected + ", got " + actual + ")");
+    }
+
+    static WakeStore.WakeWord word(String phrase) {
+        WakeStore.WakeWord w = new WakeStore.WakeWord("w1");
+        w.phrase = phrase;
+        w.variants = false;
+        w.aliases = "";
+        w.profileId = "p1";
+        return w;
+    }
+
+    static short[] pcm(int activeMs, int silenceMs, int activeMs2, int silenceMs2, int activeMs3) {
+        int total = (activeMs + silenceMs + activeMs2 + silenceMs2 + activeMs3) * AudioFeatures.SAMPLE_RATE / 1000;
+        short[] out = new short[total];
+        int at = 0;
+        at = fill(out, at, activeMs, (short) 4000);
+        at = fill(out, at, silenceMs, (short) 0);
+        at = fill(out, at, activeMs2, (short) 4000);
+        at = fill(out, at, silenceMs2, (short) 0);
+        fill(out, at, activeMs3, (short) 4000);
+        return out;
+    }
+
+    static int fill(short[] out, int at, int ms, short value) {
+        int n = ms * AudioFeatures.SAMPLE_RATE / 1000;
+        for (int i = 0; i < n && at < out.length; i++) out[at++] = value;
+        return at;
+    }
+
+    public static void main(String[] args) {
+        stripping();
+        speakerSegments();
+        historyRemainder();
+        lifecycle();
+        handoverFallback();
+        deliveryDecisions();
+        evalStats();
+        System.out.println("WakeHardeningTest: " + checks + " checks passed.");
+    }
+
+    static void stripping() {
+        WakeStore.WakeWord house = word("Hey House");
+        equal("turn off the lights", WakeHandover.stripWakePhrase("please hey house turn off the lights", house),
+            "leading words before exact wake phrase are dropped");
+        equal(null, WakeHandover.stripWakePhrase("please hey house", house),
+            "leading words plus phrase-only leaves no command");
+        equal(null, WakeHandover.stripWakePhrase("hey house hey hows", house),
+            "fuzzy repeat of a phrase-only transcript is stripped");
+        equal("turn it off", WakeHandover.stripWakePhrase("hey hows hey house turn it off", house),
+            "fuzzy leading phrase followed by exact phrase is stripped");
+        equal("open the door", WakeHandover.stripWakePhrase("uh hey hows open the door", house),
+            "leading words plus misheard phrase are dropped");
+        equal(null, WakeHandover.stripWakePhrase("uh hey hows", house),
+            "leading words plus misheard phrase-only is not delivered");
+    }
+
+    static void speakerSegments() {
+        short[] one = new short[AudioFeatures.SAMPLE_RATE];
+        for (int i = 0; i < one.length; i++) one[i] = 4000;
+        List<SpeakerSegments.Segment> single = SpeakerSegments.segments(one);
+        equal(1, single.size(), "one continuous speech segment");
+        equal(1000, single.get(0).speechMs, "segment speech duration");
+        check(SpeakerSegments.allMatch(one, (pcm, start, end) -> true), "single matching segment");
+        check(!SpeakerSegments.allMatch(one, (pcm, start, end) -> false), "rejected segment fails");
+
+        short[] two = pcm(1000, 300, 1000, 0, 0);
+        List<SpeakerSegments.Segment> split = SpeakerSegments.segments(two);
+        equal(2, split.size(), "two long segments stay separate");
+        final int[] calls = {0};
+        check(SpeakerSegments.allMatch(two, (pcm, start, end) -> { calls[0]++; return true; }),
+            "both long segments match when each verifies");
+        equal(2, calls[0], "verifies every segment, not just the live part");
+        check(!SpeakerSegments.allMatch(two, (pcm, start, end) -> start == 0),
+            "one mismatching segment makes the whole command mismatch");
+
+        short[] shortFirst = pcm(400, 100, 800, 0, 0);
+        List<SpeakerSegments.Segment> merged = SpeakerSegments.segments(shortFirst);
+        equal(1, merged.size(), "short segment merges with its neighbour");
+        equal(1200, merged.get(0).speechMs, "merged speech duration includes both runs");
+
+        short[] shortMiddle = pcm(700, 300, 300, 300, 700);
+        List<SpeakerSegments.Segment> middle = SpeakerSegments.segments(shortMiddle);
+        equal(2, middle.size(), "short middle segment merges with nearest neighbour");
+        check(SpeakerSegments.allMatch(shortMiddle, (pcm, start, end) -> true), "merged segments all match");
+
+        short[] silence = new short[AudioFeatures.SAMPLE_RATE];
+        equal(0, SpeakerSegments.segments(silence).size(), "silence has no segments");
+        check(!SpeakerSegments.allMatch(silence, (pcm, start, end) -> true), "silence never verifies");
+        check(!SpeakerSegments.allMatch(two, null), "null matcher fails closed");
+    }
+
+    static void historyRemainder() {
+        AudioHistory h = new AudioHistory(4);
+        h.append(new short[]{1, 2, 3, 4, 5}, 0, 5);
+        short[] snap = h.snapshot();
+        equal(4, snap.length, "bounded history size");
+        equal((short) 2, snap[0], "oldest retained sample");
+        equal((short) 5, snap[3], "newest retained sample");
+        h.clear();
+        equal(0, h.snapshot().length, "clear drops history");
+
+        h.append(new short[]{10, 20, 30}, 0, 3);
+        // Detection happened after sample 2; the rest of the same chunk must remain.
+        h.append(new short[]{10, 20, 30}, 2, 1);
+        equal(4, h.snapshot().length, "remainder appended after consumed samples");
+        equal((short) 30, h.snapshot()[3], "post-detection sample is preserved");
+    }
+
+    static void lifecycle() {
+        WakeLifecycle.Plan stop = WakeLifecycle.plan(true, false, true);
+        check(stop.foregroundFirst && stop.action == WakeLifecycle.Action.STOP, "stop action still foreground first");
+        WakeLifecycle.Plan running = WakeLifecycle.plan(false, true, true);
+        check(running.foregroundFirst && running.action == WakeLifecycle.Action.ALREADY_RUNNING, "already running foreground first");
+        WakeLifecycle.Plan disabled = WakeLifecycle.plan(false, false, false);
+        check(disabled.foregroundFirst && disabled.action == WakeLifecycle.Action.DISABLED, "disabled foreground first");
+        WakeLifecycle.Plan start = WakeLifecycle.plan(false, false, true);
+        check(start.foregroundFirst && start.action == WakeLifecycle.Action.START, "normal start foreground first");
+        check(WakeLifecycle.plan(true, true, false).action == WakeLifecycle.Action.STOP, "stop wins over running/disabled");
+    }
+
+    static void handoverFallback() {
+        equal(WakeFallbackPolicy.HandoverFailure.FALLBACK,
+            WakeFallbackPolicy.onHandoverReadError(true, false), "mic error after match falls back");
+        check(WakeFallbackPolicy.deliversFallback(true, false), "matched handover failure still delivers");
+        equal(WakeFallbackPolicy.HandoverFailure.ERROR,
+            WakeFallbackPolicy.onHandoverReadError(false, false), "mic error before match is an error");
+        equal(WakeFallbackPolicy.HandoverFailure.CANCELLED,
+            WakeFallbackPolicy.onHandoverReadError(true, true), "cancelled handover failure is not delivered");
+    }
+
+    static void deliveryDecisions() {
+        equal(WakeDeliveryPolicy.Action.LAUNCH,
+            WakeDeliveryPolicy.action(false, false, "turn off the lights"), "unlocked launches");
+        equal(WakeDeliveryPolicy.Action.LAUNCH,
+            WakeDeliveryPolicy.action(false, false, null), "unlocked no-command still opens voice view");
+        equal(WakeDeliveryPolicy.Action.WAKE_COMMAND,
+            WakeDeliveryPolicy.action(true, false, "turn off the lights"), "locked-at-detection command goes to wakeCommand");
+        equal(WakeDeliveryPolicy.Action.WAKE_COMMAND,
+            WakeDeliveryPolicy.action(false, true, "turn off the lights"), "keyguard locked now command goes to wakeCommand");
+        equal(WakeDeliveryPolicy.Action.CHIME,
+            WakeDeliveryPolicy.action(true, false, null), "locked-at-detection no command chimes only");
+        equal(WakeDeliveryPolicy.Action.CHIME,
+            WakeDeliveryPolicy.action(false, true, "   "), "locked now blank command chimes only");
+        check(WakeDeliveryPolicy.locked(false, true), "current keyguard lock restricts");
+        check(WakeDeliveryPolicy.locked(true, false), "detection lock restricts");
+        check(!WakeDeliveryPolicy.locked(false, false), "both unlocked is unrestricted");
+
+        equal(WakeGuard.Speaker.MATCH, WakeDeliveryPolicy.guardSpeaker(SpeakerFacts.Fact.MATCH), "match fact maps");
+        equal(WakeGuard.Speaker.NOT_TRAINED, WakeDeliveryPolicy.guardSpeaker(SpeakerFacts.Fact.NOT_TRAINED), "not-trained fact maps");
+        equal(WakeGuard.Speaker.MISMATCH, WakeDeliveryPolicy.guardSpeaker(SpeakerFacts.Fact.MISMATCH), "mismatch fact maps");
+        equal(WakeGuard.Speaker.MISMATCH, WakeDeliveryPolicy.guardSpeaker(null), "missing speaker fact fails closed");
+        equal(SpeakerFacts.Fact.MISMATCH, WakeDeliveryPolicy.headlessFallbackSpeaker(true), "headless fallback mismatch with profile");
+        equal(SpeakerFacts.Fact.NOT_TRAINED, WakeDeliveryPolicy.headlessFallbackSpeaker(false), "headless fallback not trained without profile");
+        equal(Launch.WAKE_SPEAKER_MATCH, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.MATCH), "match extra value");
+        equal(Launch.WAKE_SPEAKER_NOT_TRAINED, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.NOT_TRAINED), "not-trained extra value");
+        equal(Launch.WAKE_SPEAKER_MISMATCH, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.MISMATCH), "mismatch extra value");
+    }
+
+    static void evalStats() {
+        WakeEvalStats stats = new WakeEvalStats();
+        stats.record(true, true, true, true, "self", 4.0, 6.0);
+        stats.record(true, false, true, false, "self", 2.0, 4.0);
+        stats.record(false, false, true, false, "other", 6.0, 8.0);
+        stats.record(false, false, false, false, "other", -1, -1);
+        equal(2, stats.samplesSelf, "self samples");
+        equal(2, stats.samplesOther, "other samples");
+        equal(1, stats.baseSelf.tp, "baseline self TP");
+        equal(2, stats.persSelf.tp, "personalized self TP");
+        equal(1, stats.baseSelf.fn, "baseline self FN");
+        equal(1, stats.tplSelf.tp, "template self TP");
+        equal(1, stats.tplSelf.fn, "template self FN");
+        equal(1, stats.persOther.fp, "personalized other FP");
+        equal(1, stats.persOther.tn, "personalized other TN");
+        equal(2, stats.baseOther.tn, "baseline other TN");
+        check(Math.abs(stats.avgVerifyMs() - 4.0) < 0.001, "average verify latency ignores missing values");
+        check(Math.abs(stats.avgTemplateMs() - 6.0) < 0.001, "average template latency");
+        String json = stats.json();
+        check(json.contains("\"avgVerifyMs\":4"), "eval JSON has average verify latency");
+        check(json.contains("\"samplesSelf\":2"), "eval JSON has self sample count");
+        check(json.contains("\"templateOnly\""), "eval JSON has template-only path");
+        WakeEvalStats copy = stats.copy();
+        stats.reset();
+        equal(0, stats.samplesSelf + stats.samplesOther, "reset clears sample counts");
+        equal(1, copy.baseSelf.tp, "copy is independent");
+    }
+}

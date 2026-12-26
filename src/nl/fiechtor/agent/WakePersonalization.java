@@ -14,6 +14,8 @@ final class WakePersonalization {
     private boolean busy;
     private String message = "";
     private volatile PersonalizationRecorder recorder;
+    private final WakeEvalStats eval = new WakeEvalStats();
+    private LinkedHashMap<String,Object> lastResult;
 
     WakePersonalization(Context context) { app = context.getApplicationContext(); }
 
@@ -23,6 +25,18 @@ final class WakePersonalization {
     int elapsedMs() { PersonalizationRecorder r = recorder; return r == null ? 0 : r.elapsedMs; }
     boolean speech() { PersonalizationRecorder r = recorder; return r != null && r.speech; }
     float level() { PersonalizationRecorder r = recorder; return r == null ? 0 : r.level; }
+
+    WakeEvalStats evalStats() { synchronized (lock) { return eval.copy(); } }
+    String evalJson() { synchronized (lock) { return eval.json(); } }
+    String lastResultJson() { synchronized (lock) { return lastResult == null ? "null" : Grants.canonical(lastResult); } }
+
+    void resetEval() {
+        synchronized (lock) {
+            eval.reset();
+            lastResult = null;
+            if (!busy) message = "Evaluation results cleared.";
+        }
+    }
 
     void recordTake(final String wakeWordId, final boolean positive) {
         final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
@@ -41,7 +55,9 @@ final class WakePersonalization {
                     if (error == null) {
                         WakeStore.Personalization profile = store.personalization(wakeWordId);
                         int count = profile == null ? 0 : (positive ? profile.positives.size() : profile.negatives.size());
-                        result = "Saved " + (positive ? "positive" : "negative") + " example (" + count + " recorded).";
+                        synchronized (lock) { eval.reset(); lastResult = null; }
+                        result = "Saved " + (positive ? "positive" : "negative") + " example (" + count
+                            + " recorded). Evaluation results reset.";
                     } else result = error;
                 }
                 pcm = null;
@@ -56,7 +72,7 @@ final class WakePersonalization {
         final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
         synchronized (lock) {
             if (busy) return;
-            busy = true; recorder = activeRecorder; message = "Listening — speak now…";
+            busy = true; recorder = activeRecorder; lastResult = null; message = "Listening — speak now…";
         }
         new Thread(() -> {
             String result;
@@ -74,7 +90,11 @@ final class WakePersonalization {
 
     void clear(String wakeWordId) {
         WakeControl.loadStore(app).clearPersonalization(wakeWordId);
-        synchronized (lock) { if (!busy) message = "Cleared personalization examples."; }
+        synchronized (lock) {
+            eval.reset();
+            lastResult = null;
+            if (!busy) message = "Cleared personalization examples.";
+        }
     }
 
     private static final class Detection {
@@ -104,6 +124,10 @@ final class WakePersonalization {
         List<List<String>> groups = new ArrayList<>();
         for (WakeStore.WakeWord w : words) groups.add(KeywordPhrases.expand(w.phrase, w.variants, w.aliases));
         return groups;
+    }
+
+    private static Object numberOrNull(float value) {
+        return Float.isNaN(value) ? null : Double.valueOf(value);
     }
 
     private String evaluate(String wakeWordId, boolean actual, String speaker, short[] pcm) throws Exception {
@@ -156,6 +180,12 @@ final class WakePersonalization {
             templateDetail = "No usable speech — " + e.getMessage();
         }
         boolean personalizedHit = verifierAccepted || templateOnlyHit;
+        String baselineDetail = (baselineHit ? "Keyword match" : "No keyword match") + " · "
+            + ScoreText.KEYWORD_UNAVAILABLE + " (threshold "
+            + String.format(Locale.US, "%.2f", baselineThreshold) + ", sensitivity " + sensitivity + ")";
+        String candidateDetail = (candidateHit ? "Keyword candidate triggered" : "No keyword candidate") + " · "
+            + ScoreText.KEYWORD_UNAVAILABLE + " (permissive threshold "
+            + String.format(Locale.US, "%.2f", WakeStore.PERSONAL_CANDIDATE_THRESHOLD) + ")";
         String path = personalizedHit ? (verifierAccepted && templateOnlyHit ? "verifier + template"
             : verifierAccepted ? "keyword verifier" : "template fallback") : "";
         String summary = (actual ? (personalizedHit ? "TP · hit via " + path : "FN · missed")
@@ -165,6 +195,32 @@ final class WakePersonalization {
             + " · verifier " + verifierDetail
             + " · template " + templateDetail
             + " · " + speechMs + " ms · " + (speaker == null ? "self" : speaker);
+        LinkedHashMap<String,Object> result = new LinkedHashMap<>();
+        result.put("positive", actual);
+        result.put("speaker", speaker);
+        result.put("speechMs", speechMs);
+        result.put("baselineHit", baselineHit);
+        result.put("baselineDetail", baselineDetail);
+        result.put("candidateHit", candidateHit);
+        result.put("candidateDetail", candidateDetail);
+        result.put("verifierRan", verifierRan);
+        result.put("verifierAccepted", verifierAccepted);
+        result.put("verifierDetail", verifierDetail);
+        result.put("templateOnlyHit", templateOnlyHit);
+        result.put("templateDetail", templateDetail);
+        result.put("personalizedHit", personalizedHit);
+        result.put("message", summary);
+        result.put("verifyMs", verifyMs);
+        result.put("templateMs", templateMs);
+        result.put("threshold", (double) profile.threshold);
+        result.put("positiveDistance", verifierDecision == null ? null : numberOrNull(verifierDecision.positiveDistance));
+        result.put("negativeDistance", verifierDecision == null ? null : numberOrNull(verifierDecision.negativeDistance));
+        result.put("templateDistance", templateDecision == null ? null : numberOrNull(templateDecision.positiveDistance));
+        result.put("templateNegativeDistance", templateDecision == null ? null : numberOrNull(templateDecision.negativeDistance));
+        synchronized (lock) {
+            eval.record(actual, baselineHit, personalizedHit, templateOnlyHit, speaker, verifyMs, templateMs);
+            lastResult = result;
+        }
         return summary;
     }
 

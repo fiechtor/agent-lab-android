@@ -208,6 +208,21 @@ final class AndroidRecognizer implements VoiceIO.Input {
             callback.status(MODEL_UNSUPPORTED, "No on-device speech recognizer is available.");
             return;
         }
+        if (Build.VERSION.SDK_INT == 33) {
+            SpeechRecognizer probe;
+            try { probe = SpeechRecognizer.createOnDeviceSpeechRecognizer(app); }
+            catch (RuntimeException e) { callback.status(MODEL_ERROR, "Could not request the recognition model."); return; }
+            try {
+                probe.triggerModelDownload(recognitionIntent(language));
+            } catch (RuntimeException e) {
+                try { probe.destroy(); } catch (RuntimeException ignored) {}
+                callback.status(MODEL_ERROR, "Could not request the recognition model.");
+                return;
+            }
+            try { probe.destroy(); } catch (RuntimeException ignored) {}
+            callback.status(MODEL_DOWNLOADING, "Download of " + language + " was requested.");
+            return;
+        }
         final SpeechRecognizer probe;
         try { probe = SpeechRecognizer.createOnDeviceSpeechRecognizer(app); }
         catch (RuntimeException e) { callback.status(MODEL_ERROR, "Could not request the recognition model."); return; }

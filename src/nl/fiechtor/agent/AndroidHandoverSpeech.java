@@ -48,28 +48,38 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
 
     private static final class Session implements WakeSpeech.Session {
         private static final Object END = new Object();
+        private static final int QUEUE_CAPACITY = 64;
         private final Context app;
         private final Handler main;
         private final String language;
         private final WakeSpeech.Listener listener;
-        private final ParcelFileDescriptor[] pipe;
-        private final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        private final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
         private final Object lock = new Object();
+        private ParcelFileDescriptor readFd;
+        private final Thread writer;
         private SpeechRecognizer recognizer;
-        private boolean finished, cancelled, cleaned;
+        private boolean finished, cancelled, cleaned, toldError, toldResult;
 
         Session(Context app, Handler main, String language, WakeSpeech.Listener listener) throws IOException {
             this.app = app; this.main = main; this.language = language; this.listener = listener;
-            pipe = ParcelFileDescriptor.createPipe();
-            final FileOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]);
-            Thread writer = new Thread(() -> writeLoop(out), "wake-handover-audio");
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            readFd = pipe[0];
+            final ParcelFileDescriptor writeFd = pipe[1];
+            writer = new Thread(() -> writeLoop(writeFd), "wake-handover-audio");
             writer.setDaemon(true);
-            writer.start();
+            try {
+                writer.start();
+            } catch (RuntimeException e) {
+                try { pipe[0].close(); } catch (IOException ignored) {}
+                try { pipe[1].close(); } catch (IOException ignored) {}
+                throw new IOException("Could not start audio writer", e);
+            }
             main.post(this::startOnMain);
         }
 
-        private void writeLoop(OutputStream out) {
-            try {
+        // The writer thread alone owns and closes the write end.
+        private void writeLoop(ParcelFileDescriptor writeFd) {
+            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(writeFd)) {
                 while (true) {
                     Object item;
                     try { item = queue.take(); }
@@ -82,44 +92,60 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
                         bytes[i * 2] = (byte) (s & 0xff);
                         bytes[i * 2 + 1] = (byte) ((s >> 8) & 0xff);
                     }
-                    try { out.write(bytes); } catch (IOException e) { break; }
+                    out.write(bytes);
                 }
-            } finally {
-                try { out.flush(); } catch (IOException ignored) {}
-                try { out.close(); } catch (IOException ignored) {}
-            }
+            } catch (IOException | RuntimeException ignored) {}
         }
 
         @Override public void feed(short[] pcm, int offset, int count) {
             if (count <= 0 || pcm == null) return;
             synchronized (lock) {
-                if (finished || cancelled) return;
+                if (finished || cancelled || cleaned) return;
             }
             short[] copy = new short[count];
             System.arraycopy(pcm, offset, copy, 0, count);
-            queue.offer(copy);
+            if (!queue.offer(copy)) abort("Speech recognition audio backed up.");
+        }
+
+        private void abort(String message) {
+            synchronized (lock) {
+                if (cleaned || cancelled) return;
+                cancelled = true; finished = true;
+            }
+            queue.clear();
+            queue.offer(END);
+            writer.interrupt();
+            main.post(() -> {
+                cleanup();
+                notifyError(9, message);
+            });
         }
 
         @Override public void finish() {
             synchronized (lock) {
-                if (finished || cancelled) return;
+                if (finished || cancelled || cleaned) return;
                 finished = true;
             }
-            queue.offer(END);
+            if (!queue.offer(END)) abort("Speech recognition audio backed up.");
         }
 
         @Override public void cancel() {
             synchronized (lock) {
-                if (cleaned) return;
-                cancelled = true;
-                finished = true;
+                if (cleaned || cancelled) return;
+                cancelled = true; finished = true;
             }
+            queue.clear();
             queue.offer(END);
+            writer.interrupt();
             main.post(this::cleanup);
         }
 
         private void startOnMain() {
-            synchronized (lock) { if (cancelled || cleaned) return; }
+            ParcelFileDescriptor input;
+            synchronized (lock) {
+                if (cancelled || cleaned) return;
+                input = readFd;
+            }
             SpeechRecognizer created;
             try {
                 created = SpeechRecognizer.createOnDeviceSpeechRecognizer(app);
@@ -127,15 +153,20 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
                 error(9, "On-device speech recognition is not available.");
                 return;
             }
-            synchronized (lock) { recognizer = created; }
+            synchronized (lock) {
+                if (cancelled || cleaned) {
+                    try { created.destroy(); } catch (RuntimeException ignored) {}
+                    return;
+                }
+                recognizer = created;
+            }
             created.setRecognitionListener(new RecognitionListener() {
                 public void onReadyForSpeech(Bundle params) {}
                 public void onBeginningOfSpeech() {}
                 public void onRmsChanged(float rmsdB) {}
                 public void onBufferReceived(byte[] buffer) {}
                 public void onEndOfSpeech() {
-                    WakeSpeech.Listener l = listener;
-                    if (l != null) l.onEndOfSpeech();
+                    if (listener != null) listener.onEndOfSpeech();
                 }
                 public void onEvent(int eventType, Bundle params) {}
                 public void onPartialResults(Bundle partialResults) {
@@ -145,10 +176,10 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
                 public void onResults(Bundle results) {
                     String text = first(results);
                     cleanup();
-                    if (listener != null) listener.onResult(text);
+                    notifyResult(text);
                 }
                 public void onError(int error) {
-                    error(error, errorText(error));
+                    Session.this.error(error, errorText(error));
                 }
             });
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -156,7 +187,7 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0]);
+            intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, input);
             intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
             intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
             intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, AudioFeatures.SAMPLE_RATE);
@@ -169,25 +200,51 @@ final class AndroidHandoverSpeech implements WakeSpeech.Factory {
 
         private void error(int code, String message) {
             cleanup();
-            if (listener != null) listener.onError(code, message);
+            notifyError(code, message);
+        }
+
+        private void notifyResult(String text) {
+            boolean send;
+            synchronized (lock) {
+                send = !toldResult && !toldError;
+                if (send) toldResult = true;
+            }
+            if (send && listener != null) listener.onResult(text);
+        }
+
+        private void notifyError(int code, String message) {
+            boolean send;
+            synchronized (lock) {
+                send = !toldError && !toldResult;
+                if (send) toldError = true;
+            }
+            if (send && listener != null) listener.onError(code, message);
         }
 
         private void cleanup() {
             SpeechRecognizer r;
+            ParcelFileDescriptor read;
+            Thread w = writer;
             synchronized (lock) {
                 if (cleaned) return;
                 cleaned = true;
+                cancelled = true;
                 finished = true;
                 r = recognizer;
                 recognizer = null;
+                read = readFd;
+                readFd = null;
             }
+            queue.clear();
             queue.offer(END);
+            if (w != null) w.interrupt();
+            if (read != null) {
+                try { read.close(); } catch (IOException ignored) {}
+            }
             if (r != null) {
                 try { r.cancel(); } catch (RuntimeException ignored) {}
                 try { r.destroy(); } catch (RuntimeException ignored) {}
             }
-            try { pipe[0].close(); } catch (IOException ignored) {}
-            try { pipe[1].close(); } catch (IOException ignored) {}
         }
 
         private static String first(Bundle bundle) {

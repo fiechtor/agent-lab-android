@@ -12,5 +12,8 @@ interface WakeAudioSource extends Closeable {
     // True for the phone microphone; failures on a microphone are retryable mic blocks.
     default boolean microphone() { return false; }
 
+    // Stops a blocked read without releasing resources; close() releases on the capture thread.
+    default void cancel() { try { close(); } catch (RuntimeException ignored) {} }
+
     @Override void close();
 }

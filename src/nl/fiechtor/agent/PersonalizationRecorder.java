@@ -24,7 +24,10 @@ final class PersonalizationRecorder {
         boolean spoke = false;
         long start = SystemClock.elapsedRealtime();
         active = true; speech = false; elapsedMs = 0; level = 0;
+        boolean marked = false;
         try {
+            AppAudio.recording(true);
+            marked = true;
             audio = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 6400));
             if (audio.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("Cannot initialize microphone");
@@ -55,6 +58,7 @@ final class PersonalizationRecorder {
         } finally {
             active = false;
             level = 0;
+            if (marked) AppAudio.recording(false);
             if (audio != null) {
                 try { audio.stop(); } catch (Exception ignored) {}
                 audio.release();

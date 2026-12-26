@@ -124,35 +124,39 @@ final class WakeHandover {
         return charEdits(heard.toString(), expected) <= limit;
     }
 
-    // The command after a leading wake phrase. The wake phrase may be absent (the whole
-    // transcript is the command) or misheard (a close leading match is removed). An empty
-    // or wake-phrase-only transcript is never delivered.
+    private static int matchLength(List<Token> tokens, int pos, List<String[]> patterns, boolean fuzzy) {
+        for (String[] pattern : patterns) {
+            if (fuzzy ? fuzzyAt(tokens, pos, pattern) : exactAt(tokens, pos, pattern)) return pattern.length;
+        }
+        return -1;
+    }
+
+    private static int firstMatch(List<Token> tokens, List<String[]> patterns, boolean fuzzy) {
+        for (int pos = 0; pos < tokens.size(); pos++) {
+            int len = matchLength(tokens, pos, patterns, fuzzy);
+            if (len > 0) return pos + len;
+        }
+        return -1;
+    }
+
+    // The command after a wake phrase. If leading words precede an exact phrase, everything
+    // up to and including the phrase is dropped. Repeated phrases (including fuzzy repeats)
+    // are stripped so a phrase-only transcript is never delivered.
     static String stripWakePhrase(String transcript, WakeStore.WakeWord word) {
         List<Token> tokens = tokens(transcript);
         if (tokens.isEmpty()) return null;
         List<String[]> patterns = patterns(word);
-        int pos = 0;
-        boolean stripped = false;
-        while (pos < tokens.size()) {
-            boolean found = false;
-            for (String[] pattern : patterns) {
-                if (exactAt(tokens, pos, pattern)) {
-                    pos += pattern.length;
-                    stripped = true;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) break;
+        int pos = firstMatch(tokens, patterns, false);
+        if (pos < 0) pos = firstMatch(tokens, patterns, true);
+        if (pos < 0) {
+            String text = transcript == null ? "" : transcript.trim();
+            return text.isEmpty() ? null : text;
         }
-        if (!stripped && pos == 0) {
-            for (String[] pattern : patterns) {
-                if (fuzzyAt(tokens, 0, pattern)) {
-                    pos = pattern.length;
-                    stripped = true;
-                    break;
-                }
-            }
+        while (pos < tokens.size()) {
+            int len = matchLength(tokens, pos, patterns, false);
+            if (len < 0) len = matchLength(tokens, pos, patterns, true);
+            if (len < 0) break;
+            pos += len;
         }
         if (pos >= tokens.size()) return null;
         String command = transcript.substring(tokens.get(pos).start).trim();

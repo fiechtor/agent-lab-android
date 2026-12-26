@@ -11,6 +11,7 @@ final class WakeNotifier {
     static final String CHANNEL_DETECTED = "agentlab_wake_detected";
     static final int ONGOING_ID = 2100;
     static final int DETECTED_ID = 2101;
+    static final int STOPPED_ID = 2102;
 
     private WakeNotifier() {}
 
@@ -62,11 +63,37 @@ final class WakeNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(context, CHANNEL_DETECTED)
             .setSmallIcon(smallIcon(context))
-            .setContentTitle("Wake word detected")
+            .setContentTitle("Detected: " + (phrase == null ? "wake word" : phrase))
             .setContentText("Tap to open Agent Lab.")
             .setAutoCancel(true)
             .setContentIntent(open)
             .build();
         nm.notify(DETECTED_ID, n);
+    }
+
+    static void terminal(Context context, String title, String text) {
+        ensureChannels(context);
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        Intent open = new Intent(context, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent content = PendingIntent.getActivity(context, 4103, open,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(context, CHANNEL_DETECTED)
+            .setSmallIcon(smallIcon(context))
+            .setContentTitle(title == null ? "Wake words stopped" : title)
+            .setContentText(text == null ? "Tap to open Agent Lab." : text)
+            .setStyle(new Notification.BigTextStyle().bigText(text == null ? "Tap to open Agent Lab." : text))
+            .setAutoCancel(true)
+            .setContentIntent(content)
+            .build();
+        nm.notify(STOPPED_ID, n);
+    }
+
+    static void clearStopped(Context context) {
+        try {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(STOPPED_ID);
+        } catch (RuntimeException ignored) {}
     }
 }

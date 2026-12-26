@@ -42,6 +42,8 @@ final class AndroidSpeaker implements VoiceIO.Output {
 
     private void create(final String wantedEngine) {
         final int gen = ++ttsGeneration;
+        markSpeech(false);
+        markChime(false);
         if (tts != null) { try { tts.shutdown(); } catch (RuntimeException ignored) {} tts = null; }
         ready = false;
         TextToSpeech.OnInitListener listener = status -> main.post(() -> onInit(gen, status, wantedEngine));
@@ -270,6 +272,8 @@ final class AndroidSpeaker implements VoiceIO.Output {
 
     @Override public void shutdown() {
         stop();
+        markSpeech(false);
+        markChime(false);
         if (tts != null) {
             try { tts.shutdown(); } catch (RuntimeException ignored) {}
             tts = null;
