@@ -1,6 +1,7 @@
 package nl.fiechtor.agent;
 
 import java.io.*;
+import java.math.BigDecimal;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -28,6 +29,7 @@ final class DecisionsClient {
     private final URL url;
     private final String key;
     private final int timeoutMs;
+    private final boolean cleartext;
 
     DecisionsClient(String baseUrl, String apiKey) {
         this(baseUrl, apiKey, DEFAULT_TIMEOUT_MS);
@@ -50,13 +52,20 @@ final class DecisionsClient {
                 if (!loopback) throw new IllegalArgumentException("Enter an HTTPS base URL.");
             }
             this.url = new URI(base + "/decisions").toURL();
+            this.cleartext = "http".equalsIgnoreCase(scheme);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("Enter a valid provider base URL.");
         }
         if (timeoutMs <= 0) throw new IllegalArgumentException("Timeout must be positive.");
-        this.key = apiKey == null ? "" : apiKey.trim();
+        String k = apiKey == null ? "" : apiKey.trim();
+        for (int i = 0; i < k.length(); i++) {
+            char c = k.charAt(i);
+            if (c < 0x20 || c == 0x7f)
+                throw new IllegalArgumentException("The provider key contains an invalid character.");
+        }
+        this.key = k;
         this.timeoutMs = timeoutMs;
     }
 
@@ -68,10 +77,11 @@ final class DecisionsClient {
         body.put("model", model.trim());
         body.put("state", state == null ? "" : state);
         body.put("questions", questions);
-        byte[] data = Grants.canonical(body).getBytes(StandardCharsets.UTF_8);
+        byte[] data = json(body).getBytes(StandardCharsets.UTF_8);
+        long deadline = System.currentTimeMillis() + timeoutMs;
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) url.openConnection();
+            c = (HttpURLConnection) (cleartext ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
             c.setRequestMethod("POST");
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(timeoutMs);
@@ -81,11 +91,13 @@ final class DecisionsClient {
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("Accept", "application/json");
             if (!key.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + key);
+            // Fixed length keeps the JDK from silently retrying the POST (and the key) on a dropped connection.
+            c.setFixedLengthStreamingMode(data.length);
             try (OutputStream out = c.getOutputStream()) { out.write(data); }
             int status = c.getResponseCode();
             String text = "";
             InputStream stream = status >= 200 && status < 300 ? c.getInputStream() : c.getErrorStream();
-            if (stream != null) try (InputStream in = stream) { text = read(in); }
+            if (stream != null) try (InputStream in = stream) { text = read(in, deadline); }
             if (status >= 300 && status < 400) return failure("The provider redirects. Enter the final URL.", status);
             if (status < 200 || status >= 300) return failure(httpError(status, text), status);
             Map<String,Object> reply = Json.object(text);
@@ -109,6 +121,8 @@ final class DecisionsClient {
             String message = e.getMessage();
             return failure(message == null || message.trim().isEmpty()
                 ? "The provider could not be reached." : "The provider could not be reached: " + clean(message), 0);
+        } catch (RuntimeException e) {
+            return failure("The request could not be sent.", 0);
         } finally {
             if (c != null) c.disconnect();
         }
@@ -144,14 +158,76 @@ final class DecisionsClient {
         return McpServers.clean(text);
     }
 
-    private static String read(InputStream in) throws IOException {
+    private static String read(InputStream in, long deadline) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
-        int n;
-        while ((n = in.read(buffer)) != -1) {
+        while (true) {
+            if (System.currentTimeMillis() > deadline) throw new SocketTimeoutException("Timed out.");
+            int n = in.read(buffer);
+            if (System.currentTimeMillis() > deadline) throw new SocketTimeoutException("Timed out.");
+            if (n == -1) break;
             if (out.size() + n > MAX_BYTES) throw new IOException("The provider's answer is too large.");
             out.write(buffer, 0, n);
         }
         return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    // JSON with maps kept in insertion order: question order and criteria order are part of the request.
+    private static String json(Object value) {
+        StringBuilder b = new StringBuilder();
+        writeJson(b, value);
+        return b.toString();
+    }
+
+    private static void writeJson(StringBuilder b, Object value) {
+        if (value == null) { b.append("null"); return; }
+        if (value instanceof CharSequence || value instanceof Character) { Grants.quote(b, value.toString()); return; }
+        if (value instanceof Boolean) { b.append(value.toString()); return; }
+        if (value instanceof Number) {
+            Number n = (Number) value;
+            if (n instanceof BigDecimal) b.append(((BigDecimal) n).stripTrailingZeros().toPlainString());
+            else if (n instanceof Double || n instanceof Float) {
+                double d = n.doubleValue();
+                if (Double.isNaN(d) || Double.isInfinite(d)) Grants.quote(b, n.toString());
+                else if (d == Math.rint(d) && Math.abs(d) < 1e15) b.append((long) d);
+                else b.append(BigDecimal.valueOf(d).stripTrailingZeros().toPlainString());
+            } else b.append(n.toString());
+            return;
+        }
+        if (value instanceof Map) {
+            b.append('{');
+            boolean first = true;
+            for (Map.Entry<?,?> e : ((Map<?,?>) value).entrySet()) {
+                if (!first) b.append(',');
+                first = false;
+                Grants.quote(b, String.valueOf(e.getKey()));
+                b.append(':');
+                writeJson(b, e.getValue());
+            }
+            b.append('}');
+            return;
+        }
+        if (value instanceof Iterable) {
+            b.append('[');
+            boolean first = true;
+            for (Object o : (Iterable<?>) value) {
+                if (!first) b.append(',');
+                first = false;
+                writeJson(b, o);
+            }
+            b.append(']');
+            return;
+        }
+        if (value.getClass().isArray()) {
+            b.append('[');
+            int n = java.lang.reflect.Array.getLength(value);
+            for (int i = 0; i < n; i++) {
+                if (i > 0) b.append(',');
+                writeJson(b, java.lang.reflect.Array.get(value, i));
+            }
+            b.append(']');
+            return;
+        }
+        Grants.quote(b, String.valueOf(value));
     }
 }

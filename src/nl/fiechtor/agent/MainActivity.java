@@ -490,6 +490,14 @@ public class MainActivity extends Activity {
         return form;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
+    private static Map<String,String> profileExtras(Store.Profile profile){
+        Map<String,String> extra=new LinkedHashMap<>();
+        extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
+        extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
+        extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
+        extra.put("routeSimpleCommands",profile.routeSimpleCommands?"1":"0");
+        return extra;
+    }
     private File workspaceDir(Store.Profile p){return new File(profileDir(p),"workspace");}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
     private File indexFile(Store.Profile p){return new File(sessionDir(p),".index");}
@@ -631,9 +639,7 @@ public class MainActivity extends Activity {
         Proposals.Result result = null;
         try {
             result = Proposals.apply(store, sessions.skills, sessions.extensions, quarantine, proposal, effective, (s, profile) -> {
-                Map<String,String> extra = new LinkedHashMap<>();
-                extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
-                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking); extra.put("schema", Store.SCHEMA);
+                Map<String,String> extra = profileExtras(profile);
                 Quarantine.Item item = quarantine.put(profileDir(profile), Quarantine.KIND_PROFILE, profile.name, extra);
                 try { s.removeProfile(profile.id); }
                 catch (Exception ex) {
@@ -1425,11 +1431,7 @@ public class MainActivity extends Activity {
             sessions.closeProfile(profile.id,true,()->{
                 Quarantine.Item item=null;
                 try{
-                    Map<String,String> extra=new LinkedHashMap<>();
-                    extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
-                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
-                    extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
-                    extra.put("routeSimpleCommands",profile.routeSimpleCommands?"1":"0");
+                    Map<String,String> extra=profileExtras(profile);
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
                     store.removeProfile(profile.id);

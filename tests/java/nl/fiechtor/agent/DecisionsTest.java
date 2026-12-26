@@ -1,8 +1,14 @@
 package nl.fiechtor.agent;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.Executors;
@@ -59,12 +65,14 @@ public class DecisionsTest {
         requestsAndAnswers();
         refusalsAndErrors();
         timeoutAndDown();
+        noRetryOnDrop();
         badArguments();
         System.out.println("PASS: DecisionsTest " + checks + " checks");
     }
 
     static void requestsAndAnswers() throws Exception {
         List<Map<String,Object>> bodies = Collections.synchronizedList(new ArrayList<Map<String,Object>>());
+        List<String> raws = Collections.synchronizedList(new ArrayList<String>());
         List<String> seen = Collections.synchronizedList(new ArrayList<String>());
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Executors.newCachedThreadPool(r -> {
@@ -81,6 +89,7 @@ public class DecisionsTest {
                 + exchange.getRequestHeaders().getFirst("Authorization") + " "
                 + exchange.getRequestHeaders().getFirst("Content-Type"));
             if (parsed != null) bodies.add(parsed);
+            raws.add(body);
             String answer;
             if (path.equals("/ok/decisions")) {
                 answer = "{\"model\":\"m\",\"answers\":{"
@@ -139,6 +148,17 @@ public class DecisionsTest {
             equal(Boolean.TRUE, numberCriteria.get("integer"), "boolean criterion sent as JSON boolean");
             equal("percent", numberCriteria.get("unit"), "unit criterion sent");
             check(!((Map<?,?>) sent.get("clock")).containsKey("criteria"), "extract_time has no criteria");
+            List<Object> questionOrder = new ArrayList<>(sent.keySet());
+            equal(Arrays.<Object>asList("gate", "brightness", "duration", "clock"), questionOrder, "question ids stay in insertion order");
+            Map<?,?> gateSent = (Map<?,?>) sent.get("gate");
+            equal(Arrays.<Object>asList("type", "instructions", "criteria"), new ArrayList<>(gateSent.keySet()), "question keys keep their order");
+            equal(Arrays.<Object>asList("command", "other"), new ArrayList<>(((Map<?,?>) gateSent.get("criteria")).keySet()), "choice criteria keep their order");
+            equal(Arrays.<Object>asList("unit", "integer"), new ArrayList<>(((Map<?,?>) brightnessSent.get("criteria")).keySet()), "value criteria keep their order");
+            String raw = raws.get(0);
+            check(raw.indexOf("\"gate\"") < raw.indexOf("\"brightness\"") && raw.indexOf("\"brightness\"") < raw.indexOf("\"duration\"")
+                && raw.indexOf("\"duration\"") < raw.indexOf("\"clock\""), "wire body keeps question order: " + raw);
+            check(raw.indexOf("\"command\"") < raw.indexOf("\"other\"") && raw.indexOf("\"unit\"") < raw.indexOf("\"integer\""),
+                "wire body keeps criteria order: " + raw);
 
             DecisionsClient keyless = new DecisionsClient(base + "/keyless", "");
             check(keyless.ask("m", "s", questions()).ok(), "keyless provider works");
@@ -166,6 +186,9 @@ public class DecisionsTest {
                 status = 400;
                 answer = "{\"error\":{\"code\":400,\"message\":\"does not accept extract_number questions\"}}";
             } else if (path.equals("/echo/decisions")) {
+                status = 400;
+                answer = "{\"error\":{\"code\":400,\"message\":\"bad key sk-secret-123\"}}";
+            } else if (path.equals("/denied/decisions")) {
                 status = 401;
                 answer = "{\"error\":{\"code\":401,\"message\":\"bad key sk-secret-123\"}}";
             } else if (path.equals("/garbage/decisions")) {
@@ -204,10 +227,16 @@ public class DecisionsTest {
             check(bad.answers.isEmpty(), "failed reply has no answers");
 
             DecisionsClient.Reply echoed = new DecisionsClient(base + "/echo", "sk-secret-123").ask("m", "s", questions());
-            check(!echoed.ok(), "HTTP 401 is an error");
-            equal(401, echoed.status, "HTTP 401 status");
+            check(!echoed.ok(), "HTTP 400 is an error");
+            equal(400, echoed.status, "HTTP 400 status");
             check(!echoed.error.contains("sk-secret-123"), "the key is never echoed in an error: " + echoed.error);
             check(echoed.error.contains("[redacted]"), "the key is redacted from server text: " + echoed.error);
+
+            DecisionsClient.Reply denied = new DecisionsClient(base + "/denied", "sk-secret-123").ask("m", "s", questions());
+            check(!denied.ok(), "HTTP 401 is an error");
+            equal(401, denied.status, "HTTP 401 status");
+            check(!denied.error.contains("sk-secret-123"), "the key is never in a 401 error: " + denied.error);
+            check(denied.error.contains("401"), "401 error names the status: " + denied.error);
 
             DecisionsClient.Reply garbage = new DecisionsClient(base + "/garbage", "k").ask("m", "s", questions());
             check(!garbage.ok(), "non-JSON is an error");
@@ -240,6 +269,19 @@ public class DecisionsTest {
         server.createContext("/", exchange -> {
             try {
                 exchange.getRequestBody().readAllBytes();
+                if (exchange.getRequestURI().getPath().equals("/drip/decisions")) {
+                    byte[] bytes = "{\"answers\":{}}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, 0);
+                    try (java.io.OutputStream out = exchange.getResponseBody()) {
+                        for (int i = 0; i < 12; i++) {
+                            out.write(bytes[i < bytes.length ? i : 0]);
+                            out.flush();
+                            Thread.sleep(80);
+                        }
+                    }
+                    return;
+                }
                 Thread.sleep(700);
                 byte[] bytes = "{\"answers\":{\"gate\":{\"type\":\"choice\",\"choice\":\"other\"}}}".getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200, bytes.length);
@@ -259,6 +301,14 @@ public class DecisionsTest {
             check(reply.error.contains("Timed out"), "timeout message: " + reply.error);
             check(!reply.error.contains("sk-timeout"), "no key in timeout message");
             check(tookMs < 650, "client stops at its timeout, took " + tookMs + "ms");
+
+            long dripStart = System.nanoTime();
+            DecisionsClient.Reply drip = new DecisionsClient(base.replace("/slow", "/drip"), "sk-drip", 300).ask("m", "s", questions());
+            long dripMs = (System.nanoTime() - dripStart) / 1000000L;
+            check(!drip.ok(), "a trickling provider hits the overall deadline");
+            equal(0, drip.status, "overall deadline has no HTTP status");
+            check(drip.error.contains("Timed out"), "overall deadline says timed out: " + drip.error);
+            check(dripMs < 700, "overall deadline stops a long trickle, took " + dripMs + "ms");
         } finally { server.stop(0); }
         DecisionsClient.Reply down = new DecisionsClient(base, "sk-down").ask("m", "s", questions());
         check(!down.ok(), "a server that is down fails");
@@ -267,8 +317,61 @@ public class DecisionsTest {
         check(!down.error.contains("sk-down"), "no key in connection error");
     }
 
+    static void noRetryOnDrop() throws Exception {
+        final ServerSocket server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        final int[] connections = {0};
+        Thread t = new Thread(() -> {
+            try {
+                server.setSoTimeout(400);
+                while (true) {
+                    Socket s;
+                    try { s = server.accept(); } catch (SocketTimeoutException e) { break; }
+                    connections[0]++;
+                    try {
+                        InputStream in = s.getInputStream();
+                        ByteArrayOutputStream head = new ByteArrayOutputStream();
+                        int c;
+                        while ((c = in.read()) != -1) {
+                            head.write(c);
+                            String h = new String(head.toByteArray(), StandardCharsets.ISO_8859_1);
+                            if (h.endsWith("\r\n\r\n")) break;
+                        }
+                        int length = 0;
+                        for (String line : new String(head.toByteArray(), StandardCharsets.ISO_8859_1).split("\r\n")) {
+                            if (line.toLowerCase(Locale.ROOT).startsWith("content-length:"))
+                                length = Integer.parseInt(line.substring(15).trim());
+                        }
+                        int read = 0;
+                        byte[] buffer = new byte[1024];
+                        while (read < length) {
+                            int n = in.read(buffer, 0, Math.min(buffer.length, length - read));
+                            if (n < 0) break;
+                            read += n;
+                        }
+                    } catch (IOException ignored) {
+                    } finally { s.close(); }
+                }
+            } catch (IOException ignored) {
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        String base = "http://127.0.0.1:" + server.getLocalPort();
+        DecisionsClient.Reply reply = new DecisionsClient(base, "sk-drop", 2000).ask("m", "s", questions());
+        t.join(2000);
+        server.close();
+        check(!reply.ok(), "a dropped connection fails");
+        equal(0, reply.status, "a dropped connection has no HTTP status");
+        equal(1, connections[0], "one ask makes one connection, no hidden retry");
+    }
+
     static void badArguments() {
         refused(() -> new DecisionsClient("", "k"), "empty base refused");
+        String badKey = refused(() -> new DecisionsClient("https://example.com/v1", "sk-abc\ndef").ask("m", "s", questions()),
+            "a key with an inner newline is refused");
+        check(!badKey.contains("sk-abc") && !badKey.contains("def"), "the bad key is not in the error: " + badKey);
+        String carriage = refused(() -> new DecisionsClient("https://example.com/v1", "sk-abc\rdef"), "a key with a carriage return is refused");
+        check(!carriage.contains("sk-abc"), "the carriage-return key is not in the error: " + carriage);
         refused(() -> new DecisionsClient("http://example.com/v1", "k"), "cleartext remote base refused");
         refused(() -> new DecisionsClient("https://example.com/v1?x=1", "k"), "query base refused");
         refused(() -> new DecisionsClient("https://user:pass@example.com/v1", "k"), "user info base refused");
