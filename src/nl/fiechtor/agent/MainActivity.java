@@ -42,6 +42,7 @@ public class MainActivity extends Activity {
     private final McpUi mcpUi=new McpUi(this);
     private final SkillsUi skillsUi=new SkillsUi(this);
     final RoutingUi routingUi=new RoutingUi(this);
+    final WakeUi wakeUi=new WakeUi(this);
     final ExtensionsUi extensionsUi=new ExtensionsUi(this);
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
@@ -1101,6 +1102,7 @@ public class MainActivity extends Activity {
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
         space(form,24);routingUi.settingsSection(form);
+        space(form,24);wakeUi.settingsSection(form);
         space(form,24);approvalsUi.proposalsSection(form);form.addView(text("Files",19,WHITE,true));space(form,10);
         LinearLayout filesCard=card();filesCard.setClickable(false);
         filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
@@ -2524,6 +2526,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(wakeUi.onActivityResult(requestCode,resultCode,data))return;
         if(skillsUi.onActivityResult(requestCode,resultCode,data))return;
         if(requestCode==REQ_ATTACH&&resultCode==RESULT_OK&&data!=null){
             ArrayList<Uri> uris=new ArrayList<>();
@@ -2552,6 +2555,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(wakeUi.onRequestPermissionsResult(requestCode,permissions,grantResults))return;
         if(requestCode==REQ_MIC){
             boolean granted=grantResults!=null&&grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED;
             if(voice!=null)voice.onMicPermission(granted);
@@ -2618,6 +2622,7 @@ public class MainActivity extends Activity {
         if(isLocked())return;
         onUnlocked();
         WakeControl.resumeIfEnabled(this);
+        wakeUi.onResume();
         if(awaitingExactAlarm||!TimedAlarm.canScheduleExact(this)){
             boolean wasAwaiting=awaitingExactAlarm;
             awaitingExactAlarm=false;
@@ -2628,6 +2633,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onStop(){
         super.onStop();
+        wakeUi.onPause();
         if(voice!=null)voice.onLeave();
         unregisterUserPresent();
         sessions.setLooking(null);
@@ -2648,13 +2654,14 @@ public class MainActivity extends Activity {
             else denyCurrent();
             return;
         }
-        if(settings){if(extensionsUi.onBackPressed())return;showChat();}else super.onBackPressed();
+        if(settings){if(wakeUi.onBackPressed())return;if(extensionsUi.onBackPressed())return;showChat();}else super.onBackPressed();
     }
     @Override protected void onDestroy(){
         if(voice!=null){voice.destroy();voice=null;}
         unregisterUserPresent();
         shortcutExecutor.shutdownNow();
         clearPendingWakePrompt();
+        wakeUi.destroy();
         extensionsUi.destroy();
         sessions.detachObserver(sessionObserver);
         if(sessions.phoneScreen.screen==this){sessions.phoneScreen.screen=null;sessions.phoneAccess.reset();}

@@ -90,6 +90,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/WakeTemplate.java \
   src/nl/fiechtor/agent/WakeVerifier.java \
   src/nl/fiechtor/agent/WakeGuard.java \
+  src/nl/fiechtor/agent/WakeUiModel.java \
   tests/java/nl/fiechtor/agent/StoreTest.java \
   tests/java/nl/fiechtor/agent/ModelCatalogTest.java \
   tests/java/nl/fiechtor/agent/QuarantineTest.java \
@@ -133,6 +134,6 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/SpeakerProfileTest.java \
   tests/java/nl/fiechtor/agent/SpeechGateTest.java \
   tests/java/nl/fiechtor/agent/TemplateGateTest.java \
-for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest WakeStoreTest WakeGuardTest WakeHandoverTest SpeakerFactsTest WavAudioSourceTest WakeServiceStateTest AppAudioTest; do
+for suite in StoreTest ModelCatalogTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest TestObservationsTest WakeStoreTest WakeGuardTest WakeHandoverTest SpeakerFactsTest WavAudioSourceTest WakeServiceStateTest AppAudioTest WakeUiModelTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
