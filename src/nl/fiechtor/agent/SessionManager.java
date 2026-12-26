@@ -502,8 +502,8 @@ final class SessionManager {
             cancelAsk(runtime.id);
             String key = sessionKey(runtime.profileId, runtime.sessionPath);
             Engine engine = runtime.detachEngine();
+            Runnable beforeStart = () -> materializeRouted(runtime);
             Runnable afterClose = () -> {
-                materializeRouted(runtime);
                 if (finishNotice) notifier.notifyFinished(runtime, failed);
                 if (next != null) promoteNext(next);
                 syncServiceAndProgress();
@@ -514,8 +514,8 @@ final class SessionManager {
             };
             if (engine != null)
                 closeEnginesAndThen(Collections.singletonList(engine),
-                    key == null ? Collections.<String>emptyList() : Collections.singletonList(key), afterClose);
-            else afterClose.run();
+                    key == null ? Collections.<String>emptyList() : Collections.singletonList(key), beforeStart, afterClose);
+            else { beforeStart.run(); afterClose.run(); }
         }
     }
 
@@ -534,7 +534,7 @@ final class SessionManager {
                     if (engine != null)
                         closeEnginesAndThen(Collections.singletonList(engine),
                             key == null ? Collections.<String>emptyList() : Collections.singletonList(key),
-                            () -> materializeRouted(next));
+                            () -> materializeRouted(next), () -> {});
                 } else {
                     if (observer != null) observer.runtimeChanged(next);
                 }
@@ -626,8 +626,8 @@ final class SessionManager {
             if (engine != null) engines.add(engine);
         }
         final ArrayList<String> startList = promoted;
+        Runnable beforeStart = () -> { for (SessionRuntime r : list) materializeRouted(r); };
         Runnable finish = () -> {
-            for (SessionRuntime r : list) materializeRouted(r);
             for (String id : startList) promoteNext(id);
             syncServiceAndProgress();
             syncConfirmNotifications();
@@ -636,17 +636,17 @@ final class SessionManager {
             if (observer != null) observer.sessionsChanged();
             if (after != null) after.run();
         };
-        closeEnginesAndThen(engines, keys, finish);
+        closeEnginesAndThen(engines, keys, beforeStart, finish);
     }
 
-    private void closeEnginesAndThen(List<Engine> engines, List<String> keys, final Runnable after) {
+    private void closeEnginesAndThen(List<Engine> engines, List<String> keys, final Runnable beforeStart, final Runnable after) {
         ArrayList<Thread> earlier = new ArrayList<>();
         for (String key : keys) {
             if (key == null) continue;
             Thread thread = closingThreads.get(key);
             if (thread != null) earlier.add(thread);
         }
-        if (engines.isEmpty() && earlier.isEmpty()) { after.run(); return; }
+        if (engines.isEmpty() && earlier.isEmpty()) { beforeStart.run(); after.run(); return; }
         final ArrayList<Thread> waitFor = earlier;
         Thread closing = new Thread(() -> {
             for (Thread thread : waitFor) {
@@ -655,6 +655,7 @@ final class SessionManager {
             }
             for (Engine engine : engines) engine.closeAndWait();
             main.post(() -> {
+                beforeStart.run();
                 for (String key : keys) {
                     if (key == null) continue;
                     closingKeys.remove(key);

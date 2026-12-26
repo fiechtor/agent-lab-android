@@ -83,20 +83,9 @@ final class RouteSessions {
         return last;
     }
 
-    private static boolean fileHasRoute(File target, String routeId) {
-        if (routeId == null || routeId.isEmpty() || !target.isFile()) return false;
-        try {
-            Set<String> ids = new HashSet<>();
-            existingRouteIds(readString(target), ids, new HashSet<String>());
-            return ids.contains(routeId);
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
-    // Records one completed routed record. If the Pi file already contains this routeId (route.js
-    // wrote it), nothing is stored; otherwise it stays in the journal even when the session file
-    // exists but has not received the asynchronous route command before the engine closes.
+    // Records one completed routed record. It always stays in the journal until the engine closes
+    // (materialize filters records route.js already wrote), so an existing session file does not
+    // need to be read on the main thread after every routed command.
     static boolean record(File profileDir, File sessionsDir, String sessionPath, String sessionId,
             String cwd, String utterance, String context, Map<?,?> details, long timeMs) {
         if (profileDir == null || sessionsDir == null || !SessionPaths.isInside(sessionsDir, sessionPath)
@@ -105,7 +94,6 @@ final class RouteSessions {
         String name = target.getName();
         if (name.isEmpty() || name.contains("/") || name.contains("\\")) return false;
         String rid = routeId(details);
-        if (target.isFile() && !rid.isEmpty() && fileHasRoute(target, rid)) return true;
         File file = journalFile(profileDir, name);
         Map<String,Object> journal = loadJournal(file);
         if (journal == null) {
