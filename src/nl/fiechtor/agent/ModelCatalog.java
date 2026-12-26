@@ -304,6 +304,34 @@ final class ModelCatalog {
         return "";
     }
 
+    // GitHub Copilot's OAuth token names its account endpoint (proxy-ep); enterprise accounts
+    // differ from the default individual host. Tokens without one keep the default.
+    static String copilotApiHost(String accessToken) {
+        if (accessToken == null) return "";
+        int at = accessToken.indexOf("proxy-ep=");
+        if (at < 0) return "";
+        String host = accessToken.substring(at + "proxy-ep=".length());
+        int end = host.indexOf(';');
+        if (end >= 0) host = host.substring(0, end);
+        if (host.startsWith("proxy.")) host = "api." + host.substring("proxy.".length());
+        if (host.isEmpty() || host.length() > 253) return "";
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-'))
+                return "";
+        }
+        return host.toLowerCase(Locale.ROOT);
+    }
+
+    static String decisionBaseFor(String engineId, boolean custom, String customBase, String accessToken) {
+        if (custom) return customBase == null ? "" : customBase;
+        if ("github-copilot".equals(engineId)) {
+            String host = copilotApiHost(accessToken);
+            if (!host.isEmpty()) return "https://" + host + "/v1";
+        }
+        return decisionBase(engineId);
+    }
+
     // Built-in provider ids and display names used for the old OpenRouter / OpenCode Go presets.
     static String legacyEngineId(String preset) {
         if ("OpenRouter".equals(preset) || "openrouter".equals(preset)) return "openrouter";

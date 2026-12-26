@@ -29,6 +29,8 @@ final class SessionManager {
     Context app;
     Store store;
     boolean storeLoaded;
+    AuthManager auth;
+    LoginFlow loginFlow;
     TimedCommands timed;
     SkillLibrary skills;
     ExtensionLibrary extensions;
@@ -97,6 +99,7 @@ final class SessionManager {
             skills = new SkillLibrary(this.store, new File(app.getFilesDir(), "skills"));
             extensions = new ExtensionLibrary(this.store, new File(app.getFilesDir(), "extensions"));
         }
+        initAuth(context);
         syncApprovals();
     }
 
@@ -131,8 +134,22 @@ final class SessionManager {
         storeLoaded = true;
         skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
         extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+        initAuth(context);
         syncApprovals();
         return true;
+    }
+
+    private void initAuth(Context context) {
+        final Context appContext = context.getApplicationContext();
+        if (auth == null)
+            auth = new AuthManager(store, new AuthManager.Refresher() {
+                public AuthManager.Result refresh(String providerId, String credentialJson) {
+                    return AuthEngine.refreshBlocking(appContext, providerId, credentialJson);
+                }
+            }, null);
+        else auth.setStore(store);
+        if (loginFlow == null) loginFlow = new LoginFlow(appContext, auth);
+        else loginFlow.setAuth(auth);
     }
 
     boolean canScheduleExactAlarms() {
@@ -422,10 +439,12 @@ final class SessionManager {
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
-        if (provider == null || provider.keyError || profile.model == null || profile.model.isEmpty()) return null;
+        if (provider == null || provider.keyError || provider.needsSignIn()
+                || profile.model == null || profile.model.isEmpty()) return null;
         Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
+        config.oauth = provider.isOAuth();
         config.providerFields.putAll(provider.fields);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
         if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
@@ -450,7 +469,8 @@ final class SessionManager {
         Store.Profile profile = store.findProfile(profileId);
         if (profile == null) return false;
         Store.Provider provider = store.providerFor(profile);
-        return provider != null && !provider.keyError && profile.model != null && !profile.model.isEmpty();
+        return provider != null && !provider.keyError && !provider.needsSignIn()
+            && profile.model != null && !profile.model.isEmpty();
     }
 
     private static String sessionKey(String profileId, String sessionPath) {

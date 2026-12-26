@@ -38,6 +38,9 @@ final class Engine {
         // Extra provider fields (Azure endpoint, Bedrock region, Cloudflare ids) kept with the key.
         final LinkedHashMap<String,String> providerFields=new LinkedHashMap<>();
         boolean refreshCatalog;
+        // Built-in OAuth login provider (no API key in env; session asks the app for a token).
+        boolean oauth, oauthCatalog;
+        String oauthCatalogPayload;
         // Normal sessions never contact pi.dev; only the owner's Refresh turns this off.
         boolean offlineCatalog=true;
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
@@ -75,7 +78,7 @@ final class Engine {
             return new String(out.toByteArray(),StandardCharsets.UTF_8);
         }
     }
-    private void copy(String asset,File dest) throws IOException {
+    void copy(String asset,File dest) throws IOException {
         try(InputStream in=app.getAssets().open(asset)) { AtomicFiles.copy(in,dest); }
     }
     // Copies a whole asset directory (the vendored todo extension), keeping its layout.
@@ -100,7 +103,7 @@ final class Engine {
         put(new File(prefix,"etc/resolv.conf"),s.toString());
         put(new File(prefix,"etc/hosts"),"127.0.0.1 localhost\n::1 localhost\n");
     }
-    private void prepare() throws Exception {
+    void prepare() throws Exception {
         synchronized(PACK_LOCK){prepareLocked();}
     }
     private void prepareLocked() throws Exception {
@@ -153,7 +156,7 @@ final class Engine {
         dns();
     }
     private static String keyValue(Config cfg){return cfg.key.isEmpty()?"no-key":cfg.key;}
-    private static String providerId(Config cfg){
+    static String providerId(Config cfg){
         String legacy=ModelCatalog.legacyEngineId(cfg.provider);
         if(legacy!=null)return legacy;
         String p=cfg.provider==null?"":cfg.provider.trim();
@@ -193,8 +196,8 @@ final class Engine {
         File dir=new File(new File(files,"profiles"),safeId(profileId)+"/home");
         try{return dir.getCanonicalPath();}catch(IOException e){return dir.getAbsolutePath();}
     }
-    private String executable(){return new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath();}
-    private ProcessBuilder builder(List<String> cmd,File home,File agent,File cwd,Config cfg){
+    String executable(){return new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath();}
+    ProcessBuilder builder(List<String> cmd,File home,File agent,File cwd,Config cfg){
         ProcessBuilder pb=new ProcessBuilder(cmd).directory(cwd);
         Map<String,String> env=pb.environment();
         env.remove("LD_LIBRARY_PATH"); env.remove("LD_PRELOAD");
@@ -207,13 +210,17 @@ final class Engine {
         env.put("PI_PACKAGE_DIR",new File(prefix,"share/pi-bolt").getPath());
         env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
-        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("AGENT_LAB_SESSION"); env.remove("PI_OFFLINE");
+        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("AGENT_LAB_SESSION"); env.remove("AGENT_LAB_AUTH"); env.remove("AGENT_LAB_CATALOG_PAYLOAD"); env.remove("AGENT_LAB_AUTH_ACTION"); env.remove("AGENT_LAB_DEVICE_ID"); env.remove("AGENT_LAB_AUTH_NAME"); env.remove("PI_OFFLINE");
         for(String name:new String[]{"AZURE_OPENAI_BASE_URL","AZURE_OPENAI_RESOURCE_NAME","AWS_REGION","AWS_DEFAULT_REGION",
                 "CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_GATEWAY_ID","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_LOCATION"})
             env.remove(name);
         String provider=providerId(cfg);
         if(provider.isEmpty())env.put("AGENT_LAB_KEY",keyValue(cfg));
-        else if(!cfg.key.isEmpty()){
+        else if(cfg.oauth){
+            env.put("AGENT_LAB_PROVIDER",provider);
+            env.put("AGENT_LAB_AUTH",cfg.oauthCatalog?"oauth-catalog":"oauth");
+            env.putAll(ModelCatalog.extraEnv(provider,cfg.providerFields));
+        }else if(!cfg.key.isEmpty()){
             env.put("AGENT_LAB_KEY",cfg.key);
             env.put("AGENT_LAB_PROVIDER",provider);
             env.putAll(ModelCatalog.extraEnv(provider,cfg.providerFields));
@@ -269,7 +276,7 @@ final class Engine {
         if(lower.contains("dns")||lower.contains("enotfound")||lower.contains("network")||lower.contains("fetch failed"))return "Network/DNS error.";
         return "Provider completion failed. Check the URL, model, key and provider quota.";
     }
-    private static void removeTree(File f){
+    static void removeTree(File f){
         File[] children=f.listFiles();if(children!=null)for(File c:children)removeTree(c);f.delete();
     }
     // One test run of a draft extension in a separate process without the provider key.
@@ -494,16 +501,30 @@ final class Engine {
             synchronized(w){w.write(object("id","boot","type","get_state").toString()+"\n");w.flush();}
             long deadline=System.currentTimeMillis()+(waitRefresh?18000:12000);
             boolean booted=false,refreshed=!waitRefresh,refreshFailed=false,sent=false,gotProviders=false,gotModels=!wantAvailable;
+            boolean catalogReady=!cfg.oauthCatalog;
             while(System.currentTimeMillis()<deadline&&(!gotProviders||!gotModels)){
                 String line=lines.poll(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);
                 if(line==null){if(!proc.isAlive())break;continue;}
                 if(!line.startsWith("{"))continue;
                 try{
                     JSONObject event=new JSONObject(line);
-                    if("extension_ui_request".equals(event.optString("type"))&&"notify".equals(event.optString("method"))){
-                        String message=event.optString("message","");
-                        if("agentlab-models:refreshed".equals(message))refreshed=true;
-                        else if("agentlab-models:failed".equals(message)){refreshed=true;refreshFailed=true;}
+                    if("extension_ui_request".equals(event.optString("type"))){
+                        String method=event.optString("method","");
+                        if("notify".equals(method)){
+                            String message=event.optString("message","");
+                            if("agentlab-models:refreshed".equals(message))refreshed=true;
+                            else if("agentlab-models:failed".equals(message)){refreshed=true;refreshFailed=true;}
+                            else if(AuthProtocol.CATALOG_READY.equals(message))catalogReady=true;
+                        }else if("input".equals(method)&&AuthProtocol.CATALOG_TAG.equals(event.optString("title"))){
+                            String requestId=event.optString("id","");
+                            String value=cfg.oauth&&cfg.oauthCatalog?cfg.oauthCatalogPayload:null;
+                            try{
+                                JSONObject reply=new JSONObject();
+                                reply.put("type","extension_ui_response");reply.put("id",requestId);
+                                if(value==null)reply.put("cancelled",true);else reply.put("value",value);
+                                synchronized(w){w.write(reply.toString()+"\n");w.flush();}
+                            }catch(IOException ignored){}
+                        }
                     }
                     if("response".equals(event.optString("type"))){
                         String id=event.optString("id","");
@@ -512,7 +533,7 @@ final class Engine {
                         else if("models".equals(id)){result.availableLine=line;gotModels=true;}
                     }
                 }catch(JSONException ignored){}
-                if(booted&&refreshed&&!sent){
+                if(booted&&refreshed&&catalogReady&&!sent){
                     sent=true;
                     synchronized(w){
                         w.write(object("id","providers","type","get_providers").toString()+"\n");
@@ -571,6 +592,33 @@ final class Engine {
             }
             callback.done(list,null);
         },"pi-models").start();
+    }
+
+    // A tool-less catalog engine for a logged-in provider. The current access token and
+    // whitelisted account metadata go over the extension-UI pipe (stdin), never env or argv.
+    void listModelsOAuth(final String providerId,final String payload,final String model,
+            final boolean refresh,final CatalogModels callback){
+        new Thread(()->{
+            Config cfg=catalogConfig(providerId,"","",null,model);
+            cfg.oauth=true;cfg.oauthCatalog=true;cfg.oauthCatalogPayload=payload;
+            cfg.refreshCatalog=refresh;cfg.offlineCatalog=!refresh;
+            CatalogRun run=runCatalog(cfg,true,refresh,true);
+            if(run.error!=null){callback.done(null,run.error);return;}
+            List<ModelCatalog.Provider> providers=ModelCatalog.parseProviders(run.providersLine);
+            if(providers==null){callback.done(null,"The engine sent an unreadable provider list.");return;}
+            ModelCatalog.Provider chosen=null;
+            for(ModelCatalog.Provider p:providers)if(providerId.equals(p.id)){chosen=p;break;}
+            if(chosen==null){callback.done(null,"The engine did not list that provider.");return;}
+            List<ModelCatalog.Model> list=ModelCatalog.visibleModels(chosen);
+            Map<String,Map<String,ModelCatalog.Model>> details=run.availableLine==null?null:ModelCatalog.parseAvailableModels(run.availableLine);
+            Map<String,ModelCatalog.Model> detail=details==null?null:details.get(providerId);
+            if(detail!=null){
+                ArrayList<ModelCatalog.Model> merged=new ArrayList<>();
+                for(ModelCatalog.Model m:list)merged.add(ModelCatalog.mergeDetail(m,detail.get(m.id)));
+                list=merged;
+            }
+            callback.done(list,null);
+        },"pi-models-login").start();
     }
 
     private Config catalogConfig(String providerId,String base,String key,Map<String,String> fields,String model){

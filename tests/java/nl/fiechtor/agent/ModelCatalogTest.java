@@ -130,6 +130,17 @@ public class ModelCatalogTest {
         equal("https://api.individual.githubcopilot.com/v1", ModelCatalog.decisionBase("github-copilot"), "Copilot decisions base");
         equal("https://opencode.ai/inference/go/openai/v1", ModelCatalog.decisionBase("opencode-go"), "OpenCode Go decisions base stays v0.10.0");
         equal("", ModelCatalog.decisionBase("opencode"), "dropped provider has no decisions base");
+        equal("api.individual.githubcopilot.com", ModelCatalog.copilotApiHost("tid=x;proxy-ep=proxy.individual.githubcopilot.com;exp=1"),
+            "Copilot token proxy host parsed");
+        equal("api.ghe.example.com", ModelCatalog.copilotApiHost("proxy-ep=proxy.ghe.example.com;tid=x"), "enterprise Copilot host parsed");
+        equal("", ModelCatalog.copilotApiHost("tok;proxy-ep=bad/host;"), "invalid Copilot host ignored");
+        equal("https://api.individual.githubcopilot.com/v1",
+            ModelCatalog.decisionBaseFor("github-copilot", false, "", "plain-token"), "Copilot token without proxy keeps default");
+        equal("https://api.ghe.example.com/v1",
+            ModelCatalog.decisionBaseFor("github-copilot", false, "", "proxy-ep=proxy.ghe.example.com;x=1"),
+            "Copilot login decision base follows token endpoint");
+        equal("https://custom.example/v1", ModelCatalog.decisionBaseFor("", true, "https://custom.example/v1", "tok"),
+            "Custom decision base stays custom");
         equal("openrouter", ModelCatalog.legacyEngineId("OpenRouter"), "legacy OpenRouter id");
         equal("opencode-go", ModelCatalog.legacyEngineId("OpenCode Go"), "legacy OpenCode Go id");
         equal(null, ModelCatalog.legacyEngineId("Custom"), "legacy Custom stays custom");

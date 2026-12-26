@@ -195,6 +195,7 @@ final class RoutingUi {
             String modelId = modelChoice[0] == null ? "" : modelChoice[0].trim();
             if (p == null) { status.setTextColor(app.RED); status.setText("Choose a provider."); return; }
             if (!p.decisionAllowed()) { status.setTextColor(app.RED); status.setText("That provider cannot be used for decision models."); return; }
+            if (p.needsSignIn()) { status.setTextColor(app.RED); status.setText("Provider needs sign-in. Sign in in Settings first."); return; }
             if (p.keyError) { status.setTextColor(app.RED); status.setText("Stored key unavailable. Update the provider first."); return; }
             String base = p.decisionBase();
             if (base == null || base.isEmpty()) { status.setTextColor(app.RED); status.setText("That provider has no decision endpoint."); return; }
@@ -208,7 +209,7 @@ final class RoutingUi {
             }
             final int request = decision ? ++decisionTest : ++extractionTest;
             final View screen = app.frame;
-            final String key = p.key;
+            final Store.Provider target = p;
             status.setTextColor(app.MUTED);
             status.setText("Testing " + p.label() + " · " + modelId + "…");
             test.setEnabled(false);
@@ -216,7 +217,17 @@ final class RoutingUi {
             new Thread(() -> {
                 DecisionsClient.Reply reply;
                 String failure;
+                String key = "";
                 try {
+                    String urlBase = base;
+                    if (target.isOAuth()) {
+                        if (app.sessions.auth == null) throw new AuthManager.AuthError(AuthManager.KIND_SIGN_IN, AuthManager.SIGN_IN_AGAIN);
+                        key = app.sessions.auth.accessToken(target.id);
+                        urlBase = target.decisionBaseFor(key);
+                        if (urlBase == null || urlBase.isEmpty()) throw new IllegalArgumentException("That provider has no decision endpoint.");
+                    } else {
+                        key = target.key == null ? "" : target.key;
+                    }
                     LinkedHashMap<String,Object> questions = new LinkedHashMap<>();
                     LinkedHashMap<String,Object> criteria = new LinkedHashMap<>();
                     criteria.put("yes", "Yes");
@@ -226,8 +237,11 @@ final class RoutingUi {
                     question.put("instructions", "Does this provider answer the decisions endpoint?");
                     question.put("criteria", criteria);
                     questions.put("ok", question);
-                    reply = new DecisionsClient(base, key).ask(modelId, "Provider test", questions);
+                    reply = new DecisionsClient(urlBase, key).ask(modelId, "Provider test", questions);
                     failure = null;
+                } catch (AuthManager.AuthError ex) {
+                    reply = null;
+                    failure = ex.getMessage();
                 } catch (Exception ex) {
                     reply = null;
                     failure = ex.getMessage() == null ? "Could not test the provider." : ex.getMessage();
@@ -267,7 +281,7 @@ final class RoutingUi {
         int selected = -1;
         for (int i = 0; i < list.size(); i++) {
             Store.Provider p = list.get(i);
-            labels[i] = p.label() + (p.keyError ? " · Key unavailable" : "");
+            labels[i] = p.label() + (p.keyError ? " · Key unavailable" : (p.needsSignIn() ? " · Needs sign-in" : ""));
             if (p.id.equals(choice[0])) selected = i;
         }
         new AlertDialog.Builder(app).setTitle(title)
