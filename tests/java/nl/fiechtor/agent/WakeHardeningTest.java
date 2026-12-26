@@ -201,16 +201,20 @@ public class WakeHardeningTest {
     static void personalizedOneBreath() {
         short[] wake = tones(new int[]{350, 900, 500, 1300}, 180);
         short[] command = tones(new int[]{1400, 700, 300, 1600}, 220);
-        short[] oneBreath = concat(wake, command);
+        short[] gap = new short[AudioFeatures.SAMPLE_RATE * 120 / 1000];
+        short[] oneBreath = concat(concat(wake, gap), command);
         WakeTemplate enrolled = WakeTemplate.fromPcm(wake);
         WakeTemplate whole = WakeTemplate.fromPcm(oneBreath);
         List<WakeTemplate> positives = Collections.singletonList(enrolled);
         check(!WakeVerifier.verify(whole, positives, null, 0.80f).accepted,
             "one-breath command makes the whole-snapshot template fail");
-        short[] wakeOnly = SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, wake.length);
-        equal(wake.length, wakeOnly.length, "wake audio stops at the keyword boundary");
+        long earlyBoundary = wake.length - AudioFeatures.SAMPLE_RATE * 80 / 1000;
+        short[] wakeOnly = SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, earlyBoundary);
+        equal(wake.length, wakeOnly.length, "an early token timestamp snaps to the wake segment end");
         check(WakeVerifier.verify(WakeTemplate.fromPcm(wakeOnly), positives, null, 0.80f).accepted,
             "wake-phrase-only audio passes the personalized template verifier");
+        equal((long) wake.length, SpeakerSegments.wakeEndSample(oneBreath, oneBreath.length, earlyBoundary),
+            "snapped wake boundary excludes the same-breath command");
         equal(oneBreath.length, SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, -1).length,
             "unknown boundary does not slice wake audio");
 

@@ -151,13 +151,60 @@ final class SpeakerSegments {
         return (int) offset;
     }
 
-    // Wake-phrase audio is only the prefix before the KWS keyword end boundary, so a
-    // command spoken in the same breath cannot enter personalization templates. An unknown
-    // boundary leaves the snapshot intact; the command side then verifies everything from 0.
+    static final int WAKE_TAIL_MS = 240;
+
+    // End of the last raw active-speech run that began before cut, without the short-run
+    // merging used for verification (which could merge a truncated command into the wake
+    // phrase). Returns -1 when no run starts before cut.
+    private static int rawSpeechEnd(short[] pcm, int cut) {
+        if (pcm == null || pcm.length == 0) return -1;
+        int frameCount = (pcm.length + FRAME - 1) / FRAME;
+        int chosen = -1, runStart = -1;
+        for (int f = 0; f <= frameCount; f++) {
+            boolean active = false;
+            if (f < frameCount) {
+                int off = f * FRAME, n = Math.min(FRAME, pcm.length - off);
+                double sum = 0;
+                for (int i = 0; i < n; i++) {
+                    double x = pcm[off + i] / 32768.0;
+                    sum += x * x;
+                }
+                active = Math.sqrt(sum / Math.max(1, n)) >= AudioFeatures.SPEECH_FLOOR;
+            }
+            if (active) {
+                if (runStart < 0) runStart = f;
+            } else if (runStart >= 0) {
+                int start = runStart * FRAME, end = Math.min(pcm.length, f * FRAME);
+                if (start <= cut && end > chosen) chosen = end;
+                runStart = -1;
+            }
+        }
+        return chosen;
+    }
+
+    // The KWS token timestamp is the start of the final token, so it can fall inside the last
+    // spoken run. Extend to that run's end, capped so continuous commands are not swallowed.
+    // An unknown boundary stays negative and callers verify everything from 0.
+    static long wakeEndSample(short[] recent, long historyEndSample, long boundaryAbs) {
+        if (recent == null || recent.length == 0 || boundaryAbs < 0) return boundaryAbs;
+        int cut = commandStart(recent, historyEndSample, boundaryAbs);
+        long startAbs = historyEndSample - recent.length;
+        int chosen = rawSpeechEnd(recent, cut);
+        if (chosen < 0) chosen = cut;
+        int maxCut = Math.min(recent.length, cut + AudioFeatures.SAMPLE_RATE * WAKE_TAIL_MS / 1000);
+        if (chosen > maxCut) chosen = maxCut;
+        return startAbs + Math.min(recent.length, chosen);
+    }
+
+    // Wake-phrase audio is the prefix up to the snapped keyword end, so a command spoken in
+    // the same breath cannot enter personalization templates. An unknown boundary leaves the
+    // snapshot intact; the command side then verifies everything from 0 and verifyCandidate
+    // still tries speech segments.
     static short[] wakeAudio(short[] recent, long historyEndSample, long boundaryAbs) {
         if (recent == null) return null;
         if (boundaryAbs < 0) return Arrays.copyOf(recent, recent.length);
-        return Arrays.copyOf(recent, commandStart(recent, historyEndSample, boundaryAbs));
+        long end = wakeEndSample(recent, historyEndSample, boundaryAbs);
+        return Arrays.copyOf(recent, commandStart(recent, historyEndSample, end));
     }
 
     static boolean enoughCommandSpeech(short[] pcm) {

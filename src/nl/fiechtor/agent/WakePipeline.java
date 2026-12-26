@@ -229,9 +229,14 @@ final class WakePipeline {
     }
 
     private SpeakerFacts.Fact commandFact(boolean hasProfile, SpeakerProfile profile, boolean profileReady,
-            boolean modelAvailable, SpeakerVerifier verifier, short[] wakeAudio, short[] commandAudio) {
+            boolean modelAvailable, SpeakerVerifier verifier, short[] wakeAudio, boolean wakeVerified,
+            short[] commandAudio) {
         if (!hasProfile) return SpeakerFacts.Fact.NOT_TRAINED;
         if (profile == null || !profileReady || !modelAvailable || verifier == null) return SpeakerFacts.Fact.MISMATCH;
+        // Once voice training exists, a locked command must match on every wake word: the
+        // wake-side snapshot includes pre-roll and the wake phrase as well as the command.
+        if (!wakeVerified && wakeAudio != null && wakeAudio.length > 0
+                && !verifySpeakerAudio(verifier, wakeAudio, null)) return SpeakerFacts.Fact.MISMATCH;
         if (!SpeakerSegments.enoughCommandSpeech(commandAudio)) {
             store.addDiagnostic("speaker", "Rejected · insufficient command speech", null, null, null);
             return SpeakerFacts.Fact.MISMATCH;
@@ -242,10 +247,6 @@ final class WakePipeline {
                 whole.similarity, whole.threshold, whole.speechMs), null, null, null);
             if (!whole.accepted) return SpeakerFacts.Fact.MISMATCH;
             if (!verifySpeakerAudio(verifier, commandAudio, null)) return SpeakerFacts.Fact.MISMATCH;
-            // Once voice training exists, a locked command must match on every wake word:
-            // the wake-side snapshot includes pre-roll and the wake phrase as well as the command.
-            if (wakeAudio != null && wakeAudio.length > 0 && !verifySpeakerAudio(verifier, wakeAudio, null))
-                return SpeakerFacts.Fact.MISMATCH;
             return SpeakerFacts.Fact.MATCH;
         } catch (Throwable e) {
             return SpeakerFacts.Fact.MISMATCH;
@@ -329,7 +330,8 @@ final class WakePipeline {
             String matchedKey = null;
             Double matchMs = null;
             long matchBoundaryAbs = -1, matchStartAbs = -1;
-            short[] matchWakeAudio = null;
+            short[] matchedWakeAudio = null;
+            boolean matchedWakeSpeakerVerified = false;
             boolean templateFallback = false;
 
             while (!cancelled && matchedWord == null) {
@@ -391,6 +393,8 @@ final class WakePipeline {
                             boolean personal = keyWord != null && keyWord.personal && store.personalizationEligible(keyWord.id);
                             boolean needAudio = personal || keyWord != null;
                             short[] recent = needAudio ? history.snapshot() : null;
+                            long wakeBoundary = recent != null && boundaryAbs >= 0
+                                ? SpeakerSegments.wakeEndSample(recent, audioSamples, boundaryAbs) : boundaryAbs;
                             short[] wakeAudio = recent == null ? null
                                 : SpeakerSegments.wakeAudio(recent, audioSamples, boundaryAbs);
                             if (personal && !verifyCandidate(keyWord, wakeAudio)) {
@@ -418,9 +422,10 @@ final class WakePipeline {
                                 matchedWord = keyWord;
                                 matchedKey = key;
                                 matchMs = elapsed;
-                                matchBoundaryAbs = boundaryAbs;
+                                matchBoundaryAbs = wakeBoundary;
                                 matchStartAbs = startAbs;
-                                matchWakeAudio = boundaryAbs >= 0 ? wakeAudio : null;
+                                matchedWakeAudio = wakeAudio;
+                                matchedWakeSpeakerVerified = keyWord.ownerOnly() && profileReady && verifier != null;
                                 templateFallback = false;
                                 break;
                             }
@@ -449,7 +454,8 @@ final class WakePipeline {
                                 matchMs = null;
                                 matchBoundaryAbs = -1;
                                 matchStartAbs = -1;
-                                matchWakeAudio = null;
+                                matchedWakeAudio = null;
+                                matchedWakeSpeakerVerified = false;
                                 templateFallback = true;
                             }
                         }
@@ -476,7 +482,7 @@ final class WakePipeline {
             if (speech == null || !speech.available()) {
                 result.handoverPath = "fallback";
                 result.fallback = true;
-                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchWakeAudio, new short[0]);
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified, new short[0]);
                 store.addDiagnostic("handover", "Fallback · " + (speech == null ? "speech recognition unavailable" : speech.unavailableReason()),
                     matchedWord.phrase, null, null);
                 return result;
@@ -507,7 +513,7 @@ final class WakePipeline {
             if (session == null) {
                 result.handoverPath = "fallback";
                 result.fallback = true;
-                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchWakeAudio, new short[0]);
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified, new short[0]);
                 store.addDiagnostic("handover", "Fallback · speech injection could not start", matchedWord.phrase, null, null);
                 return result;
             }
@@ -603,8 +609,8 @@ final class WakePipeline {
                 session.cancel();
                 result.handoverPath = "fallback";
                 result.fallback = true;
-                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier,
-                    matchWakeAudio, Arrays.copyOf(commandAudio, Math.max(0, Math.min(commandLen, commandAudio.length))));
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified,
+                    Arrays.copyOf(commandAudio, Math.max(0, Math.min(commandLen, commandAudio.length))));
                 store.addDiagnostic("handover", "Fallback · microphone error during hand-over: " + result.error,
                     matchedWord.phrase, null, null);
                 return result;
@@ -617,7 +623,7 @@ final class WakePipeline {
                 session.cancel();
                 result.handoverPath = "fallback";
                 result.fallback = true;
-                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchWakeAudio, new short[0]);
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified, new short[0]);
                 synchronized (speechLock) {
                     store.addDiagnostic("handover", "Fallback · recognizer error: " + (speechError == null ? "unavailable" : speechError),
                         matchedWord.phrase, null, null);
@@ -683,15 +689,13 @@ final class WakePipeline {
             if (handoverReadFailed) {
                 result.handoverPath = "fallback";
                 result.fallback = true;
-                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier,
-                    matchWakeAudio, captured);
+                result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified, captured);
                 store.addDiagnostic("handover", "Fallback · microphone error during hand-over: " + result.error,
                     matchedWord.phrase, null, null);
                 return result;
             }
             result.command = command;
-            result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier,
-                    matchWakeAudio, captured);
+            result.speaker = commandFact(hasProfile, speakerProfile, profileReady, modelAvailable, verifier, matchedWakeAudio, matchedWakeSpeakerVerified, captured);
             if (command != null) result.handoverPath = "injected";
             else if (endState == 2) result.handoverPath = "injected-idle";
             else if (endState != 0) result.handoverPath = "injected-" + WakeHandover.Endpoint.name(endState);
