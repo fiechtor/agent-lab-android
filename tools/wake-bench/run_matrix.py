@@ -59,6 +59,31 @@ def add_noise(samples, amp, seed=7):
     n = noise(len(samples), amp, seed)
     return [max(-32768, min(32767, s + x)) for s, x in zip(samples, n)]
 
+def scale(samples, factor):
+    return [max(-32768, min(32767, int(round(s * factor)))) for s in samples]
+
+def active_ms(samples):
+    frame = RATE // 50
+    active = []
+    for off in range(0, len(samples), frame):
+        chunk = samples[off:off + frame]
+        if not chunk: continue
+        rms = math.sqrt(sum((x / 32768.0) ** 2 for x in chunk) / len(chunk))
+        active.append(rms >= 0.002)
+    if not any(active): return 0
+    first = next(i for i, on in enumerate(active) if on)
+    last = len(active) - 1 - next(i for i, on in enumerate(reversed(active)) if on)
+    return (last - first + 1) * 20
+
+def peak_rms(samples):
+    frame = RATE // 50
+    peak = 0.0
+    for off in range(0, len(samples), frame):
+        chunk = samples[off:off + frame]
+        if not chunk: continue
+        peak = max(peak, math.sqrt(sum((x / 32768.0) ** 2 for x in chunk) / len(chunk)))
+    return peak
+
 def tts(dir, voice, text, name, rate=None):
     aiff = dir / (name + ".aiff")
     wav = dir / (name + ".wav")
@@ -82,8 +107,15 @@ def generate(dir):
     wake_b = tts(dir, B, "Hey house", "wake_b", 150)
     cmd_a = tts(dir, A, "turn off the lights", "cmd_a")
     cmd_b = tts(dir, B, "turn off the lights", "cmd_b")
+    cmd_b_short = tts(dir, B, "off", "cmd_b_short", 160)
+    cmd_b_quiet = scale(cmd_b, 0.05)
     save("cmd_a.wav", cmd_a)
     save("cmd_b.wav", cmd_b)
+    save("cmd_b_short.wav", cmd_b_short)
+    save("cmd_b_quiet.wav", cmd_b_quiet)
+    save("a_wake_b_short.wav", silence(300) + wake_a + silence(80) + cmd_b_short + silence(1400))
+    save("a_wake_b_quiet.wav", silence(300) + wake_a + silence(80) + cmd_b_quiet + silence(1400))
+    save("personal_one_breath.wav", silence(300) + wake_a + silence(80) + cmd_a + silence(1400))
     save("wake_only.wav", silence(300) + wake_a + silence(1400))
     one_a = silence(300) + wake_a + silence(80) + cmd_a + silence(1400)
     save("one_breath.wav", one_a)
@@ -152,6 +184,13 @@ def main():
     print("generated WAVs in", dir)
     wavs = generate(dir)
     print("durations:", ", ".join("%s=%.2fs" % (k, len(v) / RATE) for k, v in sorted(wavs.items())))
+    short_ms = active_ms(wavs["cmd_b_short.wav"])
+    quiet_ms = active_ms(wavs["cmd_b_quiet.wav"])
+    quiet_peak = peak_rms(wavs["cmd_b_quiet.wav"])
+    print("short B command active=%d ms (<600 required); quiet B command active=%d ms peak_rms=%.5f (scale 0.05)" % (
+        short_ms, quiet_ms, quiet_peak))
+    expect(short_ms < 600, "short B command audio is under 600 ms of speech")
+    expect(quiet_ms >= 600 and quiet_peak >= 0.002, "quiet B command is above the speech floor and has enough speech")
 
     basic = {
         "cases": [
@@ -174,6 +213,8 @@ def main():
             {"name": "speaker_b_mismatch", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
             {"name": "speaker_a_wake_b_command", "wav": "a_wake_b_command.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
             {"name": "speaker_b_before_a", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
+            {"name": "speaker_short_b_command", "wav": "a_wake_b_short.wav", "transcript": "hey house off", "vad": False, "useProfile": True},
+            {"name": "speaker_quiet_b_command", "wav": "a_wake_b_quiet.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
             {"name": "owner_only_a", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_reject", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_before_a_reject", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
@@ -183,6 +224,7 @@ def main():
         "personalTakes": ["take_pos1.wav", "take_pos2.wav", "take_pos3.wav"],
         "cases": [
             {"name": "personal_phrase_only", "wav": "wake_only.wav", "transcript": "hey house", "vad": False, "personal": True},
+            {"name": "personal_one_breath", "wav": "personal_one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "personal": True},
         ]
     }
     personal_eval = {
@@ -250,10 +292,9 @@ def main():
     speaker_case("speaker_a_match", True, "MATCH", "turn off the lights")
     speaker_case("speaker_b_mismatch", True, "MISMATCH", "turn off the lights")
     speaker_case("speaker_a_wake_b_command", True, "MISMATCH", "turn off the lights")
-    c = sb.get("speaker_b_before_a", {})
-    expect(c.get("matched") is True and c.get("speaker") != "MATCH",
-        "%-32s matched=%s speaker=%s wholeSimilarity=%s diagnostics=%s" % (
-            "speaker_b_before_a", c.get("matched"), c.get("speaker"), c.get("wholeSimilarity"), c.get("diagnostics")))
+    speaker_case("speaker_b_before_a", True, "MISMATCH", "turn off the lights")
+    speaker_case("speaker_short_b_command", True, "MISMATCH", "off")
+    speaker_case("speaker_quiet_b_command", True, "MISMATCH", "turn off the lights")
     speaker_case("owner_only_a", True, "MATCH", "turn off the lights")
     speaker_case("owner_only_b_reject", False)
     speaker_case("owner_only_b_before_a_reject", False)
@@ -263,6 +304,10 @@ def main():
     c = pc.get("personal_phrase_only", {})
     expect(c.get("matched") is True and c.get("command") is None,
         "personal_phrase_only matched=%s command=%r speaker=%s templateFallback=%s diagnostics=%s" % (
+            c.get("matched"), c.get("command"), c.get("speaker"), c.get("templateFallback"), c.get("diagnostics")))
+    c = pc.get("personal_one_breath", {})
+    expect(c.get("matched") is True and c.get("command") == "turn off the lights",
+        "personal_one_breath matched=%s command=%r speaker=%s templateFallback=%s diagnostics=%s" % (
             c.get("matched"), c.get("command"), c.get("speaker"), c.get("templateFallback"), c.get("diagnostics")))
 
     r = run_job("personalization", "personalization.json", "result-personalization.json")

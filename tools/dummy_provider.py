@@ -91,6 +91,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.log("DECISIONS model=%s state=%r questions=%s" % (body.get("model"), state, ",".join(questions.keys())))
         lowered = str(state).lower()
         unrouted = any(word in lowered for word in ("weather", "joke", "news", "capital of"))
+        delay = re.search(r"\bin\s+(\d+)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", lowered)
+        duration = re.search(r"\bfor\s+(\d+)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b", lowered)
+        when = "later" if delay else "for_a_while" if duration else "now"
+        timing = delay or duration
         answers = {}
         if unrouted:
             if "gate" in questions:
@@ -103,7 +107,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if key.startswith("d") and key.endswith("_action"):
                     answers[key] = {"choice": action, "confidence": 1.0}
                 elif key.startswith("d") and key.endswith("_when"):
-                    answers[key] = {"choice": "now", "confidence": 1.0}
+                    answers[key] = {"choice": when, "confidence": 1.0}
             if "day" in questions:
                 answers["day"] = {"choice": "today", "confidence": 1.0}
             if "climate" in questions:
@@ -111,7 +115,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if "scene" in questions:
                 answers["scene"] = {"choice": "none", "confidence": 1.0}
             if "other_when" in questions:
-                answers["other_when"] = {"choice": "now", "confidence": 1.0}
+                answers["other_when"] = {"choice": when, "confidence": 1.0}
+            if "duration" in questions:
+                unit = timing.group(2) if timing else None
+                if unit and unit.startswith("min"): unit = "minutes"
+                elif unit and unit.startswith("h"): unit = "hours"
+                elif unit: unit = "seconds"
+                answers["duration"] = {"value": int(timing.group(1)) if timing else None,
+                    "unit": unit, "confidence": 1.0}
+            for key in ("brightness", "temperature"):
+                if key in questions:
+                    answers[key] = {"value": None, "confidence": 1.0}
+            if "clock" in questions:
+                answers["clock"] = {"value": None, "confidence": 1.0}
         self.send_json(200, {"answers": answers})
 
     def handle_mcp(self, body):

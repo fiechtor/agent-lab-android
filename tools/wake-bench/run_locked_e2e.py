@@ -3,7 +3,7 @@
 
 Requires the installed probe with --wake-bench, dummy_provider.py, and the emulator.
 """
-import array, json, os, pathlib, random, signal, subprocess, sys, tempfile, time, wave
+import array, hashlib, json, os, pathlib, random, signal, subprocess, sys, tempfile, time, wave
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 EMU = str(ROOT / "tools/emulator.sh")
@@ -80,19 +80,54 @@ def push(dir, names):
         r = adb("push", str(dir / name), DEVICE_DIR + "/" + name, timeout=60)
         if r.returncode: raise RuntimeError("push failed %s: %s" % (name, r.stderr))
 
-def run_locked(job_name, out_name):
+def start_job(mode, job_name, out_name):
     adb("shell", "run-as", PKG, "rm", "-f", "files/" + out_name)
     r = adb("shell", "am", "broadcast", "-a", "nl.fiechtor.agent.WAKE_BENCH", "-n", RECEIVER,
-            "--es", "mode", "locked", "--es", "job", job_name, "--es", "out", out_name, timeout=40)
+            "--es", "mode", mode, "--es", "job", job_name, "--es", "out", out_name, timeout=40)
     if r.returncode: raise RuntimeError("broadcast failed: %s %s" % (r.stdout, r.stderr))
-    end = time.time() + 30
+    return r
+
+def wait_job_result(out_name, timeout=30):
+    end = time.time() + timeout
     while time.time() < end:
         got = adb("exec-out", "run-as", PKG, "cat", "files/" + out_name, timeout=20)
         if got.returncode == 0 and got.stdout.strip():
             try: return json.loads(got.stdout)
             except ValueError: pass
         time.sleep(0.25)
-    raise RuntimeError("no result for locked job %s: %s" % (job_name, r.stdout))
+    raise RuntimeError("no result for " + out_name)
+
+def run_job(mode, job_name, out_name, timeout=30):
+    r = start_job(mode, job_name, out_name)
+    try:
+        return wait_job_result(out_name, timeout)
+    except RuntimeError as e:
+        raise RuntimeError("%s; broadcast: %s" % (e, r.stdout))
+
+def run_locked(job_name, out_name, timeout=30):
+    return run_job("locked", job_name, out_name, timeout)
+
+def is_locked():
+    out = adb("shell", "dumpsys", "window").stdout
+    return "isKeyguardShowing=true" in out or "mShowingLockscreen=true" in out
+
+def device_exists(name):
+    return adb("shell", "test", "-f", DEVICE_DIR + "/" + name).returncode == 0
+
+def device_touch(name):
+    r = adb("shell", "touch", DEVICE_DIR + "/" + name)
+    if r.returncode: raise RuntimeError("touch failed: %s %s" % (r.stdout, r.stderr))
+
+def session_snapshot(profile_id):
+    base = "files/profiles/%s/sessions" % profile_id
+    r = adb("shell", "run-as", PKG, "find", base, "-type", "f")
+    files = sorted(x.strip() for x in r.stdout.splitlines() if x.strip())
+    out = {}
+    for path in files:
+        data = subprocess.run([EMU, "adb", "exec-out", "run-as", PKG, "cat", path],
+                              capture_output=True, timeout=30).stdout
+        out[path] = "%s:%d" % (hashlib.sha256(data).hexdigest(), len(data))
+    return out
 
 def log_since(path, offset):
     try:
@@ -158,10 +193,66 @@ def main():
 
         adb_ok("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         push(dir, wavs)
-        # Clear any old PIN, set the bench PIN and lock the phone.
+        # Clear any old PIN, set the bench PIN, and keep the phone unlocked for the pending case.
         adb("shell", "locksettings", "clear", "--old", "1234")
         r = adb("shell", "locksettings", "set-pin", "1234")
         if r.returncode: raise RuntimeError("set-pin failed: %s %s" % (r.stdout, r.stderr))
+        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        time.sleep(0.4)
+        if is_locked():
+            unlocked = unlock_device()
+            print("initial unlock:", unlocked, flush=True)
+            if not unlocked: raise RuntimeError("could not unlock before screen-off pending case")
+
+        # A wake command pending while the phone is unlocked must be latched restricted by
+        # the screen-off event and stay restricted when it is delivered after unlocking again.
+        screen_job = {"profileName": "WakeScreenPending", "grant": "ask", "wav": "one_breath_a.wav",
+                      "transcript": "hey house turn on the kitchen light",
+                      "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"]}
+        (dir / "screenlatch.json").write_text(json.dumps(screen_job))
+        push(dir, {"screenlatch.json"})
+        screen_offset = logpath.stat().st_size if logpath.exists() else 0
+        adb("shell", "logcat", "-c")
+        start_job("screenlatch", "screenlatch.json", "screenlatch-result.json")
+        end = time.time() + 20
+        while time.time() < end and not device_exists("screenlatch-ready"):
+            time.sleep(0.15)
+        expect(device_exists("screenlatch-ready"), "pending wake command reached its waiting guard")
+        expect(not is_locked(), "phone is unlocked before screen-off pending case")
+        adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
+        time.sleep(0.8)
+        screen_off_locked = is_locked()
+        print("screen off locked=%s" % screen_off_locked, flush=True)
+        unlocked_again = unlock_device()
+        screen_unlocked = unlocked_again and not is_locked()
+        print("unlocked again before delivery=%s" % screen_unlocked, flush=True)
+        device_touch("screenlatch-go")
+        screen_result = wait_job_result("screenlatch-result.json", 20)
+        print("screenlatch result: %s" % json.dumps(screen_result), flush=True)
+        expect(screen_result.get("matched") is True and screen_result.get("speaker") == "MATCH",
+               "screen-off pending case detected with real pipeline and MATCH speaker")
+        expect(screen_result.get("restrictedBefore") is False,
+               "pending guard starts unrestricted while phone is unlocked")
+        expect(screen_result.get("keyguardLockedAtDelivery") is False,
+               "pending command delivered after unlocking again")
+        expect(screen_result.get("restrictedAfterScreenOff") is True,
+               "screen-off event latches the pending guard even after unlock")
+        expect(screen_result.get("delivered") is True and screen_result.get("openedRestrictedRuntime") is True,
+               "latched pending command used the restricted unattached runtime")
+        text = wait_log(logpath, screen_offset, "DECISIONS", 15)
+        time.sleep(2.0)
+        text = log_since(logpath, screen_offset)
+        expect("DECISIONS" in text and "MCP CALL homeassistant__GetLiveContext" in text,
+               "latched pending command routed while restricted")
+        expect("MCP CALL intent__HassTurnOn" not in text,
+               "latched pending Ask command did not execute after unlock")
+        expect("REQUEST /v1/chat/completions" not in text,
+               "latched pending command made no chat-completion request")
+        notif = adb("shell", "dumpsys", "notification", "--noredact").stdout
+        print("screenlatch notification has unlock wording=%s" %
+              ("To run this command, unlock your phone to confirm it." in notif), flush=True)
+
+        # Lock the phone for the restricted end-to-end cases.
         adb("shell", "input", "keyevent", "KEYCODE_HOME")
         time.sleep(1)
         print("locked screen:", lock_device(), flush=True)
@@ -185,6 +276,11 @@ def main():
              "wav": "one_breath_b.wav", "transcript": "hey house turn on the kitchen light",
              "enroll": [],
              "expectSpeaker": "NOT_TRAINED", "expectAction": True, "expectWarning": True},
+            {"name": "saved_session", "profileName": "WakeSaved", "grant": "allow",
+             "wav": "one_breath_a.wav", "transcript": "hey house turn on the kitchen light",
+             "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
+             "expectSpeaker": "MATCH", "expectAction": True, "expectWarning": False,
+             "savedSession": True},
             {"name": "unrouted", "profileName": "WakeUnrouted", "grant": "allow",
              "wav": "unrouted_a.wav", "transcript": "hey house what is the weather",
              "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
@@ -192,8 +288,25 @@ def main():
         ]
         results = {}
         for c in cases:
+            saved_before = None
+            saved_profile = None
+            if c.get("savedSession"):
+                prep = {"profileName": c["profileName"], "grant": c["grant"],
+                        "savedSession": True, "setupOnly": True}
+                (dir / "saved-setup.json").write_text(json.dumps(prep))
+                push(dir, {"saved-setup.json"})
+                setup_result = run_locked("saved-setup.json", "saved-setup-result.json")
+                saved_profile = setup_result.get("profileId")
+                saved_before = session_snapshot(saved_profile)
+                print("saved fixture setup: %s" % json.dumps(setup_result), flush=True)
+                print("saved session snapshot before: %s" % json.dumps(saved_before), flush=True)
+                expect(setup_result.get("savedTodoCount") == 1 and
+                       setup_result.get("savedTodoFirst") == "Existing saved task" and
+                       len(saved_before) >= 2,
+                       "saved profile has session history, todo task and session files before command")
             job = {k: c[k] for k in ("profileName", "grant", "wav", "transcript")}
             job["enroll"] = c["enroll"]
+            if c.get("savedSession"): job["savedSession"] = True
             job_name = "locked-%s.json" % c["name"]
             out_name = "locked-result-%s.json" % c["name"]
             (dir / job_name).write_text(json.dumps(job))
@@ -263,6 +376,16 @@ def main():
                 notif = adb("shell", "dumpsys", "notification", "--noredact").stdout
                 expect("Voice training is advised for wake commands while the phone is locked." in notif,
                        "untrained command posted the voice-training warning notice")
+            if saved_before is not None:
+                saved_after = session_snapshot(saved_profile)
+                print("saved session snapshot after: %s" % json.dumps(saved_after), flush=True)
+                expect(saved_after == saved_before,
+                       "saved session files are byte-identical after the locked command")
+                expect(result.get("savedSessionPath") is not None and result.get("savedTodoCount") == 1,
+                       "saved session fixture with todo was present during the locked command")
+                route_journal = adb("shell", "run-as", PKG, "find", "files/profiles/%s/.route-journal" % saved_profile,
+                                    "-type", "f").stdout.strip()
+                expect(not route_journal, "no route journal was created for the restricted saved profile")
             logcat = adb("shell", "logcat", "-d", "-s", "ActivityTaskManager:I").stdout
             starts = [ln for ln in logcat.splitlines() if "nl.fiechtor.probe" in ln and "START u0" in ln]
             expect(not starts, "%s started no Activity (logcat starts=%s)" % (c["name"], starts[:1]))
@@ -276,6 +399,45 @@ def main():
         listed = adb("shell", "run-as", PKG, "sh", "-c",
                      "grep -R -l -E 'kitchen light|what is the weather|Turned on the kitchen|HassTurnOn' files/profiles 2>/dev/null || true")
         expect(not listed.stdout.strip(), "no restricted command text saved in profile/session files (%s)" % listed.stdout.strip())
+
+        # Existing timed routed command confirmed while unlocked still fires after the phone is locked.
+        unlocked = unlock_device() if is_locked() else True
+        if unlocked and is_locked(): unlocked = unlock_device()
+        print("timed test phone unlocked=%s" % (unlocked and not is_locked()), flush=True)
+        r = adb("shell", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
+        if r.returncode:
+            r = adb("shell", "cmd", "appops", "set", PKG, "SCHEDULE_EXACT_ALARM", "allow")
+        print("exact alarm appop rc=%s %s" % (r.returncode, (r.stdout or r.stderr).strip()), flush=True)
+        timed_job = {"profileName": "WakeTimed", "utterance": "turn on the kitchen light in 20 seconds"}
+        (dir / "timed.json").write_text(json.dumps(timed_job))
+        push(dir, {"timed.json"})
+        timed_offset = logpath.stat().st_size if logpath.exists() else 0
+        timed_result = run_job("timed", "timed.json", "timed-result.json", timeout=45)
+        print("timed result: %s" % json.dumps(timed_result), flush=True)
+        expect(timed_result.get("canScheduleExact") is True and timed_result.get("askConfirmed") is True,
+               "timed routed command confirmed while unlocked and armed with exact alarm")
+        expect(timed_result.get("restricted") is False,
+               "unlocked confirmed timed entry is not marked restricted")
+        expect(timed_result.get("dueAt", 0) > timed_result.get("serverNow", 0),
+               "timed commanded scheduled for the future")
+        timed_offset = logpath.stat().st_size if logpath.exists() else 0
+        print("timed test locking screen:", lock_device(), flush=True)
+        locked_before = is_locked()
+        time.sleep(0.3)
+        expect(locked_before and is_locked(), "phone was locked before the timed command fired")
+        timed_text = wait_log(logpath, timed_offset, "MCP CALL intent__HassTurnOn", timeout=35)
+        call_seen = "MCP CALL intent__HassTurnOn" in timed_text
+        locked_after = is_locked()
+        print("timed action seen=%s locked_after_fire=%s log=%r" % (call_seen, locked_after, timed_text[-240:]), flush=True)
+        expect(call_seen, "confirmed timed routed command fired while the phone was locked")
+        expect(locked_after, "keyguard stayed locked when the timed command fired")
+        time.sleep(1.0)
+        timed_after = log_since(logpath, timed_offset)
+        expect("REQUEST /v1/chat/completions" not in timed_after,
+               "timed command made no chat-completion request")
+        raw_timed = adb("shell", "run-as", PKG, "cat", "files/timed-commands.json").stdout.strip()
+        print("timed store after fire: %s" % raw_timed[:500], flush=True)
+
         print("dummy server log:", logpath, flush=True)
         if FAILS:
             print("\nFAILURES (%d):" % len(FAILS))

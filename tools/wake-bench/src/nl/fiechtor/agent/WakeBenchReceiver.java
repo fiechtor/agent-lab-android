@@ -3,12 +3,15 @@ package nl.fiechtor.agent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor;
 import java.io.*;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,6 +50,8 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("pipeline".equals(mode)) return runPipeline(app, job);
         if ("personalization".equals(mode)) return runPersonalization(app, job);
         if ("locked".equals(mode)) return runLocked(app, job);
+        if ("screenlatch".equals(mode)) return runScreenLatch(app, job);
+        if ("timed".equals(mode)) return runTimed(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
 
@@ -279,9 +284,21 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         }
     }
 
-    private static JSONObject runLocked(Context app, JSONObject job) throws Exception {
-        File modelDir = ModelFiles.dir(app);
-        Map<String,String> dict = ModelFiles.dictionary(app);
+    private static final class Setup {
+        final SessionManager manager;
+        final Store store;
+        final Store.Provider provider;
+        final McpServers.Server server;
+        final Store.Profile profile;
+        final Map<String,String> names;
+        Setup(SessionManager manager, Store store, Store.Provider provider, McpServers.Server server,
+                Store.Profile profile, Map<String,String> names) {
+            this.manager = manager; this.store = store; this.provider = provider;
+            this.server = server; this.profile = profile; this.names = names;
+        }
+    }
+
+    private static Setup setup(Context app, String profileName, String grant) throws Exception {
         SessionManager manager = SessionManager.INSTANCE;
         if (!manager.ensureStore(app)) throw new IllegalStateException("App store could not be loaded");
         Store store = manager.store;
@@ -292,6 +309,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         }
         if (provider == null) provider = store.addProvider("Custom", "https://10.0.2.2:8787/v1", "dummy-secret");
         store.setDecisionModel(provider.id, "dummy-model");
+        store.setExtractionModel(provider.id, "dummy-model");
         McpServers.Server server = null;
         for (McpServers.Server s : store.mcpServers) if ("homeassistant".equals(s.name)) { server = s; break; }
         if (server == null) server = store.addServer("homeassistant", "https://10.0.2.2:8787/mcp", Collections.<String,String>emptyMap());
@@ -305,14 +323,12 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         store.setHomeAssistantServer(server.id);
         Map<String,String> names = McpServers.engineNames(server);
 
-        String profileName = job.getString("profileName");
         Store.Profile profile = store.findProfileByName(profileName);
         if (profile == null)
             profile = store.addProfile(profileName, Store.DEFAULT_PROMPT, provider.id, "dummy-model", "off");
         store.setRouteSimpleCommands(profile.id, true);
         store.setRouteVoice(profile.id, Store.ROUTE_SILENCE);
         store.setProfileServers(profile.id, Collections.singletonList(server.id));
-        String grant = job.optString("grant", Store.GRANT_ALLOW);
         for (Map.Entry<String,String> e : names.entrySet()) {
             String raw = e.getKey();
             boolean action = raw.contains("HassTurnOn") || raw.contains("HassTurnOff")
@@ -320,23 +336,114 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             store.setGrant(profile.id, e.getValue(),
                 raw.contains("GetLiveContext") ? Store.GRANT_ALLOW : (action ? grant : Store.GRANT_ASK));
         }
+        return new Setup(manager, store, provider, server, profile, names);
+    }
+
+    private static SpeakerProfile enrollSpeaker(Context app, JSONArray enroll, MapBytes base) throws Exception {
+        if (enroll == null || enroll.length() == 0) return null;
+        WakeStore enrolled = new WakeStore(base);
+        SpeakerEmbeddingExtractor ex = SpeakerModel.create(ModelFiles.dir(app));
+        try {
+            for (int i = 0; i < enroll.length(); i++) {
+                short[] pcm = readWav(new File(benchDir(app), enroll.getString(i)));
+                float[] embedding = SpeakerModel.embed(ex, pcm);
+                String error = enrolled.addSpeakerSample(embedding);
+                if (error != null) throw new IllegalStateException(error);
+            }
+        } finally { try { ex.release(); } catch (Throwable ignored) {} }
+        return enrolled.speakerProfile();
+    }
+
+    private static WakeStore.Settings wakeSettings(WakeStore store, WakeStore.WakeWord word, JSONObject job,
+            String speakerPolicy) throws Exception {
+        word.phrase = job.optString("phrase", "hey house");
+        word.variants = true;
+        word.profileId = "profile-bench";
+        word.mode = Voice.MODE_VOICE;
+        word.speaker = speakerPolicy;
+        WakeStore.Settings settings = store.settings();
+        settings.enabled = true;
+        settings.vad = job.optBoolean("vad", false);
+        store.saveSettings(settings);
+        return settings;
+    }
+
+    private static void writeText(File file, String text) throws IOException {
+        try (OutputStream out = new FileOutputStream(file)) { out.write(text.getBytes(StandardCharsets.UTF_8)); }
+    }
+
+    private static String dataRelative(Context app, File file) {
+        String root = app.getDataDir().getAbsolutePath();
+        String path = file.getAbsolutePath();
+        return path.startsWith(root + File.separator) ? path.substring(root.length() + 1) : path;
+    }
+
+    // A saved Pi session with history and a todo result, used to prove restricted wake commands
+    // start no session, restore no todos and leave every session file byte-identical.
+    private static String ensureSavedSessionFixture(Context app, String profileId) throws Exception {
+        File profile = new File(new File(app.getFilesDir(), "profiles"), Engine.safeId(profileId));
+        File sessions = new File(profile, "sessions");
+        String name = "2026-12-26T15-00-00-000Z_saved-wake-fixture.jsonl";
+        File file = new File(sessions, name);
+        if (!file.isFile()) {
+            String cwd = new File(profile, "workspace").getAbsolutePath();
+            String ts = "2026-12-26T15:00:00.000Z";
+            long t = 1798297200000L;
+            String text = "{\"type\":\"session\",\"version\":3,\"id\":\"saved-wake-fixture\",\"timestamp\":\"" + ts
+                + "\",\"cwd\":\"" + cwd.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}\n"
+                + "{\"type\":\"message\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"" + ts
+                + "\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Remember the saved fixture task.\"}],\"timestamp\":"
+                + t + "}}\n"
+                + "{\"type\":\"message\",\"id\":\"m2\",\"parentId\":\"m1\",\"timestamp\":\"" + ts
+                + "\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"I saved the fixture task.\"}],\"timestamp\":"
+                + t + "}}\n"
+                + "{\"type\":\"message\",\"id\":\"m3\",\"parentId\":\"m2\",\"timestamp\":\"" + ts
+                + "\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_todo_1\",\"toolName\":\"todo\","
+                + "\"content\":[{\"type\":\"text\",\"text\":\"Added #1: Existing saved task\"}],"
+                + "\"details\":{\"action\":\"create\",\"tasks\":[{\"id\":1,\"subject\":\"Existing saved task\",\"status\":\"pending\"}],\"nextId\":2},\"timestamp\":"
+                + t + "}}\n";
+            AtomicFiles.write(file, text);
+        }
+        File indexFile = new File(sessions, ".index");
+        if (!indexFile.isFile()) {
+            SessionIndex index = new SessionIndex();
+            index.touch(name, "Saved wake fixture", 1798297200000L);
+            index.save(indexFile);
+        }
+        return dataRelative(app, file);
+    }
+
+    private static JSONObject runLocked(Context app, JSONObject job) throws Exception {
+        File modelDir = ModelFiles.dir(app);
+        Map<String,String> dict = ModelFiles.dictionary(app);
+        String profileName = job.getString("profileName");
+        String grant = job.optString("grant", Store.GRANT_ALLOW);
+        Setup setup = setup(app, profileName, grant);
+        SessionManager manager = setup.manager;
+        Store.Profile profile = setup.profile;
+
+        String savedSessionRel = null;
+        int savedTodoCount = 0;
+        String savedTodoFirst = "";
+        if (job.optBoolean("savedSession", false)) {
+            savedSessionRel = ensureSavedSessionFixture(app, profile.id);
+            List<Todos.Task> tasks = SessionReader.lastTodoTasks(new File(app.getDataDir(), savedSessionRel));
+            savedTodoCount = tasks.size();
+            if (!tasks.isEmpty()) savedTodoFirst = tasks.get(0).subject == null ? "" : tasks.get(0).subject;
+        }
+        if (job.optBoolean("setupOnly", false)) {
+            JSONObject result = new JSONObject();
+            result.put("profileId", profile.id);
+            result.put("profileName", profileName);
+            result.put("grant", grant);
+            result.put("savedSessionPath", nullable(savedSessionRel));
+            result.put("savedTodoCount", savedTodoCount);
+            result.put("savedTodoFirst", savedTodoFirst);
+            return result;
+        }
 
         MapBytes base = new MapBytes();
-        SpeakerProfile speakerProfile = null;
-        JSONArray enroll = job.optJSONArray("enroll");
-        if (enroll != null && enroll.length() > 0) {
-            WakeStore enrolled = new WakeStore(base);
-            SpeakerEmbeddingExtractor ex = SpeakerModel.create(modelDir);
-            try {
-                for (int i = 0; i < enroll.length(); i++) {
-                    short[] pcm = readWav(new File(benchDir(app), enroll.getString(i)));
-                    float[] emb = SpeakerModel.embed(ex, pcm);
-                    String error = enrolled.addSpeakerSample(emb);
-                    if (error != null) throw new IllegalStateException(error);
-                }
-            } finally { try { ex.release(); } catch (Throwable ignored) {} }
-            speakerProfile = enrolled.speakerProfile();
-        }
+        SpeakerProfile speakerProfile = enrollSpeaker(app, job.optJSONArray("enroll"), base);
         WakeStore wakeStore = new WakeStore(base);
         WakeStore.WakeWord word = new WakeStore.WakeWord("w1");
         word.phrase = job.optString("phrase", "hey house");
@@ -367,6 +474,9 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         result.put("speaker", r.speaker == null ? "NOT_TRAINED" : r.speaker.name());
         result.put("lockedAtDetection", r.lockedAtDetection);
         result.put("error", nullable(r.error));
+        result.put("savedSessionPath", nullable(savedSessionRel));
+        result.put("savedTodoCount", savedTodoCount);
+        result.put("savedTodoFirst", savedTodoFirst);
         result.put("speakerProfileReady", speakerProfile != null && speakerProfile.ready());
         if (r.matched()) {
             // Real delivery: AndroidWakeSink sees the keyguard and calls SessionManager.wakeCommand.
@@ -376,6 +486,149 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             result.put("deliveredToSink", false);
         }
         return result;
+    }
+
+    private static <T> T onMain(Callable<T> task) throws Exception {
+        if (Looper.myLooper() == Looper.getMainLooper()) return task.call();
+        final AtomicReference<T> value = new AtomicReference<>();
+        final AtomicReference<Throwable> error = new AtomicReference<>();
+        final CountDownLatch latch = new CountDownLatch(1);
+        new android.os.Handler(Looper.getMainLooper()).post(() -> {
+            try { value.set(task.call()); }
+            catch (Throwable e) { error.set(e); }
+            finally { latch.countDown(); }
+        });
+        if (!latch.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("Main thread task timed out");
+        if (error.get() != null) throw new RuntimeException(error.get());
+        return value.get();
+    }
+
+    // A wake command detected while unlocked is held as a pending guard while the engine starts.
+    // The script turns the screen off and unlocks again before releasing it; the screen-off
+    // broadcast must have latched that existing guard even though the phone is unlocked at delivery.
+    private static JSONObject runScreenLatch(Context app, JSONObject job) throws Exception {
+        File modelDir = ModelFiles.dir(app);
+        Map<String,String> dict = ModelFiles.dictionary(app);
+        Setup setup = setup(app, job.optString("profileName", "WakeScreenPending"),
+            job.optString("grant", Store.GRANT_ASK));
+        SessionManager manager = setup.manager;
+        Store.Profile profile = setup.profile;
+        MapBytes base = new MapBytes();
+        SpeakerProfile speakerProfile = enrollSpeaker(app, job.optJSONArray("enroll"), base);
+        WakeStore wakeStore = new WakeStore(base);
+        WakeStore.WakeWord word = new WakeStore.WakeWord("w1");
+        WakeStore.Settings settings = wakeSettings(wakeStore, word, job, WakeStore.SPEAKER_ANYONE);
+        wakeStore.addWakeWord(word);
+        File wavFile = new File(benchDir(app), job.getString("wav"));
+        String transcript = job.optString("transcript", "hey house turn on the kitchen light");
+        WakeBenchCaptureSpeech speech = new WakeBenchCaptureSpeech(transcript);
+        WakePipeline pipeline = new WakePipeline(modelDir, new WavAudioSource(wavFile), wakeStore,
+            Collections.singletonList(word), settings, dict, speech, () -> keyguardLocked(app), false,
+            Voice.DEFAULT_LANGUAGE);
+        WakePipeline.Result r = pipeline.run();
+        String command = r.command != null ? r.command : job.optString("utterance", "turn on the kitchen light");
+        WakeGuard.Speaker guardSpeaker = WakeDeliveryPolicy.guardSpeaker(r.speaker);
+        WakeGuard.Start start = WakeGuard.begin(new WakeGuard.Facts(r.lockedAtDetection, guardSpeaker,
+            SessionManager.INSTANCE::phoneLockedNow));
+        WakeGuard.Session pending = start.session();
+        boolean restrictedBefore = pending.restricted();
+        JSONObject out = new JSONObject();
+        out.put("profileId", profile.id);
+        out.put("profileName", profile.name);
+        out.put("matched", r.matched());
+        out.put("command", command);
+        out.put("speaker", r.speaker == null ? "NOT_TRAINED" : r.speaker.name());
+        out.put("speakerProfileReady", speakerProfile != null && speakerProfile.ready());
+        out.put("lockedAtDetection", r.lockedAtDetection);
+        out.put("restrictedBefore", restrictedBefore);
+        out.put("error", nullable(r.error));
+
+        File ready = new File(benchDir(app), "screenlatch-ready");
+        File go = new File(benchDir(app), "screenlatch-go");
+        writeText(ready, "ready");
+        long deadline = System.currentTimeMillis() + 30000L;
+        while (!go.isFile() && System.currentTimeMillis() < deadline) Thread.sleep(50);
+        boolean released = go.isFile();
+        boolean lockedAtDelivery = keyguardLocked(app);
+        boolean restrictedAtDelivery = pending.restricted();
+        out.put("released", released);
+        out.put("keyguardLockedAtDelivery", lockedAtDelivery);
+        out.put("restrictedAfterScreenOff", restrictedAtDelivery);
+        out.put("delivered", false);
+        if (released && restrictedAtDelivery) {
+            SessionRuntime runtime = manager.openRestricted(profile.id);
+            out.put("openedRestrictedRuntime", runtime != null);
+            if (runtime != null) {
+                onMain(() -> { runtime.routeSpokenRestricted(command, pending); return null; });
+                out.put("delivered", true);
+            }
+        }
+        go.delete();
+        ready.delete();
+        return out;
+    }
+
+    // Schedules a real one-off timed command through the routed spoken path, answers its
+    // confirmation while unlocked, and returns the armed entry so the script can lock the phone
+    // before the alarm fires through TimedCommandService.
+    private static JSONObject runTimed(Context app, JSONObject job) throws Exception {
+        Setup setup = setup(app, job.optString("profileName", "WakeTimed"), Store.GRANT_ASK);
+        SessionManager manager = setup.manager;
+        Store.Profile profile = setup.profile;
+        if (!manager.canScheduleExactAlarms()) throw new IllegalStateException("Exact alarm access is missing");
+        final String utterance = job.optString("utterance", "turn on the kitchen light in 20 seconds");
+        SessionRuntime runtime = onMain(() -> manager.openForProfile(profile.id));
+        if (runtime == null) throw new IllegalStateException("Could not open the timed profile runtime");
+        long readyDeadline = System.currentTimeMillis() + 30000L;
+        while (System.currentTimeMillis() < readyDeadline) {
+            if (onMain(() -> runtime.closed || (runtime.ready && runtime.historyLoaded))) break;
+            Thread.sleep(100);
+        }
+        if (onMain(() -> runtime.closed)) throw new IllegalStateException("Timed runtime closed while starting");
+        if (!onMain(() -> runtime.ready && runtime.historyLoaded)) throw new IllegalStateException("Timed runtime did not become ready");
+        onMain(() -> { runtime.routeSpoken(utterance, false, null); return null; });
+
+        long confirmDeadline = System.currentTimeMillis() + 15000L;
+        while (System.currentTimeMillis() < confirmDeadline) {
+            if (onMain(runtime.confirmations::hasPending)) break;
+            Thread.sleep(100);
+        }
+        JSONObject pending = onMain(() -> {
+            Confirmations.Request request = runtime.confirmations.pending();
+            if (request == null) return null;
+            JSONObject p = new JSONObject();
+            p.put("tool", request.tool);
+            p.put("note", request.note);
+            p.put("routed", request.routed);
+            runtime.confirmations.allowOnce();
+            return p;
+        });
+        if (pending == null) throw new IllegalStateException("Timed route did not ask for confirmation");
+
+        TimedCommands.Entry entry = null;
+        long scheduleDeadline = System.currentTimeMillis() + 10000L;
+        while (System.currentTimeMillis() < scheduleDeadline) {
+            for (TimedCommands.Entry e : manager.timed.entries()) {
+                if (utterance.equals(e.utterance) && e.askConfirmed && !e.restricted) { entry = e; break; }
+            }
+            if (entry != null) break;
+            Thread.sleep(100);
+        }
+        if (entry == null) throw new IllegalStateException("Timed entry was not scheduled");
+        JSONObject out = new JSONObject();
+        out.put("profileId", profile.id);
+        out.put("profileName", profile.name);
+        out.put("utterance", utterance);
+        out.put("pending", pending);
+        out.put("entryId", entry.id);
+        out.put("dueAt", entry.dueAt);
+        out.put("serverNow", System.currentTimeMillis());
+        out.put("askConfirmed", entry.askConfirmed);
+        out.put("restricted", entry.restricted);
+        out.put("tool", entry.tool);
+        out.put("engineTool", entry.engineTool);
+        out.put("canScheduleExact", manager.canScheduleExactAlarms());
+        return out;
     }
 
     private static JSONObject runPersonalization(Context app, JSONObject job) throws Exception {
