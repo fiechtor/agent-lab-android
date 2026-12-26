@@ -68,6 +68,9 @@ public class StoreTest {
         confirmTimeoutSetting();
         engineToolFlags();
         catalogAndGate();
+        providerFieldsAndCredentialRecords();
+        upgradeSchema5DuplicatesAndRouting();
+        removeProviderClearsRouting();
         System.out.println("PASS: " + checks + " checks");
     }
 
@@ -80,7 +83,8 @@ public class StoreTest {
         equal(1, bytes.commits, "upgrade commits the whole record set once");
         equal(1, store.providers.size(), "one provider from today's settings");
         Store.Provider provider = store.providers.get(0);
-        equal("OpenRouter", provider.preset, "legacy provider preset");
+        equal("openrouter", provider.preset, "legacy provider becomes the built-in id");
+        equal("OpenRouter", provider.name, "legacy provider keeps its display name");
         equal("https://openrouter.ai/api/v1", provider.base, "legacy provider base");
         equal("sk-secret", provider.key, "legacy key decrypted");
         equal(2, store.profiles.size(), "the default profile and the built-in Builder");
@@ -101,8 +105,8 @@ public class StoreTest {
         check(!builder.grants.containsKey("bash"), "Builder has no shell by default");
         equal(builder.id, store.findProfileByName("Builder").id, "Builder resolves by name");
         check(!bytes.map.toString().contains("sk-secret"), "raw stored data does not contain the key");
-        check(bytes.map.containsKey("provider." + provider.id + ".key_iv")
-            && bytes.map.containsKey("provider." + provider.id + ".key_data"), "key pair written in the same commit");
+        check(bytes.map.containsKey("provider.openrouter.key_iv")
+            && bytes.map.containsKey("provider.openrouter.key_data"), "key pair written in the same commit");
 
         Store again = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "reload writes nothing");
@@ -123,7 +127,7 @@ public class StoreTest {
         equal("", builder.providerId, "fresh Builder has no provider yet");
         equal("", builder.model, "fresh Builder has no model yet");
         check(store.activeProfile() == null, "fresh install has no active profile");
-        equal("5", bytes.get("schema", ""), "schema is recorded");
+        equal("6", bytes.get("schema", ""), "schema is recorded");
         boolean cannotDelete = false;
         try { store.removeProfile(Builder.ID); }
         catch (IllegalArgumentException expected) { cannotDelete = true; }
@@ -148,11 +152,12 @@ public class StoreTest {
         int before = bytes.commits;
         Store.Provider provider = store.addProvider("OpenCode Go", "https://opencode.ai/inference/go/openai/v1/", "k2");
         equal(before + 1, bytes.commits, "adding a provider and key is one commit");
-        equal("OpenCode Go", provider.preset, "provider preset saved");
+        equal("opencode-go", provider.preset, "built-in provider id saved");
+        equal("OpenCode Go", provider.name, "built-in provider name saved");
         equal("https://opencode.ai/inference/go/openai/v1", provider.base, "trailing slash stripped");
         check(!bytes.map.toString().contains("k2"), "key is not stored as plain text");
-        check(bytes.map.containsKey("provider." + provider.id + ".key_iv")
-            && bytes.map.containsKey("provider." + provider.id + ".key_data"), "new key pair written together");
+        check(bytes.map.containsKey("provider.opencode-go.key_iv")
+            && bytes.map.containsKey("provider.opencode-go.key_data"), "new key pair written together");
 
         before = bytes.commits;
         Store.Profile profile = store.addProfile("Work", "Be brief.", provider.id, "kimi-k3", "high");
@@ -171,13 +176,15 @@ public class StoreTest {
         equal("high", reloaded.findProfile(profile.id).thinking, "profile thinking reloads");
         equal("k2", reloaded.findProvider(provider.id).key, "provider key reloads");
 
+        Store.Provider customProvider = reloaded.addCustomProvider("https://example.com/v1", "k3");
         before = bytes.commits;
-        reloaded.updateProvider(provider.id, "Custom", "https://example.com/v1", "");
+        reloaded.updateProvider(customProvider.id, "Custom", "https://example.com/v2", "");
         equal(before + 1, bytes.commits, "provider fields and key removal are one commit");
-        equal("Custom", reloaded.findProvider(provider.id).preset, "provider updated");
-        equal("", reloaded.findProvider(provider.id).key, "cleared key stays empty");
-        check(!bytes.map.containsKey("provider." + provider.id + ".key_iv")
-            && !bytes.map.containsKey("provider." + provider.id + ".key_data"), "cleared key pair removed together");
+        equal("Custom", reloaded.findProvider(customProvider.id).preset, "custom provider updated");
+        equal("https://example.com/v2", reloaded.findProvider(customProvider.id).base, "custom base updated");
+        equal("", reloaded.findProvider(customProvider.id).key, "cleared key stays empty");
+        check(!bytes.map.containsKey("provider." + customProvider.id + ".key_iv")
+            && !bytes.map.containsKey("provider." + customProvider.id + ".key_data"), "cleared key pair removed together");
 
         before = bytes.commits;
         reloaded.updateProfile(second.id, "Renamed", "New prompt.", provider.id, "model-2", "low");
@@ -218,21 +225,31 @@ public class StoreTest {
         equal("high", Store.normalizeThinking("high"), "known thinking level kept");
         equal("off", Store.normalizeThinking("bogus"), "unknown thinking level falls back to off");
         equal("off", Store.normalizeThinking(null), "missing thinking level falls back to off");
-        equal("OpenRouter", Store.normalizePreset("OpenRouter"), "known preset kept");
-        equal("Custom", Store.normalizePreset("unknown"), "unknown preset becomes Custom");
+        equal("openrouter", ModelCatalog.legacyEngineId("OpenRouter"), "old OpenRouter preset maps to built-in id");
+        equal("opencode-go", ModelCatalog.legacyEngineId("OpenCode Go"), "old OpenCode Go preset maps to built-in id");
+        equal(null, ModelCatalog.legacyEngineId("Custom"), "Custom stays Custom");
+        for (String badModel : new String[]{"has space", "tab\tid", "id with	tab"}) {
+            boolean rejected = false;
+            try { Store.checkModel(badModel); } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "model id with whitespace rejected: " + badModel);
+        }
     }
 
     static void engineFiles() {
-        String models = EngineFiles.modelsJson("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", null, "off");
+        String models = EngineFiles.modelsJson("Custom", "https://openrouter.ai/api/v1", "openai/gpt-4.1-mini", null, "off");
         check(models.contains("\"baseUrl\": \"https://openrouter.ai/api/v1\""), "models.json base URL");
         check(models.contains("\"apiKey\": \"$AGENT_LAB_KEY\""), "models.json refers to the environment key");
         check(models.contains("\"authHeader\": true"), "models.json sends auth header");
         check(models.contains("\"id\": \"openai/gpt-4.1-mini\""), "models.json model id");
         check(!models.contains("sk-"), "models.json has no provider key");
+        check(models.contains("\"reasoning\": true"), "custom model can turn thinking off");
+        check(models.contains("\"off\": \"none\""), "custom thinking off sends none");
         String custom = EngineFiles.modelsJson("Custom", "https://example.com/v1", "weird\"model\nline", null, "off");
         check(custom.contains("weird\\\"model\\nline"), "models.json JSON escapes the model id");
         String go = EngineFiles.modelsJson("OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "ses_abc", "off");
         check(go.contains("\"x-opencode-session\": \"ses_abc\""), "OpenCode Go session header");
+        String headers = EngineFiles.providerHeadersJson("opencode-go", "x-opencode-session", "ses_abc");
+        check(headers.contains("\"opencode-go\"") && headers.contains("\"x-opencode-session\": \"ses_abc\""), "built-in provider header");
         String settings = EngineFiles.settingsJson("m\"x", "high");
         check(settings.contains("\"defaultProvider\": \"lab\""), "settings.json provider");
         check(settings.contains("\"defaultModel\": \"m\\\"x\""), "settings.json escaped model");
@@ -240,10 +257,10 @@ public class StoreTest {
         check(EngineFiles.settingsJson("m", "bogus").contains("\"defaultThinkingLevel\": \"off\""), "settings.json invalid level falls back");
         for (String level : new String[]{"off", "minimal", "low", "medium", "high", "xhigh", "max"}) {
             check(EngineFiles.settingsJson("m", level).contains("\"defaultThinkingLevel\": \"" + level + "\""), "settings.json " + level);
-            String json = EngineFiles.modelsJson("OpenRouter", "https://openrouter.ai/api/v1", "m", null, level);
-            equal(!"off".equals(level), json.contains("\"reasoning\": true"), "models.json reasoning for " + level);
-            equal(!"off".equals(level), json.contains("\"thinkingLevelMap\": {\"xhigh\": \"xhigh\", \"max\": \"max\"}"),
-                "models.json level map for " + level);
+            String json = EngineFiles.modelsJson("Custom", "https://openrouter.ai/api/v1", "m", null, level);
+            check(json.contains("\"reasoning\": true"), "custom models.json reasoning for " + level);
+            check(json.contains("\"thinkingLevelMap\": {\"off\": \"none\", \"xhigh\": \"xhigh\", \"max\": \"max\"}"),
+                "custom models.json level map for " + level);
         }
     }
 
@@ -256,8 +273,8 @@ public class StoreTest {
         equal(1, bytes.commits, "upgrade with unreadable legacy key is one commit");
         check(first.providers.get(0).keyError, "unreadable legacy key is marked unavailable");
         equal("", first.providers.get(0).key, "unreadable legacy key is not invented");
-        equal("1", bytes.map.get("provider.legacy-p.key_error"), "key error marker is persisted");
-        equal("5", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
+        equal("1", bytes.map.get("provider.openrouter.key_error"), "key error marker is persisted");
+        equal("6", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
 
         Store again = Store.load(bytes, secrets, legacy);
         check(again.providers.get(0).keyError, "key error survives a restart");
@@ -290,9 +307,9 @@ public class StoreTest {
         equal(1, bytes.commits, "failed key write still commits one complete record set");
         check(failed.providers.get(0).keyError, "failed key write is marked unavailable");
         equal("", failed.providers.get(0).key, "failed key write is not reported as saved");
-        equal("1", bytes.map.get("provider.legacy-p.key_error"), "failed key write marker is persisted");
-        equal("5", bytes.map.get("schema"), "schema is written with the failed key");
-        check(!bytes.map.containsKey("provider.legacy-p.key_data"), "no partial key data is stored");
+        equal("1", bytes.map.get("provider.openrouter.key_error"), "failed key write marker is persisted");
+        equal("6", bytes.map.get("schema"), "schema is written with the failed key");
+        check(!bytes.map.containsKey("provider.openrouter.key_data"), "no partial key data is stored");
 
         FakeSecrets good = new FakeSecrets();
         int before = bytes.commits;
@@ -300,7 +317,7 @@ public class StoreTest {
         equal(before + 1, bytes.commits, "legacy retry saves key atomically");
         check(!recovered.providers.get(0).keyError, "legacy retry clears the error");
         equal("sk-old", recovered.providers.get(0).key, "legacy key is recovered");
-        check(!bytes.map.containsKey("provider.legacy-p.key_error"), "recovered key clears the error marker");
+        check(!bytes.map.containsKey("provider.openrouter.key_error"), "recovered key clears the error marker");
         Store reloaded = Store.load(bytes, good, legacy);
         check(!reloaded.providers.get(0).keyError, "recovered key stays available");
         equal("sk-old", reloaded.providers.get(0).key, "recovered key survives restart");
@@ -311,13 +328,13 @@ public class StoreTest {
         Store.Legacy legacyOld = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
             "openai/gpt-4.1-mini", "sk-old", false);
         Store failed = Store.load(bytes, new FailEncryptSecrets(), legacyOld);
-        equal("legacy-p", failed.providers.get(0).id, "migrated provider id");
+        equal("openrouter", failed.providers.get(0).id, "migrated provider id");
 
         FakeSecrets good = new FakeSecrets();
         Store owner = Store.load(bytes, good, new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
             "openai/gpt-4.1-mini", "", true));
         check(owner.providers.get(0).keyError, "unavailable legacy key leaves the warning in place");
-        owner.updateProvider("legacy-p", "OpenRouter", "https://openrouter.ai/api/v1", "sk-new");
+        owner.updateProvider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "sk-new");
         check(!owner.providers.get(0).keyError, "owner saving a key clears the error");
 
         Store after = Store.load(bytes, good, legacyOld);
@@ -325,12 +342,12 @@ public class StoreTest {
         check(!after.providers.get(0).keyError, "owner's key stays available");
 
         // Even when the owner's saved key later fails to decrypt, the legacy copy must not replace it.
-        String savedData = bytes.map.get("provider.legacy-p.key_data");
+        String savedData = bytes.map.get("provider.openrouter.key_data");
         Store unreadable = Store.load(bytes, new ThrowingDecryptSecrets(), legacyOld);
         check(unreadable.providers.get(0).keyError, "unreadable owner's key is marked unavailable");
         equal("", unreadable.providers.get(0).key, "unreadable owner's key is not replaced by legacy");
-        equal(savedData, bytes.map.get("provider.legacy-p.key_data"), "legacy retry did not overwrite stored key data");
-        equal("1", bytes.map.get("provider.legacy-p.key_error"), "unreadable owner's key marker is persisted");
+        equal(savedData, bytes.map.get("provider.openrouter.key_data"), "legacy retry did not overwrite stored key data");
+        equal("1", bytes.map.get("provider.openrouter.key_error"), "unreadable owner's key marker is persisted");
         Store back = Store.load(bytes, good, legacyOld);
         equal("sk-new", back.providers.get(0).key, "owner's saved key decrypts again later");
         check(!back.providers.get(0).keyError, "owner's key becomes available again");
@@ -372,10 +389,10 @@ public class StoreTest {
         }
         check(threw, "failed commit surfaces an error");
         equal("old-key", store.findProvider(provider.id).key, "memory is unchanged after failed commit");
-        equal("OpenRouter", store.findProvider(provider.id).preset, "preset unchanged after failed commit");
+        equal("openrouter", store.findProvider(provider.id).preset, "preset unchanged after failed commit");
         Store reloaded = Store.load(bytes, secrets, null);
         equal("old-key", reloaded.findProvider(provider.id).key, "persisted key unchanged after failed commit");
-        equal("OpenRouter", reloaded.findProvider(provider.id).preset, "persisted preset unchanged after failed commit");
+        equal("openrouter", reloaded.findProvider(provider.id).preset, "persisted preset unchanged after failed commit");
     }
 
     static void deleteAndRestoreProfile() throws Exception {
@@ -471,7 +488,7 @@ public class StoreTest {
             bytes.map.put("profile.h.name", "High");
             bytes.map.put("profile.h.thinking", "high");
             Store store = Store.load(bytes, secrets, null);
-            equal("5", bytes.map.get("schema"), "schema " + schema + " upgraded");
+            equal("6", bytes.map.get("schema"), "schema " + schema + " upgraded");
             equal("off", store.findProfile("m").thinking, "medium moved to off");
             equal("off", bytes.map.get("profile.m.thinking"), "the move is stored");
             equal("high", store.findProfile("h").thinking, "another level stays");
@@ -505,9 +522,9 @@ public class StoreTest {
             "openai/gpt-4.1-mini", "sk-legacy", false);
         Store store = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "schema 2 upgrade commits once");
-        equal("5", bytes.get("schema", ""), "schema upgraded to 5");
+        equal("6", bytes.get("schema", ""), "schema upgraded to 6");
         equal(1, store.providers.size(), "schema 2 provider kept, legacy not re-migrated");
-        equal("p1", store.providers.get(0).id, "existing provider id kept");
+        equal("openrouter", store.providers.get(0).id, "existing OpenRouter provider becomes the built-in id");
         equal("sk-old", store.providers.get(0).key, "existing provider key still decrypts");
         equal("Work", store.findProfile("f1").name, "schema 2 profile kept");
         equal(2, store.profiles.size(), "schema 2 upgrade adds the built-in Builder");
@@ -542,9 +559,9 @@ public class StoreTest {
             "openai/gpt-4.1-mini", "sk-legacy", false);
         Store store = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "schema 4 upgrade commits once");
-        equal("5", bytes.get("schema", ""), "schema 4 upgraded to 5");
+        equal("6", bytes.get("schema", ""), "schema 4 upgraded to 6");
         equal(1, store.providers.size(), "schema 4 provider kept, legacy not re-migrated");
-        equal("p1", store.providers.get(0).id, "existing provider id kept");
+        equal("openrouter", store.providers.get(0).id, "existing OpenRouter provider becomes the built-in id");
         equal("medium", store.findProfile("f1").thinking, "schema 4 keeps a later choice of medium");
         check(!store.findProfile("f1").routeSimpleCommands, "routing starts off after schema 4 upgrade");
         equal("", store.decisionModel, "decision model starts unset");
@@ -682,6 +699,126 @@ public class StoreTest {
         // A stored id whose server no longer exists is ignored on load.
         bytes.map.put("routing_ha_server", "gone");
         equal("", Store.load(bytes, secrets, null).homeAssistantServerId, "stale id ignored on load");
+    }
+
+
+    static void providerFieldsAndCredentialRecords() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        int before = bytes.commits;
+        LinkedHashMap<String,String> fields = new LinkedHashMap<>();
+        fields.put("endpoint", "https://res.openai.azure.com");
+        Store.Provider p = store.addBuiltInProvider("azure", "Azure", "sk-azure", fields);
+        equal(before + 1, bytes.commits, "adding a built-in provider with fields is one commit");
+        equal("azure", p.id, "built-in id is the engine provider id");
+        equal("Azure", p.name, "display name saved");
+        equal("https://res.openai.azure.com", p.fields.get("endpoint"), "extra field saved");
+        equal("api_key", p.authType, "credential type ready for login");
+        equal("Azure", p.label(), "built-in label is its name");
+        check(!bytes.map.toString().contains("sk-azure"), "key is not plain in storage");
+        check(!bytes.map.toString().contains("res.openai.azure.com"), "extra field is not plain in storage");
+        check(bytes.map.containsKey("provider.azure.fields_iv") && bytes.map.containsKey("provider.azure.fields_data"),
+            "extra fields are encrypted in the credential record");
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal("sk-azure", reloaded.findProvider("azure").key, "key reloads");
+        equal("https://res.openai.azure.com", reloaded.findProvider("azure").fields.get("endpoint"), "extra field reloads");
+        boolean dup = false;
+        try { reloaded.addBuiltInProvider("azure", "Azure", "k", fields); } catch (IllegalArgumentException e) { dup = true; }
+        check(dup, "same built-in provider cannot be added twice");
+        boolean missing = false;
+        try { reloaded.addBuiltInProvider("cloudflare-ai-gateway", "Cloudflare", "k", Collections.singletonMap("account", "a")); }
+        catch (IllegalArgumentException e) { missing = true; }
+        check(missing, "required extra field enforced by store");
+        before = bytes.commits;
+        LinkedHashMap<String,String> changed = new LinkedHashMap<>();
+        changed.put("endpoint", "my-azure-resource");
+        reloaded.updateProvider("azure", "Azure", "", "sk-new", changed);
+        equal(before + 1, bytes.commits, "updating a built-in provider is one commit");
+        equal("my-azure-resource", reloaded.findProvider("azure").fields.get("endpoint"), "extra field updated");
+        equal("sk-new", reloaded.findProvider("azure").key, "key updated");
+        equal("my-azure-resource", Store.load(bytes, secrets, null).findProvider("azure").fields.get("endpoint"), "updated field reloads");
+
+        Store.Provider custom = reloaded.addCustomProvider("https://example.com/v1", "k");
+        Store.Provider custom2 = reloaded.addCustomProvider("https://other.example.com/v1", "k2");
+        check(custom.id.equals(custom2.id) == false, "custom provider ids differ");
+        check(!custom.label().equals(custom2.label()), "two custom providers have distinct labels with their URLs");
+        check(custom.label().contains("example.com"), "custom label carries its URL");
+    }
+
+    static void upgradeSchema5DuplicatesAndRouting() {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        String k1 = secrets.encrypt("sk-one")[1];
+        String k2 = secrets.encrypt("sk-two")[1];
+        String k3 = secrets.encrypt("sk-three")[1];
+        bytes.map.put("schema", "5");
+        bytes.map.put("provider_ids", "p1,p2,p3");
+        bytes.map.put("provider.p1.preset", "OpenRouter");
+        bytes.map.put("provider.p1.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("provider.p1.key_iv", "iv1"); bytes.map.put("provider.p1.key_data", k1);
+        bytes.map.put("provider.p2.preset", "OpenRouter");
+        bytes.map.put("provider.p2.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("provider.p2.key_iv", "iv2"); bytes.map.put("provider.p2.key_data", k2);
+        bytes.map.put("provider.p3.preset", "Custom");
+        bytes.map.put("provider.p3.base", "https://custom.example.com/v1");
+        bytes.map.put("provider.p3.key_iv", "iv3"); bytes.map.put("provider.p3.key_data", k3);
+        bytes.map.put("profile_ids", "f1,f2,f3");
+        bytes.map.put("profile.f1.name", "One"); bytes.map.put("profile.f1.provider", "p1"); bytes.map.put("profile.f1.model", "m1");
+        bytes.map.put("profile.f2.name", "Two"); bytes.map.put("profile.f2.provider", "p2"); bytes.map.put("profile.f2.model", "m2");
+        bytes.map.put("profile.f3.name", "Three"); bytes.map.put("profile.f3.provider", "p3"); bytes.map.put("profile.f3.model", "m3");
+        bytes.map.put("active_profile", "f1");
+        bytes.map.put("decision_provider", "p1"); bytes.map.put("decision_model", "d1");
+        bytes.map.put("extraction_provider", "p2"); bytes.map.put("extraction_model", "d2");
+        Store store = Store.load(bytes, secrets, null);
+        equal("6", bytes.get("schema", ""), "schema 5 upgraded to 6 in one commit");
+        equal(1, bytes.commits, "upgrade with duplicates and routing is one commit");
+        equal(3, store.providers.size(), "every provider entry kept");
+        Store.Provider first = store.findProvider("openrouter");
+        check(first != null && !first.custom() && "OpenRouter".equals(first.name), "first OpenRouter entry is the built-in provider");
+        equal("sk-one", first.key, "first key kept");
+        Store.Provider second = store.findProvider("p2");
+        check(second != null && second.custom(), "second OpenRouter entry becomes Custom");
+        equal("sk-two", second.key, "second key kept");
+        equal("https://openrouter.ai/api/v1", second.base, "second entry keeps a usable custom base URL");
+        check(second.label().contains("openrouter.ai"), "converted Custom provider label shows its URL");
+        equal("sk-three", store.findProvider("p3").key, "existing Custom key kept");
+        equal("openrouter", store.findProfile("f1").providerId, "profile on first entry points to built-in id");
+        equal("p2", store.findProfile("f2").providerId, "profile on duplicate entry points to Custom id");
+        equal("p3", store.findProfile("f3").providerId, "profile on Custom entry unchanged");
+        equal("openrouter", store.decisionProviderId, "routing provider on first entry updated");
+        equal("d1", store.decisionModel, "decision model kept");
+        equal("p2", store.extractionProviderId, "routing provider on duplicate entry updated to Custom");
+        equal("d2", store.extractionModel, "extraction model kept");
+        Store again = Store.load(bytes, secrets, null);
+        equal(1, bytes.commits, "schema 6 reload writes nothing");
+        equal("sk-one", again.findProvider("openrouter").key, "built-in key survives reload");
+        equal("sk-two", again.findProvider("p2").key, "converted custom key survives reload");
+        equal("p2", again.extractionProviderId, "routing reference survives reload");
+    }
+
+    static void removeProviderClearsRouting() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider p = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "k");
+        Store.Provider custom = store.addCustomProvider("https://example.com/v1", "k2");
+        store.setDecisionModel(p.id, "google/gemini-decision-2");
+        store.setExtractionModel(custom.id, "cloudflare/clairic");
+        boolean blocked = false;
+        try { store.addProfile("P", "", p.id, "m", "off"); store.removeProvider(p.id); }
+        catch (IllegalArgumentException e) { blocked = true; }
+        check(blocked, "provider used by a profile cannot be removed");
+        store.removeProvider(custom.id);
+        equal("", store.extractionProviderId, "removing the routing provider clears it");
+        equal("", store.extractionModel, "removing the routing provider clears its model");
+        check(!bytes.map.containsKey("extraction_provider") && !bytes.map.containsKey("extraction_model"),
+            "cleared routing keys are removed from storage");
+        equal(p.id, store.decisionProviderId, "other routing setting stays");
+        Store.Provider openai = store.addBuiltInProvider("openai", "OpenAI", "sk-o", Collections.<String,String>emptyMap());
+        boolean forbidden = false;
+        try { store.setDecisionModel(openai.id, "gpt-6-luna"); } catch (IllegalArgumentException e) { forbidden = true; }
+        check(forbidden, "non-decision provider rejected");
     }
 
     static Store.Profile profileFor(Store store, String id) { return store.findProfile(id); }

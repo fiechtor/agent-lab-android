@@ -356,13 +356,14 @@ final class Proposals {
         if (byId != null) return byId.id;
         ArrayList<Store.Provider> matches = new ArrayList<>();
         for (Store.Provider p : store.providers)
-            if (p.preset != null && p.preset.equalsIgnoreCase(value)) matches.add(p);
+            if ((p.name != null && p.name.equalsIgnoreCase(value)) || p.id.equalsIgnoreCase(value)
+                || (p.preset != null && p.preset.equalsIgnoreCase(value))) matches.add(p);
         if (matches.size() == 1) return matches.get(0).id;
         if (matches.size() > 1) throw new IllegalArgumentException("More than one provider uses " + value + "; use its id.");
         StringBuilder names = new StringBuilder();
         for (Store.Provider p : store.providers) {
             if (names.length() > 0) names.append(", ");
-            names.append(p.preset).append(" (").append(p.id).append(")");
+            names.append(p.label()).append(" (").append(p.id).append(")");
         }
         throw new IllegalArgumentException("There is no provider called " + value + "." + (names.length() == 0 ? " Add a provider first." : " Existing: " + names));
     }
@@ -821,7 +822,7 @@ final class Proposals {
 
     private static String providerLabel(Store store, String providerId) {
         Store.Provider p = store.findProvider(providerId);
-        return p == null ? clean(providerId) : clean(p.preset) + " (" + clean(p.id) + ")";
+        return p == null ? clean(providerId) : clean(p.label()) + " (" + clean(p.id) + ")";
     }
 
     private static String profileName(Store store, String key) {
