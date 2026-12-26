@@ -107,7 +107,7 @@ public class MainActivity extends Activity {
         public void runtimeChanged(SessionRuntime r){
             if(runtime==r){
                 if(r.sessionPath!=null&&!r.sessionPath.isEmpty()){currentSessionPath=r.sessionPath;newSessionSelected=false;}
-                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();if(voice!=null)voice.onRuntimeChanged();}
+                if(!settings){updateStatus();updateControls();renderChat();renderTodo();syncConfirmationUi();syncAskUi();if(voice!=null&&!isLocked()&&(r==null||!r.hasRestrictedWork()&&!r.routeWasRestricted))voice.onRuntimeChanged();}
                 updateBanner();
             }else updateBanner();
             if(r==pendingWakeRuntime)deliverPendingWakePrompt();
@@ -121,16 +121,20 @@ public class MainActivity extends Activity {
             if(pendingWakeRuntime!=null&&pendingWakeRuntime.closed)deliverPendingWakePrompt();
             if(runtime!=null&&runtime.closed){if(voice!=null)voice.close();runtime=null;openCurrentSelection();if(!settings){showChat();return;}}
             updateBanner();
-            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();if(voice!=null)voice.onRuntimeChanged();}
+            if(!settings){updateStatus();updateControls();syncConfirmationUi();syncAskUi();renderTodo();if(voice!=null&&!isLocked()&&(runtime==null||!runtime.hasRestrictedWork()&&!runtime.routeWasRestricted))voice.onRuntimeChanged();}
         }
         public void runSettled(SessionRuntime r){
             if(deleting||r==null)return;
-            if(voice!=null)voice.onRunFinished(r);
+            if(voice!=null&&!isLocked()&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRunFinished(r);
             copyOutboxFor(r.profileId,true);
         }
         public void routedFinished(SessionRuntime r,String spoken,boolean handled){
             if(deleting||r==null)return;
-            if(r==runtime&&voice!=null)voice.onRoutedFinished(r,spoken,handled);
+            if(r==runtime&&voice!=null&&!isLocked()&&!r.hasRestrictedWork()&&!r.routeWasRestricted)voice.onRoutedFinished(r,spoken,handled);
+            if(r==runtime&&!settings){updateStatus();updateControls();renderChat();}
+        }
+        public void routedFinishedRestricted(SessionRuntime r,String spoken,boolean handled){
+            if(deleting||r==null)return;
             if(r==runtime&&!settings){updateStatus();updateControls();renderChat();}
         }
     };

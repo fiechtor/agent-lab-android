@@ -36,6 +36,7 @@ final class TimedCommands {
         boolean askConfirmed;
         boolean inFlight;
         boolean undo;           // this entry switches back a temporary duration
+        boolean restricted;     // created by a restricted wake command; no confirmation allowed later
 
         Entry copy() {
             Entry e = new Entry();
@@ -46,6 +47,7 @@ final class TimedCommands {
             e.canonical = new LinkedHashMap<>(canonical);
             e.display = new LinkedHashMap<>(display);
             e.dueAt = dueAt; e.askConfirmed = askConfirmed; e.inFlight = inFlight; e.undo = undo;
+            e.restricted = restricted;
             return e;
         }
     }
@@ -61,7 +63,7 @@ final class TimedCommands {
         LinkedHashMap<String,String> display = new LinkedHashMap<>();
         String state = ChatModel.State.NOT_RUN.name();
         String message = "";
-        boolean maybeHappened, partial, undo;
+        boolean maybeHappened, partial, undo, restricted;
         long dueAt, finishedAt;
 
         Result copy() {
@@ -72,7 +74,7 @@ final class TimedCommands {
             r.canonical = new LinkedHashMap<>(canonical);
             r.display = new LinkedHashMap<>(display);
             r.state = state; r.message = message; r.maybeHappened = maybeHappened; r.partial = partial;
-            r.undo = undo; r.dueAt = dueAt; r.finishedAt = finishedAt;
+            r.undo = undo; r.restricted = restricted; r.dueAt = dueAt; r.finishedAt = finishedAt;
             return r;
         }
 
@@ -312,6 +314,7 @@ final class TimedCommands {
         r.display = new LinkedHashMap<>(e.display);
         r.state = state == null ? ChatModel.State.NOT_RUN.name() : state;
         r.undo = e.undo;
+        r.restricted = e.restricted;
         r.message = messageFor(e.undo, r.state, message, maybeHappened);
         r.dueAt = e.dueAt; r.finishedAt = now;
         return r;
@@ -420,6 +423,7 @@ final class TimedCommands {
         m.put("askConfirmed", e.askConfirmed);
         m.put("inFlight", e.inFlight);
         m.put("undo", e.undo);
+        m.put("restricted", e.restricted);
         return m;
     }
 
@@ -441,6 +445,7 @@ final class TimedCommands {
         m.put("maybeHappened", r.maybeHappened);
         m.put("partial", r.partial);
         m.put("undo", r.undo);
+        m.put("restricted", r.restricted);
         m.put("dueAt", r.dueAt);
         m.put("finishedAt", r.finishedAt);
         return m;
@@ -468,6 +473,7 @@ final class TimedCommands {
         e.askConfirmed = Boolean.TRUE.equals(m.get("askConfirmed"));
         e.inFlight = Boolean.TRUE.equals(m.get("inFlight"));
         e.undo = Boolean.TRUE.equals(m.get("undo"));
+        e.restricted = Boolean.TRUE.equals(m.get("restricted"));
         return e.id.isEmpty() ? null : e;
     }
 
@@ -493,6 +499,7 @@ final class TimedCommands {
         r.maybeHappened = Boolean.TRUE.equals(m.get("maybeHappened"));
         r.partial = Boolean.TRUE.equals(m.get("partial"));
         r.undo = Boolean.TRUE.equals(m.get("undo"));
+        r.restricted = Boolean.TRUE.equals(m.get("restricted"));
         r.dueAt = num(m.get("dueAt"), 0);
         r.finishedAt = num(m.get("finishedAt"), 0);
         return r.id.isEmpty() ? null : r;

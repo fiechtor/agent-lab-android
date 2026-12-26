@@ -23,6 +23,9 @@ final class SessionManager {
         void runSettled(SessionRuntime runtime);
         // A spoken routed command finished (handled), or fell back without sending to the LLM.
         void routedFinished(SessionRuntime runtime, String spoken, boolean handled);
+        // A restricted wake command finished or was refused. VoiceController must not read it,
+        // speak its result or start listening; WakeGuard supplies the headless feedback.
+        default void routedFinishedRestricted(SessionRuntime runtime, String spoken, boolean handled) {}
     }
 
     final Handler main = new Handler(Looper.getMainLooper());
@@ -34,6 +37,7 @@ final class SessionManager {
     ExtensionLibrary extensions;
     MainActivity activity;
     private SessionNotifier notifier;
+    private AndroidSpeaker wakeSpeaker;
     private AgentService service;
     private boolean serviceStarting;
     private Observer observer;
@@ -268,6 +272,11 @@ final class SessionManager {
         }
         SessionRuntime rt = result.sessionPath == null || result.sessionPath.isEmpty()
             ? null : findRuntime(result.profileId, result.sessionPath);
+        if (result.restricted) {
+            Store.Profile profile = store == null ? null : store.findProfile(result.profileId);
+            wakeFeedback(profile, WakeGuard.feedback(profile, result.message, false));
+            return;
+        }
         if (result.ok() && rt != null && isLookingAt(rt)) return;
         notifier.showTimedResult(result.profileName, Routing.timedCommandLabel(result), result.message,
             result.profileId, result.sessionPath, result.id);
@@ -623,8 +632,110 @@ final class SessionManager {
         return true;
     }
 
+    boolean phoneLockedNow() {
+        if (app == null) return true;
+        android.app.KeyguardManager km = (android.app.KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
+    }
+
+    // ---- wake word commands ----
+
+    // Entry point for the wake service. A returned Start with unrestricted() true means the caller
+    // uses the existing launch flow (UNRESTRICTED). A restricted Start is handled here headless and
+    // never reaches the LLM, asks a confirmation, answers another session's question or reads
+    // earlier session content aloud. The context overload also loads the stored settings when the
+    // wake service starts without an Activity.
+    WakeGuard.Start wakeCommand(String profileId, String utterance, WakeGuard.Facts facts) {
+        return wakeCommand(null, profileId, utterance, facts);
+    }
+
+    WakeGuard.Start wakeCommand(final Context context, final String profileId, final String utterance,
+            final WakeGuard.Facts facts) {
+        final WakeGuard.Start start = WakeGuard.begin(facts);
+        if (!start.restricted()) return start;
+        Runnable work = () -> handleRestrictedWake(context, profileId, utterance, start);
+        if (Looper.myLooper() == Looper.getMainLooper()) work.run();
+        else main.post(work);
+        return start;
+    }
+
+    private void handleRestrictedWake(Context context, String profileId, String utterance, WakeGuard.Start start) {
+        if (context != null) {
+            ensureTimed(context);
+            if (!(store != null && storeLoaded)) ensureStore(context);
+        }
+        WakeGuard.Session guard = start.session;
+        if (start.refused() || WakeGuard.speakerPolicy(guard) == WakeGuard.SpeakerPolicy.REFUSED) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.speakerMismatch(guard));
+            return;
+        }
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        if (profile == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.profileMissing(guard));
+            return;
+        }
+        if (utterance == null || utterance.trim().isEmpty()) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.unrouted(guard));
+            return;
+        }
+        if (!profile.routeSimpleCommands) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "routing_disabled"));
+            return;
+        }
+        if (app == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
+            return;
+        }
+        SessionRuntime runtime = openForProfile(profileId);
+        if (runtime == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
+            return;
+        }
+        runtime.routeSpokenRestricted(utterance, guard);
+    }
+
+    // Logs only the refusal code (never the utterance) and delivers WakeGuard's short feedback.
+    void wakeDecisionFeedback(String profileId, WakeGuard.Session guard, WakeGuard.Decision decision) {
+        if (decision == null) return;
+        String diagnostic = WakeGuard.diagnostic(decision);
+        if (!diagnostic.isEmpty()) android.util.Log.i("AgentLabWake", diagnostic);
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        wakeFeedback(profile, WakeGuard.feedback(profile, decision));
+    }
+
+    void wakeResultFeedback(String profileId, WakeGuard.Session guard, String answer) {
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        wakeFeedback(profile, WakeGuard.feedback(profile, answer, WakeGuard.hasTrainingWarning(guard)));
+    }
+
+    // Headless output only: AndroidSpeaker for speech/chime and a notification when silent or
+    // warning. It never touches VoiceController or the microphone.
+    void wakeFeedback(Store.Profile profile, WakeGuard.Feedback feedback) {
+        if (feedback == null || app == null) return;
+        if (notifier == null) notifier = new SessionNotifier(app);
+        if (feedback.notify)
+            notifier.showWakeNotice(profile == null ? null : profile.id, profile == null ? "" : profile.name,
+                feedback.notificationTitle, feedback.notificationText, feedback.warning);
+        if (feedback.chime || feedback.speak) {
+            if (wakeSpeaker == null) wakeSpeaker = new AndroidSpeaker(app);
+            if (feedback.chime) wakeSpeaker.chime(ok -> {});
+            if (feedback.speak && !feedback.speech.isEmpty()) {
+                wakeSpeaker.setEngine(store == null ? "" : store.speechEngine);
+                wakeSpeaker.setLanguageVoice(profile == null ? Voice.DEFAULT_LANGUAGE : profile.voiceLanguage,
+                    profile == null ? "" : profile.voiceName);
+                wakeSpeaker.speak(Voice.cutForSpeech(feedback.speech, Voice.ASK_SPEECH_MAX), ok -> {});
+            }
+        }
+    }
+
     void routedFinished(SessionRuntime runtime, String spoken, boolean handled) {
         if (observer != null) observer.routedFinished(runtime, spoken, handled);
+        syncServiceAndProgress();
+        notifySessions();
+    }
+
+    void restrictedFinished(SessionRuntime runtime, String spoken, boolean handled) {
+        if (observer != null) observer.routedFinishedRestricted(runtime, spoken, handled);
         syncServiceAndProgress();
         notifySessions();
     }

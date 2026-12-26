@@ -1,5 +1,6 @@
 package nl.fiechtor.agent;
 
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -142,7 +143,8 @@ public class TimedCommandService extends Service {
         String engine = McpServers.engineNames(server).get(entry.tool);
         if (engine == null)
             return new Attempt(null, "the Home Assistant server no longer offers " + entry.tool + ".", false, null, null);
-        String grantError = TimedCommands.checkGrant(profile, engine, entry.askConfirmed);
+        boolean restrictedNow = entry.restricted || deviceLocked();
+        String grantError = WakeGuard.timedGrantError(profile, engine, entry.args, restrictedNow, entry.askConfirmed);
         if (grantError != null) return new Attempt(null, grantError, false, null, null);
         try {
             if (!store.markInFlight(id)) return new Attempt(null, null, true, null, null);
@@ -279,6 +281,11 @@ public class TimedCommandService extends Service {
             mgr.notifyTimedResult(result);
             mgr.deliverTimedResultsToOpen();
         });
+    }
+
+    private boolean deviceLocked() {
+        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        return km != null && (km.isKeyguardLocked() || km.isDeviceLocked());
     }
 
     private <T> T onMain(java.util.concurrent.Callable<T> task) {
