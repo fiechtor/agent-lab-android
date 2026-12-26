@@ -290,8 +290,12 @@ final class Routing {
     // Classifies a call that threw after it was allowed/confirmed. Unsent and server-rejected
     // actions definitely did not run; any other failure may have run and must not be retried blindly.
     static Result callFailure(Throwable error, Collection<String> secrets) {
-        if (error instanceof McpClient.UnsentException)
-            return new Result(false, false, false, "", McpClient.UnsentException.UNSENT_MESSAGE);
+        if (error instanceof McpClient.UnsentException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            if (message.isEmpty()) message = McpClient.UnsentException.UNSENT_MESSAGE;
+            return new Result(false, false, false, "", message);
+        }
         if (error instanceof McpClient.RejectedException) {
             String message = error.getMessage() == null ? "" : error.getMessage();
             message = McpServers.clean(McpServers.redact(message, secrets));
@@ -303,7 +307,11 @@ final class Routing {
 
     // The outcome message for a timed command call that failed, without Java exception text.
     static String timedFailureText(Throwable error, Collection<String> secrets) {
-        if (error instanceof McpClient.UnsentException) return McpClient.UnsentException.UNSENT_MESSAGE;
+        if (error instanceof McpClient.UnsentException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            return message.isEmpty() ? McpClient.UnsentException.UNSENT_MESSAGE : message;
+        }
         if (error instanceof McpClient.RejectedException) {
             String why = error.getMessage() == null ? "" : error.getMessage();
             why = McpServers.clean(McpServers.redact(why, secrets));

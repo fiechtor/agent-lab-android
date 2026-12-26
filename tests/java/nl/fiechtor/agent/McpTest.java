@@ -539,6 +539,16 @@ public class McpTest {
             equal(1, seen.size(), "the redirect is not followed with the token");
             check(refused(() -> McpClient.listTools(base + "/denied", headers(), 5000), "401").contains("401"), "says 401");
             try {
+                McpClient.callTool(base + "/denied", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "401 at initialize must throw");
+            } catch (McpClient.UnsentException expected) {
+                equal("The call was not sent: HTTP 401: the server rejected the token or headers.",
+                    expected.getMessage(), "initialize 401 explains the reached server");
+                check(!expected.retryable(), "initialize 401 is not retried");
+            } catch (Exception e) {
+                check(false, "expected UnsentException, got " + e);
+            }
+            try {
                 McpClient.callTool(base + "/reject-call", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
                 check(false, "HTTP 403 for the action is rejected");
             } catch (McpClient.RejectedException e) {
@@ -562,7 +572,8 @@ public class McpTest {
             McpClient.callTool(gone, headers(), "on", Collections.<String,Object>emptyMap(), 2000);
             check(false, "down server must fail");
         } catch (McpClient.UnsentException expected) {
-            check(true, "connect/initialize failure before action is UnsentException");
+            equal(McpClient.UnsentException.UNSENT_MESSAGE, expected.getMessage(), "connection failure keeps plain message");
+            check(expected.retryable(), "connection failure is retryable");
         } catch (Exception e) {
             check(false, "expected UnsentException, got " + e);
         }

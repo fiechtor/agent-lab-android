@@ -204,7 +204,8 @@ public class TimedCommandService extends Service {
                 callResult = McpClient.callTool(attempt.url, attempt.headers,
                     attempt.entry.tool, attempt.entry.args, timeout, remaining);
             } catch (McpClient.UnsentException e) {
-                retryable = true;
+                if (e.retryable()) retryable = true;
+                else failureCause = e;
             } catch (Exception e) {
                 failureCause = e;
             }
@@ -217,10 +218,11 @@ public class TimedCommandService extends Service {
                 return;
             }
             if (!retryable) {
-                boolean rejected = failureCause instanceof McpClient.RejectedException;
+                boolean definite = failureCause instanceof McpClient.RejectedException
+                    || failureCause instanceof McpClient.UnsentException;
                 String message = Routing.timedFailureText(failureCause, attempt.headers.values());
-                finish(mgr, store, id, rejected ? ChatModel.State.FAILED.name() : ChatModel.State.UNKNOWN.name(),
-                    message, System.currentTimeMillis(), !rejected, false);
+                finish(mgr, store, id, definite ? ChatModel.State.FAILED.name() : ChatModel.State.UNKNOWN.name(),
+                    message, System.currentTimeMillis(), !definite, false);
                 return;
             }
             try { store.clearInFlight(id); }

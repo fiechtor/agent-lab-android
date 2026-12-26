@@ -302,6 +302,14 @@ public class RoutingTest {
         String timedUnsent = Routing.timedFailureText(rawUnsent, Collections.<String>emptyList());
         check(timedUnsent.equals(McpClient.UnsentException.UNSENT_MESSAGE),
             "timed unsent failure is plain");
+        McpClient.UnsentException explained = new McpClient.UnsentException(
+            "The call was not sent: HTTP 401: the server rejected the token or headers.", rawUnsent);
+        check(Routing.callFailure(explained, Collections.<String>emptyList()).message
+            .equals("The call was not sent: HTTP 401: the server rejected the token or headers."),
+            "reached-server unsent keeps the explanation");
+        check(Routing.timedFailureText(explained, Collections.<String>emptyList())
+            .equals("The call was not sent: HTTP 401: the server rejected the token or headers."),
+            "timed reached-server unsent keeps the explanation");
         String timedRaw = Routing.timedFailureText(
             new java.io.IOException("unexpected end of stream on com.android.okhttp.Address@abc"),
             Collections.<String>emptyList());
