@@ -31,6 +31,7 @@ public class ChatTest {
     public static void main(String[] args) {
         live();
         history();
+        routed();
         System.out.println("ChatTest passed " + checks + " checks.");
     }
 
@@ -117,6 +118,86 @@ public class ChatTest {
         equal("a\nb\nc\nd\ne\nf\ng\nh", ChatModel.preview("a\nb\nc\nd\ne\nf\ng\nh\ni"), "eight lines at most");
         equal(600, ChatModel.preview(new String(new char[900]).replace('\0', 'x')).length(), "600 characters at most");
         equal(2, ChatModel.lines("a\nb\n"), "a final newline is not a line");
+    }
+
+    static void routed() {
+        ChatModel chat = model();
+        chat.owner("Explain this");
+        send(chat, "{'type':'message_start','message':{'role':'assistant','content':[]}}",
+            update("'type':'text_delta','contentIndex':0,'delta':'Working on it'"));
+        ChatModel.Item live = chat.openTurn();
+        // A routed command while the LLM reply is live does not settle that turn.
+        ChatModel.Item owner = chat.spokenOwner("turn on the kitchen light");
+        ChatModel.Item turn = chat.routedTurn();
+        ChatModel.Part call = chat.routedCall(turn, "route-1", "mcp__ha__intent__HassTurnOn",
+            map("name", "Kitchen light", "domain", Arrays.asList("light")));
+        chat.routedCall(turn, call, ChatModel.State.WAITING, "", "");
+        equal("Waiting for you · mcp__ha__intent__HassTurnOn", ChatModel.header(turn, true).text, "routed waiting header");
+        check(chat.openTurn() == live, "routed command leaves the live LLM turn");
+        chat.routedCall(turn, call, ChatModel.State.RUNNING, "", "");
+        equal("Running mcp__ha__intent__HassTurnOn · Kitchen light", ChatModel.header(turn, true).text, "routed running header");
+        chat.routedCall(turn, call, ChatModel.State.DONE, "Turned on Kitchen light.", "");
+        chat.routedAnswer(turn, "Turned on Kitchen light.");
+        equal("Routed · 1 step", ChatModel.header(turn, true).text, "routed done header");
+        equal("mcp__ha__intent__HassTurnOn:DONE", parts(turn.group()), "routed call in group");
+        equal("text:Turned on Kitchen light.", parts(turn.answer()), "routed result is the answer");
+        equal("turn on the kitchen light", owner.text, "spoken command shown as owner message");
+        equal("Working on it", chat.lastReplyText(), "routed owner and turn do not hide the live LLM reply");
+        chat.routeNotice("Routing spoken command…");
+        check(chat.hasRouteNotice() && chat.items.get(chat.items.size() - 1).text.contains("Routing"), "route progress notice shown");
+        check(chat.items.get(chat.items.size() - 1).progress, "route notice is muted progress, not an error card");
+        equal("Working on it", chat.lastReplyText(), "route progress notice does not hide the live LLM reply");
+        chat.clearRouteNotice();
+        check(!chat.hasRouteNotice(), "route progress notice cleared");
+        send(chat, "{'type':'agent_settled'}");
+        check(chat.openTurn() == null && !live.live, "LLM turn still settles later");
+
+        // Reopened session rebuilds the routed exchange from the saved custom message details.
+        ChatModel reopened = model();
+        List<Object> entries = new ArrayList<>();
+        entries.add(json("{'type':'message','id':'1','parentId':null,'message':{'role':'user','content':'hello'}}"));
+        entries.add(json("{'type':'message','id':'2','parentId':'1','message':{'role':'assistant','content':[{'type':'text','text':'hi'}]}}"));
+        entries.add(json("{'type':'custom_message','id':'3','parentId':'2','customType':'agentlab-route',"
+            + "'content':'Spoken command already carried out','display':false,'details':{'utterance':'dim the bedroom to 30',"
+            + "'calls':[{'callId':'route-2','tool':'mcp__ha__light__HassLightSet','args':{'name':'Bedroom light','brightness':30},"
+            + "'state':'DONE','output':'Set Bedroom light to 30%.','reason':''}],'answer':'Set Bedroom light to 30%.'}}"));
+        entries.add(json("{'type':'message','id':'4','parentId':'3','message':{'role':'user','content':'thanks'}}"));
+        reopened.history(entries, "4");
+        equal(5, reopened.items.size(), "two turns plus routed command and result and trailing owner");
+        ChatModel.Item restoredOwner = reopened.items.get(2);
+        ChatModel.Item restoredTurn = reopened.items.get(3);
+        equal("dim the bedroom to 30", restoredOwner.text, "routed command restored");
+        equal("Routed · 1 step", ChatModel.header(restoredTurn, true).text, "routed header restored");
+        equal("mcp__ha__light__HassLightSet:DONE", parts(restoredTurn.group()), "routed calls restored");
+        equal("text:Set Bedroom light to 30%.", parts(restoredTurn.answer()), "routed result restored");
+        equal("Bedroom light", restoredTurn.parts.get(0).args.get("name"), "arguments restored");
+
+        ChatModel stopped = model();
+        stopped.spokenOwner("turn on the fan");
+        ChatModel.Item stoppedTurn = stopped.routedTurn();
+        ChatModel.Part stoppedCall = stopped.routedCall(stoppedTurn, "r-stop", "mcp__ha__intent__HassTurnOn",
+            map("name", "Fan"));
+        stopped.routedCall(stoppedTurn, stoppedCall, ChatModel.State.NOT_RUN, Routing.NOT_RUN, Routing.NOT_RUN);
+        stopped.routedAnswer(stoppedTurn, Routing.NOT_RUN);
+        check(ChatModel.header(stoppedTurn, true).text.contains("1 not run"), "not-run restored call counted");
+        check(ChatModel.why(stoppedCall).contains("Not run"), "not-run reason shown");
+
+        ChatModel unknown = model();
+        unknown.spokenOwner("turn on the lights");
+        ChatModel.Item unknownTurn = unknown.routedTurn();
+        ChatModel.Part unknownCall = unknown.routedCall(unknownTurn, "r-unknown", "mcp__ha__intent__HassTurnOn",
+            map("name", "Kitchen light"));
+        unknown.routedCall(unknownTurn, unknownCall, ChatModel.State.UNKNOWN, Routing.UNKNOWN_OUTCOME, Routing.UNKNOWN_OUTCOME);
+        unknown.routedAnswer(unknownTurn, Routing.UNKNOWN_OUTCOME);
+        check(ChatModel.header(unknownTurn, true).text.contains("1 unknown"), "unknown outcome call counted");
+        check(ChatModel.header(unknownTurn, true).tone == ChatModel.Header.TROUBLE, "unknown outcome is trouble");
+        check(ChatModel.why(unknownCall).contains("check before repeating"), "unknown outcome reason shown");
+    }
+
+    static Map<String,Object> map(Object... pairs) {
+        LinkedHashMap<String,Object> m = new LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) m.put((String) pairs[i], pairs[i + 1]);
+        return m;
     }
 
     static void history() {

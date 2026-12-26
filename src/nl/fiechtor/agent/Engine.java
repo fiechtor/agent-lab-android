@@ -415,6 +415,8 @@ final class Engine {
                 copy("ask.js",ask);
                 File sessions=new File(agent,"sessions.js");
                 copy("sessions.js",sessions);
+                File route=new File(agent,"route.js");
+                copy("route.js",route);
                 boolean builder=Builder.isBuiltinId(cfg.profileId);
                 File builderExt=new File(agent,"builder.js");
                 if(builder)copy("builder.js",builderExt);
@@ -454,6 +456,7 @@ final class Engine {
                 cmd.add("-e");cmd.add(gate.getPath());
                 cmd.add("-e");cmd.add(ask.getPath());
                 cmd.add("-e");cmd.add(sessions.getPath());
+                cmd.add("-e");cmd.add(route.getPath());
                 if(builder){cmd.add("-e");cmd.add(builderExt.getPath());}
                 if(extensions!=null&&!extensions.copied.isEmpty()){
                     File extLoader=new File(agent,"extloader.js");

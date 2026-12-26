@@ -157,6 +157,11 @@ public class VoiceTest {
         check(!VoiceTurns.readsReply(true, true), "leaving stops reading");
         equal(VoiceTurns.View.FULL, VoiceTurns.expand(VoiceTurns.View.BAR), "bar expands to full screen");
         equal(VoiceTurns.View.BAR, VoiceTurns.showChat(VoiceTurns.View.FULL), "show chat returns to bar view");
+        check(VoiceTurns.keepsListeningOnRoutedResult(true, false, false, false), "listening cancels routed-result interruption");
+        check(VoiceTurns.keepsListeningOnRoutedResult(false, true, false, false), "pending listen cancels routed-result interruption");
+        check(VoiceTurns.keepsListeningOnRoutedResult(false, false, true, false), "permission wait cancels routed-result interruption");
+        check(VoiceTurns.keepsListeningOnRoutedResult(false, false, false, true), "model download cancels routed-result interruption");
+        check(!VoiceTurns.keepsListeningOnRoutedResult(false, false, false, false), "idle voice handles routed result normally");
         equal(VoiceTurns.Tap.STOP_LISTENING, VoiceTurns.onMicTap(VoiceTurns.State.LISTENING), "tap while listening stops");
         equal(VoiceTurns.Tap.INTERRUPT_AND_LISTEN, VoiceTurns.onMicTap(VoiceTurns.State.SPEAKING), "tap while speaking interrupts");
         equal(VoiceTurns.Tap.INTERRUPT_AND_LISTEN, VoiceTurns.onMicTap(VoiceTurns.State.THINKING), "tap while thinking interrupts");

@@ -24,6 +24,8 @@ final class Confirmations {
         final PhoneTargets.Target phoneTarget;
         // The engine's tool call this is about, so the chat can mark it; empty if unknown.
         String callId = "";
+        // True for a spoken routed command the app runs itself instead of the engine gate.
+        boolean routed;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
             this(id, tool, canonicalArgs, displayArgs, null, null, null);
         }
@@ -152,6 +154,40 @@ final class Confirmations {
         pending = null;
         if (request != null) responder.answer(request, false, why);
         while (!queue.isEmpty()) responder.answer(queue.poll(), false, why);
+    }
+
+
+    // Refuses pending/queued calls that are not routed spoken commands, keeping a routed
+    // confirmation (and any routed queue behind it) for its own answer.
+    void denyUnrouted(String reason) {
+        String why = reason == null || reason.isEmpty() ? DENY_REASON : reason;
+        if (pending != null && !pending.routed) {
+            Request request = pending;
+            pending = null;
+            responder.answer(request, false, why);
+        }
+        if (!queue.isEmpty()) {
+            ArrayDeque<Request> kept = new ArrayDeque<>();
+            for (Request request : queue) {
+                if (request.routed) kept.add(request);
+                else responder.answer(request, false, why);
+            }
+            queue.clear();
+            queue.addAll(kept);
+        }
+        drain();
+    }
+
+    // Drops pending calls that are not spoken routed calls; a routed call keeps waiting for its answer.
+    void clearUnrouted() {
+        if (pending != null && !pending.routed) pending = null;
+        if (!queue.isEmpty()) {
+            ArrayDeque<Request> kept = new ArrayDeque<>();
+            for (Request r : queue) if (r.routed) kept.add(r);
+            queue.clear();
+            queue.addAll(kept);
+        }
+        drain();
     }
 
     void clear() {

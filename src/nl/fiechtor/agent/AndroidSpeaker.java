@@ -2,6 +2,8 @@ package nl.fiechtor.agent;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Handler;
@@ -25,6 +27,9 @@ final class AndroidSpeaker implements VoiceIO.Output {
     private long utteranceSeq;
     private String currentUtterance;
     private VoiceIO.Input.SpeakDone currentDone;
+    private ToneGenerator chimeTone;
+    private VoiceIO.Input.SpeakDone chimeDone;
+    private Runnable chimeFinish;
 
     AndroidSpeaker(Context context) { app = context.getApplicationContext(); }
 
@@ -192,12 +197,50 @@ final class AndroidSpeaker implements VoiceIO.Output {
         if (result == TextToSpeech.ERROR) finishUtterance(currentUtterance, false);
     }
 
+    @Override public void chime(VoiceIO.Input.SpeakDone done) {
+        stopChime(false);
+        try {
+            chimeTone = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
+            chimeDone = done;
+            if (!chimeTone.startTone(ToneGenerator.TONE_PROP_BEEP, 160)) { finishChime(false); return; }
+            chimeFinish = () -> finishChime(true);
+            main.postDelayed(chimeFinish, 220);
+        } catch (RuntimeException e) { finishChime(false); }
+    }
+
+    private void finishChime(boolean ok) {
+        VoiceIO.Input.SpeakDone done = chimeDone;
+        chimeDone = null;
+        chimeFinish = null;
+        ToneGenerator tone = chimeTone;
+        chimeTone = null;
+        if (tone != null) {
+            try { tone.stopTone(); } catch (RuntimeException ignored) {}
+            try { tone.release(); } catch (RuntimeException ignored) {}
+        }
+        if (done != null) done.done(ok);
+    }
+
+    private void stopChime(boolean notify) {
+        VoiceIO.Input.SpeakDone done = chimeDone;
+        chimeDone = null;
+        if (chimeFinish != null) { main.removeCallbacks(chimeFinish); chimeFinish = null; }
+        ToneGenerator tone = chimeTone;
+        chimeTone = null;
+        if (tone != null) {
+            try { tone.stopTone(); } catch (RuntimeException ignored) {}
+            try { tone.release(); } catch (RuntimeException ignored) {}
+        }
+        if (notify && done != null) done.done(false);
+    }
+
     @Override public void stop() {
         pendingText = null;
         pendingDone = null;
         String id = currentUtterance;
         currentUtterance = null;
         currentDone = null;
+        stopChime(false);
         if (ready && tts != null) {
             try { tts.stop(); } catch (RuntimeException ignored) {}
         }

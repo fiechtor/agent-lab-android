@@ -120,6 +120,10 @@ final class SessionReader {
     static List<Entry> transcript(File file) {
         ArrayList<Entry> out = new ArrayList<>();
         for (Map<String,Object> entry : branch(file)) {
+            if ("custom_message".equals(entry.get("type")) && "agentlab-route".equals(entry.get("customType"))) {
+                routedEntries(entry.get("details"), out);
+                continue;
+            }
             if (!"message".equals(entry.get("type"))) continue;
             Object message = entry.get("message");
             if (message instanceof Map) {
@@ -128,6 +132,28 @@ final class SessionReader {
             }
         }
         return out;
+    }
+
+    // A saved spoken routed command: its owner message, one line per call and the result.
+    static void routedEntries(Object details, List<Entry> out) {
+        if (!(details instanceof Map)) return;
+        Map<?,?> map = (Map<?,?>) details;
+        Object utterance = map.get("utterance");
+        if (utterance instanceof String && !((String) utterance).trim().isEmpty())
+            out.add(new Entry("You", ((String) utterance).trim()));
+        Object calls = map.get("calls");
+        if (calls instanceof List) for (Object raw : (List<?>) calls) {
+            if (!(raw instanceof Map)) continue;
+            Map<?,?> call = (Map<?,?>) raw;
+            Object tool = call.get("tool");
+            if (!(tool instanceof String) || ((String) tool).isEmpty()) continue;
+            Object args = call.get("args");
+            String shown = args instanceof Map || args instanceof List ? Grants.canonical(args) : String.valueOf(args);
+            out.add(new Entry("Tool call", tool + " " + oneLine(shown, 300)));
+        }
+        Object answer = map.get("answer");
+        if (answer instanceof String && !((String) answer).trim().isEmpty())
+            out.add(new Entry("Assistant", ((String) answer).trim()));
     }
 
     private static String render(List<Entry> entries) {

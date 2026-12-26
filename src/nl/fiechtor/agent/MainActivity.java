@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     private long outboxPermissionToastAt;
     private VoiceController voice;
     private String pendingComposerText;
-    private boolean pendingWakeSpoken;
+    private boolean pendingWakeSpoken, pendingWakeRoute;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
@@ -121,6 +121,11 @@ public class MainActivity extends Activity {
             if(deleting||r==null)return;
             if(voice!=null)voice.onRunFinished(r);
             copyOutboxFor(r.profileId,true);
+        }
+        public void routedFinished(SessionRuntime r,String spoken,boolean handled){
+            if(deleting||r==null)return;
+            if(r==runtime&&voice!=null)voice.onRoutedFinished(r,spoken,handled);
+            if(r==runtime&&!settings){updateStatus();updateControls();renderChat();}
         }
     };
     @Override public void onCreate(Bundle b){
@@ -289,7 +294,7 @@ public class MainActivity extends Activity {
         clean.addCategory(Intent.CATEGORY_LAUNCHER);
         return clean;
     }
-    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;}
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;pendingWakeRoute=false;}
     private void deliverPendingWakePrompt(){
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
@@ -297,6 +302,7 @@ public class MainActivity extends Activity {
         if(delivery==Launch.Delivery.WAIT)return;
         String prompt=pendingWakePrompt;
         boolean spoken=pendingWakeSpoken;
+        boolean wakeSpoken=pendingWakeRoute;
         clearPendingWakePrompt();
         if(delivery==Launch.Delivery.FILL){
             if(runtime==r&&composer!=null&&composer.getText().length()==0){composer.setText(prompt);composer.setSelection(composer.getText().length());}
@@ -305,7 +311,9 @@ public class MainActivity extends Activity {
             return;
         }
         if(spoken&&voice!=null&&voice.isActive())voice.onTypedPrompt();
-        boolean waited=sessions.submitPrompt(r,prompt,spoken);
+        boolean routed=(spoken||wakeSpoken)&&sessions.routeSpokenIfEnabled(r,prompt,spoken);
+        boolean waited=false;
+        if(!routed) waited=sessions.submitPrompt(r,prompt,spoken);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
         if(!drainingPendingLaunches)drainPendingLaunches();
@@ -380,6 +388,7 @@ public class MainActivity extends Activity {
         if(request.prompt!=null){
             if(Launch.sendsPrompt(request)&&next!=null){
                 pendingWakeRuntime=next;pendingWakePrompt=request.prompt;pendingWakeSpoken=voiceLaunch;
+                pendingWakeRoute=request.source==Launch.Source.WAKE_ROUTER;
                 deliverPendingWakePrompt();
             }else if(composer!=null){
                 composer.setText(request.prompt);
@@ -496,6 +505,7 @@ public class MainActivity extends Activity {
         extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
         extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
         extra.put("routeSimpleCommands",profile.routeSimpleCommands?"1":"0");
+        extra.put("routeVoice",profile.routeVoice);
         return extra;
     }
     private File workspaceDir(Store.Profile p){return new File(profileDir(p),"workspace");}
@@ -1302,7 +1312,30 @@ public class MainActivity extends Activity {
         routeSwitch.setText("Route simple commands");routeSwitch.setTextColor(WHITE);routeSwitch.setTextSize(15);
         routeSwitch.setChecked(routeSimple[0]);
         routeSwitch.setOnCheckedChangeListener((v,on)->routeSimple[0]=on);
-        form.addView(routeSwitch);space(form,22);
+        form.addView(routeSwitch);space(form,8);
+        form.addView(text("Result feedback",13,MUTED,false));space(form,4);
+        final String[] routeVoice={existing==null?Store.ROUTE_SPEAK:Store.normalizeRouteVoice(existing.routeVoice)};
+        final String[] routeVoiceValues={Store.ROUTE_SPEAK,Store.ROUTE_CHIME,Store.ROUTE_SILENCE};
+        final String[] routeVoiceLabels={"Speak","Chime","Silence"};
+        final TextView[] routeVoiceChips=new TextView[routeVoiceValues.length];
+        final Runnable[] updateRouteVoice={null};
+        updateRouteVoice[0]=()->{
+            for(int i=0;i<routeVoiceChips.length;i++){
+                boolean on=routeVoiceValues[i].equals(routeVoice[0]);
+                routeVoiceChips[i].setBackground(shape(on?GREEN:PANEL,on?0:LINE,9));
+                routeVoiceChips[i].setTextColor(on?INK:WHITE);
+            }
+        };
+        LinearLayout routeRow=row();
+        for(int i=0;i<routeVoiceValues.length;i++){
+            final int idx=i;
+            TextView chip=button(routeVoiceLabels[i],false,()->{routeVoice[0]=routeVoiceValues[idx];updateRouteVoice[0].run();});
+            chip.setTextSize(12);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);if(i>0)lp.leftMargin=dp(6);
+            routeVoiceChips[i]=chip;routeRow.addView(chip,lp);
+        }
+        updateRouteVoice[0].run();
+        form.addView(routeRow);space(form,22);
         form.addView(text("Tools",14,WHITE,true));space(form,4);
         form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
         if(builtin){
@@ -1349,6 +1382,7 @@ public class MainActivity extends Activity {
                     saved=existing;
                 }
                 store.setRouteSimpleCommands(saved.id,routeSimple[0]);
+                store.setRouteVoice(saved.id,routeVoice[0]);
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
                 scheduleShortcuts();
@@ -1528,7 +1562,7 @@ public class MainActivity extends Activity {
                 store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),
                     Store.savedThinking(item.extra("thinking"),item.extra("schema")),
                     item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"),
-                    "1".equals(item.extra("routeSimpleCommands")));
+                    "1".equals(item.extra("routeSimpleCommands")),item.extra("routeVoice"));
             }catch(Exception ex){
                 // Put the files back so a failed record write does not orphan them.
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}
@@ -1958,15 +1992,18 @@ public class MainActivity extends Activity {
             openCurrentSelection();
             if(runtime==null)return false;
         }
-        if(!runtime.ready||runtime.running||runtime.queued)return false;
+        if(!runtime.ready)return false;
         if(chatViews!=null)chatViews.follow();
-        boolean waited=sessions.submitPrompt(runtime,text,true);
+        boolean routed=sessions.routeSpokenIfEnabled(runtime,text,true);
+        if(!routed&&(runtime.running||runtime.queued))return false;
+        boolean waited=false;
+        if(!routed) waited=sessions.submitPrompt(runtime,text,true);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
         return true;
     }
     private void stopReplyForVoice(){
-        if(runtime!=null&&!runtime.closed)sessions.stop(runtime);
+        if(runtime!=null&&!runtime.closed)sessions.interruptReply(runtime);
         updateStatus();updateControls();updateBanner();
     }
     private String confirmationTitle(Confirmations.Request g){

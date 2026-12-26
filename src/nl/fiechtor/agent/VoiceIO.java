@@ -29,6 +29,7 @@ interface VoiceIO {
         void setEngine(String engine);
         void setLanguageVoice(String language, String voiceName);
         void speak(String text, Input.SpeakDone done);
+        void chime(Input.SpeakDone done);
         void stop();
         void shutdown();
         List<String> voices(String language);

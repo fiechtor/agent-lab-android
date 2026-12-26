@@ -19,9 +19,55 @@ final class RoutingUi {
         form.addView(app.text("App-wide decision and extraction models on the provider's /decisions endpoint. Spoken commands use them when a profile turns routing on.",
             13, app.MUTED, false));
         app.space(form, 10);
+        homeAssistantCard(form);
+        app.space(form, 8);
         modelCard(form, true);
         app.space(form, 8);
         modelCard(form, false);
+    }
+
+
+    private void homeAssistantCard(LinearLayout form) {
+        LinearLayout card = app.card();
+        card.setClickable(false);
+        card.addView(app.text("Home Assistant", 15, app.WHITE, true));
+        app.space(card, 4);
+        card.addView(app.text("The app-wide MCP server that is Home Assistant. A profile must also pick it and grant each tool a routed command uses; reading device names uses no grant.",
+            12, app.MUTED, false));
+        app.space(card, 8);
+        final McpServers.Server current = app.store.homeAssistantServer();
+        TextView pick = app.button("Server · " + (current == null ? "None" : current.name), false, this::pickHomeAssistant);
+        card.addView(pick);
+        if (app.store.mcpServers.isEmpty()) {
+            app.space(card, 4);
+            card.addView(app.text("Add an MCP server first.", 12, app.MUTED, false));
+        }
+        form.addView(card);
+    }
+
+    private void pickHomeAssistant() {
+        if (app.store.mcpServers.isEmpty()) { app.toast("Add an MCP server first"); return; }
+        final List<McpServers.Server> list = new ArrayList<>(app.store.mcpServers);
+        String[] labels = new String[list.size() + 1];
+        labels[0] = "None";
+        int selected = 0;
+        for (int i = 0; i < list.size(); i++) {
+            McpServers.Server s = list.get(i);
+            labels[i + 1] = s.name + (s.id.equals(app.store.homeAssistantServerId) ? " · selected" : "");
+            if (s.id.equals(app.store.homeAssistantServerId)) selected = i + 1;
+        }
+        new AlertDialog.Builder(app).setTitle("Home Assistant server")
+            .setSingleChoiceItems(labels, selected, (d, which) -> {
+                d.dismiss();
+                try {
+                    app.store.setHomeAssistantServer(which == 0 ? "" : list.get(which - 1).id);
+                } catch (Exception ex) {
+                    app.alert("Routing error", ex.getMessage());
+                    return;
+                }
+                app.showSettings();
+            })
+            .setNegativeButton("Cancel", null).show();
     }
 
     private void modelCard(LinearLayout form, final boolean decision) {

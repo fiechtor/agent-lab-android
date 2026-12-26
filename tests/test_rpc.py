@@ -22,6 +22,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         auth_headers.append(self.headers.get("Authorization"))
         if self.headers.get("Authorization")!="Bearer dummy":
             self.send_response(401);self.send_header("Content-Type","application/json");self.end_headers();self.wfile.write(b'{"error":{"message":"Invalid API key","type":"invalid_request_error","code":"invalid_api_key"}}');return
+        if script.get("delay"): time.sleep(script["delay"])
         self.send_response(200);self.send_header("Content-Type","text/event-stream");self.end_headers()
         def chunk(delta,finish=None):
             data={"id":"chatcmpl-test","object":"chat.completion.chunk","created":int(time.time()),"model":"test-model","choices":[{"index":0,"delta":delta,"finish_reason":finish}]}
@@ -73,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Flags mirror Engine.start: gate loaded with -e, only granted tools exposed, --no-mcp.
     cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
          "--no-extensions","--tools","read","--no-mcp","--no-skills","--no-prompt-templates",
-         "-e",str(root/"assets/gate.js"),"--system-prompt","Read note.txt when asked.","--append-system-prompt","MOBILE-VOICE-RULES"]
+         "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),"--system-prompt","Read note.txt when asked.","--append-system-prompt","MOBILE-VOICE-RULES"]
     proc=subprocess.Popen(cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
     events=queue.Queue()
     def collect():
@@ -128,6 +129,151 @@ with tempfile.TemporaryDirectory() as tmp:
         print("PASS: real Pi-Bolt boot, gate ready handshake, only read exposed, gate confirms and blocks with reason, tool result returned, second provider turn, streamed reply and agent_settled.")
         print("Gate requests:",json.dumps(gate_requests))
     finally: proc.terminate();proc.wait(timeout=10)
+
+    # Routed context extension command: /agentlab-route appends a hidden custom message for
+    # the next model request without starting a turn, including while a reply is streaming.
+    script["delay"]=0.4
+    script["text"]="Said: "
+    route_text="ROUTED-SMOKE-MARKER-912"
+    route_payload=json.dumps({"context":"Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: "+route_text,
+        "details":{"utterance":route_text,"calls":[{"tool":"mcp__ha__on","args":{"name":"lamp"},"result":"Turned on lamp"}]}})
+    route_cmd=[str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    calls.clear()
+    route_proc=subprocess.Popen(route_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    route_events=queue.Queue()
+    def collect_route():
+        for l in route_proc.stdout:
+            try: route_events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        route_events.put(None)
+    threading.Thread(target=collect_route,daemon=True).start()
+    def send_route(x):
+        route_proc.stdin.write(json.dumps(x)+"\n");route_proc.stdin.flush()
+    route_seen=[]
+    def until_route(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=route_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+route_proc.stderr.read())
+            route_seen.append(e)
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_route({"id":"boot","type":"get_state"})
+        until_route(lambda e:e.get("id")=="boot")
+        # Idle route record appends without starting a model turn.
+        send_route({"id":"r0","type":"prompt","message":"/agentlab-route "+route_payload})
+        response=until_route(lambda e:e.get("id")=="r0")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        assert len(calls)==0,calls
+        # While a reply is streaming, the route record is still appended after the turn.
+        send_route({"id":"p1","type":"prompt","message":"Say something."})
+        time.sleep(0.05)
+        send_route({"id":"r1","type":"prompt","message":"/agentlab-route "+route_payload})
+        response=until_route(lambda e:e.get("id")=="r1")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        until_route(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1,("route command must not start a model turn",len(calls))
+        send_route({"id":"entries","type":"get_entries"})
+        entries=until_route(lambda e:e.get("id")=="entries")["data"]["entries"]
+        custom=[e for e in entries if e.get("type")=="custom_message"
+            and e.get("customType")=="agentlab-route"]
+        assert len(custom)>=2,entries
+        assert route_text in custom[-1]["content"] and custom[-1]["display"] is False and route_text in json.dumps(custom[-1]),custom[-1]
+        # The next prompt sends the custom message to the provider as user-role context.
+        send_route({"id":"p2","type":"prompt","message":"What did I say?"})
+        until_route(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==2,len(calls)
+        assert route_text in json.dumps(calls[-1]["messages"]),calls[-1]
+        print("PASS: /agentlab-route appends hidden custom context without a turn, including while streaming, and sends it to the next prompt.")
+    finally:
+        script["delay"]=0
+        route_proc.terminate();route_proc.wait(timeout=10)
+
+    # Session-file persistence: with an existing Pi session file /agentlab-route writes the
+    # custom message to disk; an app-materialized routed-only session (header + custom_message)
+    # resumes, sends that context to the provider, and appends later messages to the same file.
+    route_session_dir=path/"route-sessions"
+    route_session_dir.mkdir()
+    session_script_text="SESSION-ROUTE-MARKER-773"
+    session_context="Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: "+session_script_text
+    session_payload=json.dumps({"context":session_context,
+        "details":{"utterance":session_script_text,"calls":[],"answer":"Turned on Kitchen light."}})
+    session_cmd=[str(executable),"--mode","rpc","--provider","lab","--model","test-model",
+        "--session-dir",str(route_session_dir),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    calls.clear()
+    proc=subprocess.Popen(session_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    def collect():
+        for l in proc.stdout:
+            try: events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        events.put(None)
+    threading.Thread(target=collect,daemon=True).start()
+    def send_session(x): proc.stdin.write(json.dumps(x)+"\n"); proc.stdin.flush()
+    def wait_session(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_session({"id":"boot","type":"get_state"})
+        state=wait_session(lambda e:e.get("id")=="boot")["data"]
+        session_file=pathlib.Path(state["sessionFile"])
+        send_session({"id":"p1","type":"prompt","message":"Say hello."})
+        wait_session(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1 and session_file.is_file(),(calls,session_file,list(route_session_dir.glob("*")))
+        send_session({"id":"r0","type":"prompt","message":"/agentlab-route "+session_payload})
+        response=wait_session(lambda e:e.get("id")=="r0")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        saved=session_file.read_text()
+        assert "agentlab-route" in saved and session_script_text in saved, saved[-1000:]
+        print("PASS: /agentlab-route persists its custom message in an existing Pi session file.")
+    finally:
+        proc.terminate();proc.wait(timeout=10)
+
+    # Materialized routed-only session format (RouteSessions.java writes this shape).
+    routed_file=route_session_dir/"2026-12-26T00-00-00-000Z_routed-only.jsonl"
+    routed_id="routed-only"
+    routed_marker="MATERIALIZED-ROUTED-MARKER-551"
+    routed_context="Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: \""+routed_marker+"\""
+    import datetime
+    stamp="2026-12-26T00:00:00.000Z"
+    header={"type":"session","version":3,"id":routed_id,"timestamp":stamp,"cwd":str(path)}
+    custom={"type":"custom_message","customType":"agentlab-route","content":routed_context,"display":False,
+        "details":{"utterance":routed_marker,"calls":[],"answer":"Turned on Kitchen light."},
+        "id":"c0ffee01","parentId":None,"timestamp":stamp}
+    routed_file.write_text(json.dumps(header)+"\n"+json.dumps(custom)+"\n")
+    calls.clear()
+    resume_cmd=[str(executable),"--mode","rpc","--provider","lab","--model","test-model",
+        "--session-dir",str(route_session_dir),"--session",str(routed_file),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    proc=subprocess.Popen(resume_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    threading.Thread(target=collect,daemon=True).start()
+    try:
+        send_session({"id":"boot","type":"get_state"})
+        wait_session(lambda e:e.get("id")=="boot")
+        send_session({"id":"p1","type":"prompt","message":"What did I say?"})
+        wait_session(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1,routed_file.read_text()
+        assert routed_marker in json.dumps(calls[-1]["messages"]),calls[-1]["messages"]
+        lines=[json.loads(x) for x in routed_file.read_text().splitlines() if x.strip()]
+        assert lines[0]==header and any(x.get("customType")=="agentlab-route" for x in lines),lines
+        assert any(x.get("type")=="message" and x.get("message",{}).get("role")=="user" for x in lines),lines
+        print("PASS: an app-materialized routed-only Pi session resumes, reaches the model and appends a normal turn.")
+    finally:
+        proc.terminate();proc.wait(timeout=10)
 
     # Saved sessions: a run without --no-session writes a session file, and --continue resumes it.
     session_dir=path/"sessions"

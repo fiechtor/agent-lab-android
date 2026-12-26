@@ -307,6 +307,20 @@ public class PhoneToolsTest {
         check(answers.size() == 2 && !answers.get(0).allow && !answers.get(1).allow && !c.hasPending(), "stop refuses every waiting call");
 
         c = confirmations();
+        c.enqueue(run("u1", "phone_delete_file", map("path", "/sdcard/a")), p, "/w", "/h", 60);
+        Confirmations.Request routedAsk = run("u2", "phone_delete_file", map("path", "/sdcard/b"));
+        routedAsk.routed = true;
+        c.enqueue(routedAsk, p, "/w", "/h", 60);
+        check(c.hasPending() && c.pending().id.equals("u1"), "LLM confirmation waits before routed one");
+        c.denyUnrouted("stopped reply");
+        check(answers.size() == 1 && !answers.get(0).allow && answers.get(0).id.equals("u1"),
+            "voice interrupt refuses only the LLM confirmation");
+        check(c.hasPending() && c.pending().id.equals("u2"), "routed confirmation survives a voice interrupt");
+        c.denyAll("stopped");
+        check(answers.size() == 2 && !answers.get(1).allow && answers.get(1).id.equals("u2") && !c.hasPending(),
+            "explicit stop refuses the routed confirmation too");
+
+        c = confirmations();
         Store.Profile both = profile("phone_delete_file", "ask", "phone_read_file", "allow", "read", "allow");
         c.enqueue(run("q1", "phone_delete_file", map("path", "/sdcard/a")), both, "/w", "/h", 60);
         c.enqueue(run("q2", "phone_read_file", map("path", "/sdcard/a")), both, "/w", "/h", 60);

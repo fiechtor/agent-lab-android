@@ -448,20 +448,36 @@ public class McpTest {
             String method = message == null ? exchange.getRequestMethod() : String.valueOf(message.get("method"));
             seen.add(method + " " + exchange.getRequestHeaders().getFirst("Authorization") + " "
                 + exchange.getRequestHeaders().getFirst("Mcp-Session-Id"));
-            if (path.equals("/redirect")) {
+            if (path.equals("/slow")) {
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+            }
+            if (path.equals("/slowcall") && method.equals("tools/call")) {
+                try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
+            }
+            if (path.equals("/redirect") || (path.equals("/redirect-action") && method.equals("tools/call"))) {
                 exchange.getResponseHeaders().add("Location", "/mcp");
                 exchange.sendResponseHeaders(307, -1);
-            } else if (path.equals("/denied")) exchange.sendResponseHeaders(401, -1);
+            } else if (path.equals("/denied") || (path.equals("/denied-action") && method.equals("tools/call")))
+                exchange.sendResponseHeaders(401, -1);
             else if (method.equals("notifications/initialized") || method.equals("DELETE")) exchange.sendResponseHeaders(202, -1);
             else {
                 Object id = message.get("id");
                 boolean sse = path.equals("/sse");
                 String result;
                 if (method.equals("initialize")) result = "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}";
+                else if (method.equals("tools/call")) {
+                    Map<?,?> params = (Map<?,?>) message.get("params");
+                    String tool = String.valueOf(params.get("name"));
+                    if (tool.equals("fail")) result = "{\"content\":[{\"type\":\"text\",\"text\":\"Call failed\"}],\"isError\":true}";
+                    else if (tool.equals("boom")) result = null;
+                    else result = "{\"content\":[{\"type\":\"text\",\"text\":\"Called " + tool + "\"}],\"isError\":false}";
+                }
                 else if (((Map<?,?>) message.get("params")).get("cursor") == null)
                     result = "{\"tools\":[{\"name\":\"on\",\"description\":\"Turn on\",\"inputSchema\":{}}],\"nextCursor\":\"2\"}";
                 else result = "{\"tools\":[{\"name\":\"off\"}]}";
-                String answer = "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}";
+                String answer = result == null
+                    ? "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":{\"code\":-32601,\"message\":\"No such tool\"}}"
+                    : "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + result + "}";
                 if (sse) answer = ": hello\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\r\n\r\ndata: " + answer + "\r\n\r\n";
                 exchange.getResponseHeaders().add("Content-Type", sse ? "text/event-stream" : "application/json");
                 exchange.getResponseHeaders().add("Mcp-Session-Id", "s-1");
@@ -485,6 +501,36 @@ public class McpTest {
                 equal("DELETE Bearer t s-1", seen.get(seen.size() - 1), "session ended");
             }
             seen.clear();
+            McpClient.CallResult called = McpClient.callTool(base + "/mcp", headers("Authorization", "Bearer t"),
+                "intent__HassTurnOn", Collections.<String,Object>singletonMap("name", "Kitchen light"), 5000);
+            check(!called.isError && "Called intent__HassTurnOn".equals(called.text), "tool result text");
+            equal("initialize Bearer t null", seen.get(0), "call initializes first");
+            equal("tools/call Bearer t s-1", seen.get(2), "tool called with session");
+            McpClient.CallResult failed = McpClient.callTool(base + "/mcp", headers(), "fail", Collections.<String,Object>emptyMap(), 5000);
+            check(failed.isError && failed.text.equals("Call failed"), "error result kept");
+            String refusedBoom = refused(() -> McpClient.callTool(base + "/mcp", headers(), "boom",
+                Collections.<String,Object>emptyMap(), 5000), "json-rpc error fails");
+            check(refusedBoom.contains("No such tool"), "says the server error");
+            try {
+                McpClient.callTool(base + "/mcp", headers(), "boom", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "json-rpc error must throw");
+            } catch (McpClient.RejectedException expected) {
+                check(expected.getMessage().contains("No such tool"), "JSON-RPC action error is RejectedException");
+            }
+            try {
+                McpClient.callTool(base + "/redirect-action", headers("Authorization", "Bearer t"), "on",
+                    Collections.<String,Object>emptyMap(), 5000);
+                check(false, "redirect must throw");
+            } catch (McpClient.RejectedException expected) {
+                check(expected.getMessage().contains("redirects"), "redirect action is RejectedException");
+            }
+            try {
+                McpClient.callTool(base + "/denied-action", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "denied action must throw");
+            } catch (McpClient.RejectedException expected) {
+                check(expected.getMessage().contains("401"), "HTTP 401 action is RejectedException");
+            }
+            seen.clear();
             refused(() -> McpClient.listTools(base + "/redirect", headers("Authorization", "Bearer t"), 5000), "redirect refused");
             equal(1, seen.size(), "the redirect is not followed with the token");
             check(refused(() -> McpClient.listTools(base + "/denied", headers(), 5000), "401").contains("401"), "says 401");
@@ -492,5 +538,11 @@ public class McpTest {
         int port = server.getAddress().getPort();
         String gone = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port + "/mcp";
         refused(() -> McpClient.listTools(gone, headers(), 2000), "a server that is down fails");
+        try {
+            McpClient.callTool(gone, headers(), "on", Collections.<String,Object>emptyMap(), 2000);
+            check(false, "down server must fail");
+        } catch (McpClient.UnsentException expected) {
+            check(true, "connect/initialize failure before action is UnsentException");
+        }
     }
 }
