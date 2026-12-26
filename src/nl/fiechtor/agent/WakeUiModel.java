@@ -1,7 +1,6 @@
 package nl.fiechtor.agent;
 
 import java.util.*;
-import java.util.regex.*;
 
 // Pure formatting and decisions for the wake word settings UI. Android views in WakeUi
 // only render these labels, permission explanations and evaluation summaries.
@@ -96,10 +95,15 @@ final class WakeUiModel {
             + (profile.eligible() ? "" : " · needs 2 positives");
     }
 
-    static String averageLatencyNote(boolean anyLatency, double avgVerifyMs, double avgTemplateMs) {
-        if (!anyLatency) return "Average latency: not reported by the evaluation controller.";
-        return "Average latency · verifier " + String.format(Locale.US, "%.1f", avgVerifyMs)
-            + " ms · template " + String.format(Locale.US, "%.1f", avgTemplateMs) + " ms";
+    static String averageLatencyNote(WakeEvalStats stats) {
+        if (stats == null || (stats.verifyCount == 0 && stats.templateCount == 0))
+            return "Average latency: not measured yet.";
+        return "Average latency · verify " + averageMs(stats.verifyCount, stats.avgVerifyMs())
+            + " · template " + averageMs(stats.templateCount, stats.avgTemplateMs());
+    }
+
+    private static String averageMs(int count, double average) {
+        return count == 0 ? "not measured" : String.format(Locale.US, "%.1f ms", average);
     }
 
     static String voiceProfileLine(int samples, boolean ready) {
@@ -238,22 +242,23 @@ final class WakeUiModel {
 
     enum EvalStageState { MATCHED, MISSED, TRIGGERED, NONE, ACCEPTED, REJECTED, NOT_RUN }
 
-    static final class EvalOutcome {
+    static final class EvalResult {
         final boolean actualPositive;
         final String speaker;
         final boolean baselineHit, candidateHit, verifierRan, verifierAccepted, templateOnlyHit, personalizedHit;
         final int speechMs;
-        final String message, baselineDetail, candidateDetail, verifierDetail, templateDetail;
-        EvalOutcome(boolean actualPositive, String speaker, boolean baselineHit, boolean candidateHit,
+        final double verifyMs, templateMs;
+        final String baselineDetail, candidateDetail, verifierDetail, templateDetail;
+        EvalResult(boolean actualPositive, String speaker, boolean baselineHit, boolean candidateHit,
                 boolean verifierRan, boolean verifierAccepted, boolean templateOnlyHit, boolean personalizedHit,
-                int speechMs, String message, String baselineDetail, String candidateDetail,
+                int speechMs, double verifyMs, double templateMs, String baselineDetail, String candidateDetail,
                 String verifierDetail, String templateDetail) {
             this.actualPositive = actualPositive;
             this.speaker = "other".equals(speaker) ? "other" : "self";
             this.baselineHit = baselineHit; this.candidateHit = candidateHit;
             this.verifierRan = verifierRan; this.verifierAccepted = verifierAccepted;
             this.templateOnlyHit = templateOnlyHit; this.personalizedHit = personalizedHit;
-            this.speechMs = speechMs; this.message = message == null ? "" : message;
+            this.speechMs = speechMs; this.verifyMs = verifyMs; this.templateMs = templateMs;
             this.baselineDetail = baselineDetail == null ? "" : baselineDetail;
             this.candidateDetail = candidateDetail == null ? "" : candidateDetail;
             this.verifierDetail = verifierDetail == null ? "" : verifierDetail;
@@ -273,103 +278,99 @@ final class WakeUiModel {
         }
     }
 
-    // Parses the summary produced by WakePersonalization.evaluate. Missing/malformed parts
-    // fail closed to missed/rejected so the result card never overstates a hit.
-    static EvalOutcome parseEval(String message, boolean actualPositive, String speaker) {
-        String text = message == null ? "" : message;
-        String head = text;
-        int first = text.indexOf(" · ");
-        if (first >= 0) head = text.substring(0, first);
-        String headTrim = head.trim();
-        boolean hit = actualPositive ? headTrim.startsWith("TP") : headTrim.startsWith("FP");
-        int bIdx = text.indexOf(" · baseline ");
-        int cIdx = text.indexOf(" · candidate ");
-        int vIdx = text.indexOf(" · verifier ");
-        int tIdx = text.indexOf(" · template ");
-        int msIdx = -1;
-        Matcher msMatcher = Pattern.compile(" · (\\d+) ms(?: · |$)").matcher(text);
-        while (msMatcher.find()) msIdx = msMatcher.start();
-        String baselineDetail = section(text, bIdx, " · baseline ", cIdx, vIdx, tIdx, msIdx);
-        String candidateDetail = section(text, cIdx, " · candidate ", vIdx, tIdx, msIdx, -1);
-        String verifierDetail = section(text, vIdx, " · verifier ", tIdx, msIdx, -1, -1);
-        String templateDetail = section(text, tIdx, " · template ", msIdx, -1, -1, -1);
-        boolean baselineHit = baselineDetail.equals("matched");
-        boolean candidateHit = candidateDetail.equals("triggered");
-        boolean verifierRan = !verifierDetail.isEmpty() && !verifierDetail.startsWith("Not run");
-        boolean verifierAccepted = verifierDetail.startsWith("Accepted");
-        boolean templateHit = templateDetail.startsWith("Accepted");
-        int speechMs = 0;
-        if (msIdx >= 0) {
-            String tail = text.substring(msIdx + 3);
-            int space = tail.indexOf(' ');
-            if (space > 0) try { speechMs = Integer.parseInt(tail.substring(0, space)); }
-            catch (NumberFormatException ignored) { speechMs = 0; }
-        }
-        return new EvalOutcome(actualPositive, speaker, baselineHit, candidateHit, verifierRan, verifierAccepted,
-            templateHit, hit, speechMs, text, baselineDetail, candidateDetail, verifierDetail, templateDetail);
+    // Reads the structured last-result JSON from WakePersonalization.lastResultJson(). Bad or
+    // missing fields return null so the card can never overstate a hit.
+    static EvalResult parseResult(String json) {
+        Map<String,Object> map = Json.object(json);
+        if (map == null) return null;
+        Object positive = map.get("positive");
+        Object baseline = map.get("baselineHit");
+        Object candidate = map.get("candidateHit");
+        Object verifierRan = map.get("verifierRan");
+        Object verifierAccepted = map.get("verifierAccepted");
+        Object templateOnly = map.get("templateOnlyHit");
+        Object personalized = map.get("personalizedHit");
+        if (!(positive instanceof Boolean) || !(baseline instanceof Boolean)
+                || !(candidate instanceof Boolean) || !(verifierRan instanceof Boolean)
+                || !(verifierAccepted instanceof Boolean) || !(templateOnly instanceof Boolean)
+                || !(personalized instanceof Boolean)) return null;
+        String speaker = map.get("speaker") instanceof String ? (String) map.get("speaker") : "self";
+        return new EvalResult(Boolean.TRUE.equals(positive), speaker,
+            Boolean.TRUE.equals(baseline), Boolean.TRUE.equals(candidate),
+            Boolean.TRUE.equals(verifierRan), Boolean.TRUE.equals(verifierAccepted),
+            Boolean.TRUE.equals(templateOnly), Boolean.TRUE.equals(personalized),
+            intValue(map.get("speechMs")), doubleValue(map.get("verifyMs"), -1.0),
+            doubleValue(map.get("templateMs"), -1.0), stringValue(map.get("baselineDetail")),
+            stringValue(map.get("candidateDetail")), stringValue(map.get("verifierDetail")),
+            stringValue(map.get("templateDetail")));
     }
 
-    private static String section(String text, int start, String marker, int bound1, int bound2, int bound3, int bound4) {
-        if (start < 0) return "";
-        int from = start + marker.length();
-        int to = text.length();
-        for (int b : new int[]{bound1, bound2, bound3, bound4}) if (b > from && b < to) to = b;
-        return text.substring(from, to).trim();
+    private static String stringValue(Object value) {
+        return value instanceof String ? (String) value : "";
     }
 
-    static final class Counts {
-        int tp, fp, fn, tn;
-        void add(boolean positive, boolean hit) {
-            if (positive) { if (hit) tp++; else fn++; }
-            else { if (hit) fp++; else tn++; }
-        }
-        int total() { return tp + fp + fn + tn; }
-        String text() { return "TP " + tp + " · FP " + fp + " · FN " + fn + " · TN " + tn; }
+    private static int intValue(Object value) {
+        return value instanceof Number ? ((Number) value).intValue() : 0;
     }
 
-    static final class EvalTotals {
-        final Counts baselineSelf = new Counts(), baselineOther = new Counts();
-        final Counts personalizedSelf = new Counts(), personalizedOther = new Counts();
-        final Counts templateSelf = new Counts(), templateOther = new Counts();
-        int samplesSelf, samplesOther;
-        double verifyMsTotal, templateMsTotal;
-        int verifyCount, templateCount;
+    private static double doubleValue(Object value, double fallback) {
+        return value instanceof Number ? ((Number) value).doubleValue() : fallback;
+    }
 
-        void reset() {
-            baselineSelf.tp = baselineSelf.fp = baselineSelf.fn = baselineSelf.tn = 0;
-            baselineOther.tp = baselineOther.fp = baselineOther.fn = baselineOther.tn = 0;
-            personalizedSelf.tp = personalizedSelf.fp = personalizedSelf.fn = personalizedSelf.tn = 0;
-            personalizedOther.tp = personalizedOther.fp = personalizedOther.fn = personalizedOther.tn = 0;
-            templateSelf.tp = templateSelf.fp = templateSelf.fn = templateSelf.tn = 0;
-            templateOther.tp = templateOther.fp = templateOther.fn = templateOther.tn = 0;
-            samplesSelf = samplesOther = verifyCount = templateCount = 0;
-            verifyMsTotal = templateMsTotal = 0;
-        }
+    static String evalResultCard(String json) {
+        EvalResult result = parseResult(json);
+        return result == null ? null : resultCard(result);
+    }
 
-        void add(EvalOutcome o) {
-            if (o == null) return;
-            boolean other = "other".equals(o.speaker);
-            if (other) samplesOther++; else samplesSelf++;
-            (other ? baselineOther : baselineSelf).add(o.actualPositive, o.baselineHit);
-            (other ? personalizedOther : personalizedSelf).add(o.actualPositive, o.personalizedHit);
-            (other ? templateOther : templateSelf).add(o.actualPositive, o.templateOnlyHit);
+    static String resultCard(EvalResult o) {
+        if (o == null) return "";
+        StringBuilder b = new StringBuilder(o.headline());
+        b.append(" · ").append(o.actualPositive ? "Wake phrase" : "Not wake phrase")
+            .append(" · ").append("other".equals(o.speaker) ? "Different speaker" : "Same speaker")
+            .append(" · speech ").append(o.speechMs).append(" ms");
+        if (o.verifyMs >= 0 || o.templateMs >= 0) {
+            b.append(" · verify ").append(latencyValue(o.verifyMs))
+                .append(" · template ").append(latencyValue(o.templateMs));
         }
+        b.append("\n");
+        b.append(WakeUiModel.evalStageLabel("Baseline keyword", o.baselineState()))
+            .append(o.baselineDetail.isEmpty() ? "" : " — " + o.baselineDetail).append("\n");
+        b.append(WakeUiModel.evalStageLabel("Keyword candidate", o.candidateState()))
+            .append(o.candidateDetail.isEmpty() ? "" : " — " + o.candidateDetail).append("\n");
+        b.append(WakeUiModel.evalStageLabel("Template verifier", o.verifierState()))
+            .append(o.verifierDetail.isEmpty() ? "" : " — " + o.verifierDetail).append("\n");
+        b.append(WakeUiModel.evalStageLabel("Template fallback", o.templateState()))
+            .append(o.templateDetail.isEmpty() ? "" : " — " + o.templateDetail);
+        return b.toString();
+    }
 
-        String line(String label, Counts c) { return label + " · " + c.text(); }
-        String tableText() {
-            StringBuilder b = new StringBuilder();
-            b.append("Same speaker (").append(samplesSelf).append(" clips)\n");
-            b.append(" Baseline: ").append(baselineSelf.text()).append("\n");
-            b.append(" Personalized: ").append(personalizedSelf.text()).append("\n");
-            b.append(" Template-only: ").append(templateSelf.text());
-            if (samplesOther > 0) {
-                b.append("\nDifferent speaker (").append(samplesOther).append(" clips)\n");
-                b.append(" Baseline: ").append(baselineOther.text()).append("\n");
-                b.append(" Personalized: ").append(personalizedOther.text()).append("\n");
-                b.append(" Template-only: ").append(templateOther.text());
-            }
-            return b.toString();
+    private static String latencyValue(double ms) {
+        return ms < 0 ? "not run" : String.format(Locale.US, "%.1f ms", ms);
+    }
+
+    // Aggregate table from WakePersonalization.evalStats().
+    static String evalTable(WakeEvalStats stats) {
+        if (stats == null || stats.samplesSelf + stats.samplesOther == 0)
+            return "No held-out evaluations yet.";
+        StringBuilder b = new StringBuilder();
+        appendEvalPath(b, "Same speaker", stats.samplesSelf, stats.baseSelf, stats.persSelf, stats.tplSelf);
+        if (stats.samplesOther > 0) {
+            b.append("\n");
+            appendEvalPath(b, "Different speaker", stats.samplesOther, stats.baseOther, stats.persOther, stats.tplOther);
         }
+        return b.toString();
+    }
+
+    private static void appendEvalPath(StringBuilder b, String label, int samples,
+            WakeEvalStats.Counts baseline, WakeEvalStats.Counts personalized, WakeEvalStats.Counts template) {
+        b.append(label).append(" (").append(samples).append(" clips)\n");
+        b.append(" Baseline: ").append(countsText(baseline)).append("\n");
+        b.append(" Personalized: ").append(countsText(personalized)).append("\n");
+        b.append(" Template-only: ").append(countsText(template));
+    }
+
+    static String countsText(WakeEvalStats.Counts c) {
+        return "TP " + c.tp + " · FP " + c.fp + " · FN " + c.fn + " · TN " + c.tn;
     }
 
     static String evalStageLabel(String label, EvalStageState state) {

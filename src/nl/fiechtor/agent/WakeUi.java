@@ -42,13 +42,9 @@ final class WakeUi {
     // Editor personalisation views.
     private WakeStore.WakeWord editorWord;
     private boolean editorExisting;
-    private TextView persSummary, persMeterText, persMessage, evalResult, evalTotals, errorView;
+    private TextView persSummary, persMeterText, persMessage, evalResult, evalTotals, evalLatency, errorView;
     private ProgressBar persMeter;
     private boolean evalPending;
-    private boolean evalExpectedPositive;
-    private String evalSpeaker = "self";
-    private String evalMessageBefore = "";
-    private final WakeUiModel.EvalTotals evalTotalsState = new WakeUiModel.EvalTotals();
     // Voice views.
     private TextView voiceStatus, voiceProfileInfo, voicePrompt, voiceMeterText, voiceMessage, voiceResult, voiceCounts;
     private TextView voiceRecordButton, voiceResetButton, voiceTestButton;
@@ -342,7 +338,7 @@ final class WakeUi {
             return;
         }
         try {
-            Intent intent = AndroidWakeSink.launchIntent(app, word, word.prompt == null || word.prompt.trim().isEmpty() ? null : word.prompt);
+            Intent intent = AndroidWakeSink.launchIntent(app, word, word.prompt == null || word.prompt.trim().isEmpty() ? null : word.prompt, SpeakerFacts.Fact.NOT_TRAINED, false);
             app.startActivity(intent);
             store.addDiagnostic("launch", "Test launch requested · no listening", word.phrase, null, null);
         } catch (RuntimeException e) {
@@ -364,8 +360,7 @@ final class WakeUi {
         final WakeStore.WakeWord word = existing == null ? new WakeStore.WakeWord() : existing.copy();
         editorWord = word; editorExisting = existing != null;
         final String savedId = existing == null ? null : existing.id;
-        evalTotalsState.reset();
-        evalPending = false; evalMessageBefore = personalization.message();
+        evalPending = false;
         LinearLayout form = app.page(existing == null ? "New wake word" : "Edit wake word", "Done", app::showSettings);
         form.addView(app.text("A wake word opens one Agent Lab profile. It does not launch other apps.", 13, app.MUTED, false));
         app.space(form, 12);
@@ -504,11 +499,12 @@ final class WakeUi {
                 12, app.MUTED, false)); app.space(form, 6);
             evalResult = app.text("", 12, app.WHITE, false); evalResult.setLineSpacing(app.dp(2), 1f); form.addView(evalResult); app.space(form, 6);
             evalTotals = app.text("", 12, app.MUTED, false); evalTotals.setLineSpacing(app.dp(2), 1f); form.addView(evalTotals); app.space(form, 6);
-            form.addView(app.text(WakeUiModel.averageLatencyNote(false, 0, 0), 12, app.MUTED, false)); app.space(form, 6);
+            evalLatency = app.text("", 12, app.MUTED, false); form.addView(evalLatency); app.space(form, 6);
             form.addView(app.button("Reset results", false, () -> {
-                evalTotalsState.reset(); evalPending = false;
+                if (personalization.isBusy()) { app.toast("Wait for recording to finish before resetting results."); return; }
+                personalization.resetEval();
+                evalPending = false;
                 if (evalResult != null) evalResult.setText("");
-                if (evalTotals != null) evalTotals.setText("");
                 refreshPersonalization();
             })); app.space(form, 12);
         } else {
@@ -591,6 +587,7 @@ final class WakeUi {
         requireMicThen("recording", () -> {
             if (personalization.isBusy()) { app.toast("Recording already in progress."); return; }
             evalPending = false;
+            if (evalResult != null) evalResult.setText("");
             personalization.recordTake(id, positive);
             refreshPersonalization();
         });
@@ -602,8 +599,7 @@ final class WakeUi {
             if (personalization.isBusy()) { app.toast("Recording already in progress."); return; }
             WakeStore store = WakeControl.loadStore(app);
             if (!store.personalizationEligible(id)) { if (persMessage != null) persMessage.setText("Record at least 2 positive examples first."); return; }
-            evalPending = true; evalExpectedPositive = positive; evalSpeaker = speaker;
-            evalMessageBefore = personalization.message();
+            evalPending = true;
             personalization.recordEval(id, positive, speaker);
             refreshPersonalization();
         });
@@ -613,8 +609,8 @@ final class WakeUi {
         if (!canEdit()) return;
         if (personalization.isBusy() || running()) { app.toast("Stop listening and wait for recording to finish."); return; }
         personalization.clear(id);
-        evalTotalsState.reset();
         evalPending = false;
+        if (evalResult != null) evalResult.setText("");
         app.toast("Cleared personalization examples.");
         refreshPersonalization();
     }
@@ -637,37 +633,19 @@ final class WakeUi {
         } else {
             persMeter.setProgress(0); persMeterText.setText("");
         }
-        if (evalPending && !busy && !personalization.recordingActive()) {
+        WakeEvalStats stats = personalization.evalStats();
+        if (evalTotals != null) evalTotals.setText(WakeUiModel.evalTable(stats));
+        if (evalLatency != null) evalLatency.setText(WakeUiModel.averageLatencyNote(stats));
+        boolean active = !busy && !personalization.recordingActive();
+        if (evalPending && active) {
+            String card = WakeUiModel.evalResultCard(personalization.lastResultJson());
             String now = personalization.message();
-            if (now != null && !now.equals(evalMessageBefore)) {
-                WakeUiModel.EvalOutcome outcome = WakeUiModel.parseEval(now, evalExpectedPositive, evalSpeaker);
-                if (outcome.message.contains(" · baseline ")) {
-                    evalTotalsState.add(outcome);
-                    evalResult.setText(resultCard(outcome));
-                    evalTotals.setText(evalTotalsState.tableText());
-                } else if (evalResult != null) evalResult.setText(now);
-                evalPending = false;
-            }
+            if (evalResult != null) evalResult.setText(card != null ? card : (now == null ? "" : now));
+            evalPending = false;
+        } else if (active && !evalPending && evalResult != null) {
+            String card = WakeUiModel.evalResultCard(personalization.lastResultJson());
+            if (card != null) evalResult.setText(card);
         }
-        if (evalTotals != null && (evalTotalsState.samplesSelf + evalTotalsState.samplesOther) > 0
-                && !evalTotals.getText().toString().equals(evalTotalsState.tableText()))
-            evalTotals.setText(evalTotalsState.tableText());
-    }
-
-    private static String resultCard(WakeUiModel.EvalOutcome o) {
-        StringBuilder b = new StringBuilder(o.headline());
-        b.append(" · ").append(o.actualPositive ? "Wake phrase" : "Not wake phrase")
-            .append(" · ").append("other".equals(o.speaker) ? "Different speaker" : "Same speaker")
-            .append(" · speech ").append(o.speechMs).append(" ms\n");
-        b.append(WakeUiModel.evalStageLabel("Baseline keyword", o.baselineState()))
-            .append(o.baselineDetail.isEmpty() ? "" : " — " + o.baselineDetail).append("\n");
-        b.append(WakeUiModel.evalStageLabel("Keyword candidate", o.candidateState()))
-            .append(o.candidateDetail.isEmpty() ? "" : " — " + o.candidateDetail).append("\n");
-        b.append(WakeUiModel.evalStageLabel("Template verifier", o.verifierState()))
-            .append(o.verifierDetail.isEmpty() ? "" : " — " + o.verifierDetail).append("\n");
-        b.append(WakeUiModel.evalStageLabel("Template fallback", o.templateState()))
-            .append(o.templateDetail.isEmpty() ? "" : " — " + o.templateDetail);
-        return b.toString();
     }
 
     // ---- Listening conditions and permissions ----

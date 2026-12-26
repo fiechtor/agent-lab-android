@@ -72,7 +72,7 @@ public class WakeUiModelTest {
         check(WakeUiModel.wordSubtitle(store, w).contains(WakeStore.PROFILE_MISSING), "missing profile subtitle");
 
         check(WakeUiModel.personalizationSummary(null).contains("no examples"), "empty personalization summary");
-        check(WakeUiModel.averageLatencyNote(false, 0, 0).contains("not reported"), "missing latency explained");
+        check(WakeUiModel.averageLatencyNote(null).contains("not measured yet"), "missing latency explained");
         equal("Ready · 3 samples enrolled", WakeUiModel.voiceProfileLine(3, true), "voice ready line");
         equal("2 of 3 samples · continue below", WakeUiModel.voiceProfileLine(2, false), "voice partial line");
         equal("Not enrolled", WakeUiModel.voiceProfileLine(0, false), "voice empty line");
@@ -108,28 +108,70 @@ public class WakeUiModelTest {
         check(WakeUiModel.startBlocker(true, null, null, true, false).contains("location services"), "location services blocker");
         equal(null, WakeUiModel.startBlocker(true, null, new String[0], true, true), "no start blocker");
 
-        String selfPositive = "TP · hit via keyword verifier · baseline matched · candidate triggered · verifier Accepted · distance 0.35 ≤ threshold 0.50 (lower distance is better) · template Rejected · distance 0.85 > threshold 0.50 (lower distance is better) · 1400 ms · self";
-        WakeUiModel.EvalOutcome o1 = WakeUiModel.parseEval(selfPositive, true, "self");
-        check(o1.correct() && o1.personalizedHit && o1.baselineHit && o1.candidateHit && o1.verifierRan
-            && o1.verifierAccepted && !o1.templateOnlyHit && o1.speechMs == 1400, "parse positive hit");
-        check(o1.verifierDetail.contains("distance 0.35") && o1.verifierDetail.contains("threshold 0.50"), "verifier detail keeps distances: " + o1.verifierDetail);
-        check(o1.templateDetail.contains("distance 0.85") && o1.templateDetail.contains("threshold 0.50"), "template detail keeps distances: " + o1.templateDetail);
+        WakeEvalStats stats = new WakeEvalStats();
+        equal("No held-out evaluations yet.", WakeUiModel.evalTable(stats), "empty eval table");
+        check(WakeUiModel.averageLatencyNote(stats).contains("not measured yet"), "empty latency note");
+        stats.record(true, true, true, true, "self", 4.0, 6.0);
+        stats.record(true, false, true, false, "self", 2.0, 4.0);
+        stats.record(false, false, true, false, "other", 6.0, 8.0);
+        stats.record(false, false, false, false, "other", -1, -1);
+        String table = WakeUiModel.evalTable(stats);
+        check(table.contains("Same speaker (2 clips)"), "table same speaker count");
+        check(table.contains("Baseline: TP 1 · FP 0 · FN 1 · TN 0"), "table baseline self");
+        check(table.contains("Personalized: TP 2 · FP 0 · FN 0 · TN 0"), "table personalized self");
+        check(table.contains("Template-only: TP 1 · FP 0 · FN 1 · TN 0"), "table template self");
+        check(table.contains("Different speaker (2 clips)"), "table other speaker count");
+        check(table.contains("Baseline: TP 0 · FP 0 · FN 0 · TN 2"), "table baseline other");
+        check(table.contains("Personalized: TP 0 · FP 1 · FN 0 · TN 1"), "table personalized other");
+        check(table.contains("Template-only: TP 0 · FP 0 · FN 0 · TN 2"), "table template other");
+        String latency = WakeUiModel.averageLatencyNote(stats);
+        check(latency.contains("verify 4.0 ms") && latency.contains("template 6.0 ms"), "average verify/template latencies: " + latency);
+        WakeEvalStats partial = new WakeEvalStats();
+        partial.record(true, true, true, false, "self", -1, 2.5);
+        String partialLatency = WakeUiModel.averageLatencyNote(partial);
+        check(partialLatency.contains("verify not measured") && partialLatency.contains("template 2.5 ms"), "partial latency note: " + partialLatency);
+
+        String positiveJson = "{\"positive\":true,\"speaker\":\"self\",\"speechMs\":1400,"
+            + "\"baselineHit\":true,\"baselineDetail\":\"Keyword match\","
+            + "\"candidateHit\":true,\"candidateDetail\":\"Keyword candidate triggered\","
+            + "\"verifierRan\":true,\"verifierAccepted\":true,\"verifierDetail\":\"Accepted distance 0.35 <= threshold 0.50\","
+            + "\"templateOnlyHit\":false,\"templateDetail\":\"Rejected distance 0.85 > threshold 0.50\","
+            + "\"personalizedHit\":true,\"message\":\"ignored summary\",\"verifyMs\":2.5,\"templateMs\":3.0}";
+        WakeUiModel.EvalResult o1 = WakeUiModel.parseResult(positiveJson);
+        check(o1 != null && o1.correct() && o1.personalizedHit && o1.baselineHit && o1.candidateHit && o1.verifierRan
+            && o1.verifierAccepted && !o1.templateOnlyHit && o1.speechMs == 1400
+            && o1.verifyMs == 2.5 && o1.templateMs == 3.0, "parse structured positive hit");
         equal(WakeUiModel.EvalStageState.MATCHED, o1.baselineState(), "baseline state");
         equal(WakeUiModel.EvalStageState.TRIGGERED, o1.candidateState(), "candidate state");
         equal(WakeUiModel.EvalStageState.ACCEPTED, o1.verifierState(), "verifier state");
         equal(WakeUiModel.EvalStageState.REJECTED, o1.templateState(), "template state");
+        String positiveCard = WakeUiModel.evalResultCard(positiveJson);
+        check(positiveCard != null && positiveCard.contains("Wake phrase detected")
+            && positiveCard.contains("Same speaker") && positiveCard.contains("speech 1400 ms")
+            && positiveCard.contains("verify 2.5 ms") && positiveCard.contains("template 3.0 ms")
+            && positiveCard.contains("Baseline keyword: Matched")
+            && positiveCard.contains("Accepted distance 0.35 <= threshold 0.50"), "formatted result card: " + positiveCard);
 
-        String otherNegative = "TN · correctly rejected · baseline missed · no candidate · verifier Not run — no keyword candidate · template Rejected · distance 0.9 > threshold 0.5 · 700 ms · other";
-        WakeUiModel.EvalOutcome o2 = WakeUiModel.parseEval(otherNegative, false, "other");
-        check(o2.correct() && !o2.personalizedHit && !o2.baselineHit && !o2.candidateHit && !o2.verifierRan
-            && !o2.verifierAccepted && !o2.templateOnlyHit, "parse negative correct rejection");
+        String negativeJson = "{\"positive\":false,\"speaker\":\"other\",\"speechMs\":700,"
+            + "\"baselineHit\":false,\"baselineDetail\":\"No keyword match\","
+            + "\"candidateHit\":false,\"candidateDetail\":\"No keyword candidate\","
+            + "\"verifierRan\":false,\"verifierAccepted\":false,\"verifierDetail\":\"Not run\","
+            + "\"templateOnlyHit\":false,\"templateDetail\":\"Rejected\","
+            + "\"personalizedHit\":false,\"verifyMs\":-1,\"templateMs\":1.2}";
+        WakeUiModel.EvalResult o2 = WakeUiModel.parseResult(negativeJson);
+        check(o2 != null && o2.correct() && !o2.personalizedHit && !o2.baselineHit && !o2.candidateHit
+            && !o2.verifierRan && !o2.verifierAccepted && !o2.templateOnlyHit, "parse structured negative rejection");
         equal(WakeUiModel.EvalStageState.NOT_RUN, o2.verifierState(), "not run state");
+        String negativeCard = WakeUiModel.evalResultCard(negativeJson);
+        check(negativeCard != null && negativeCard.contains("Correctly rejected not-wake phrase")
+            && negativeCard.contains("Different speaker") && negativeCard.contains("verify not run")
+            && negativeCard.contains("template 1.2 ms"), "negative result card: " + negativeCard);
 
-        String fp = "FP · false accept via template fallback · baseline missed · no candidate · verifier Not run — no keyword candidate · template Accepted · distance 0.2 ≤ threshold 0.5 · 900 ms · self";
-        WakeUiModel.EvalOutcome o3 = WakeUiModel.parseEval(fp, false, "self");
-        check(!o3.correct() && o3.personalizedHit && o3.templateOnlyHit, "parse false positive");
-        WakeUiModel.EvalOutcome o4 = WakeUiModel.parseEval("garbage", true, "self");
-        check(!o4.correct() && !o4.personalizedHit && !o4.verifierRan, "malformed eval fails closed");
+        check(WakeUiModel.parseResult("garbage") == null, "malformed result JSON fails closed");
+        check(WakeUiModel.parseResult("null") == null, "null result JSON fails closed");
+        check(WakeUiModel.parseResult("{\"positive\":true}") == null, "incomplete result JSON fails closed");
+        check(WakeUiModel.evalResultCard("garbage") == null && WakeUiModel.evalResultCard("null") == null, "malformed result card absent");
+        equal("", WakeUiModel.resultCard(null), "null result card empty");
         check(WakeUiModel.evalStageLabel("Verifier", WakeUiModel.EvalStageState.ACCEPTED).equals("Verifier: Accepted"), "stage label");
         equal("Correct", WakeUiModel.observationAction("correct"), "correct action");
         equal("False trigger", WakeUiModel.observationAction("false_trigger"), "false action");
@@ -137,20 +179,6 @@ public class WakeUiModelTest {
         equal("", WakeUiModel.observationText(""), "empty observation text");
         TestObservations.Summary summary = new TestObservations.Summary(2, 1, 3);
         equal("Correct 2 · False triggers 1 · Missed 3", WakeUiModel.diagnosticsSummary(summary), "diagnostics summary");
-
-        WakeUiModel.EvalTotals totals = new WakeUiModel.EvalTotals();
-        totals.add(o1); totals.add(o2); totals.add(o3);
-        equal(2, totals.samplesSelf, "self sample count");
-        equal(1, totals.samplesOther, "other sample count");
-        equal("TP 1 · FP 1 · FN 0 · TN 0", totals.personalizedSelf.text(), "personalized self counts");
-        equal("TP 0 · FP 0 · FN 0 · TN 1", totals.personalizedOther.text(), "personalized other counts");
-        equal("TP 1 · FP 0 · FN 0 · TN 1", totals.baselineSelf.text(), "baseline self counts");
-        equal("TP 0 · FP 1 · FN 1 · TN 0", totals.templateSelf.text(), "template self counts");
-        equal("TP 0 · FP 0 · FN 0 · TN 1", totals.templateOther.text(), "template other counts");
-        check(totals.tableText().contains("Different speaker (1 clips)") && totals.tableText().contains("Template-only"), "table text");
-        totals.reset();
-        equal(0, totals.samplesSelf + totals.samplesOther, "reset clears samples");
-        check(totals.personalizedSelf.total() == 0, "reset clears counts");
 
         WakeStore.Event event = new WakeStore.Event();
         event.id = "e1"; event.kind = "match"; event.detail = "Test match"; event.route = "hey computer";
