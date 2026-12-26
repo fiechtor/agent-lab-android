@@ -22,13 +22,34 @@ import org.json.JSONObject;
 public final class WakeBenchReceiver extends BroadcastReceiver {
     static final String ACTION = "nl.fiechtor.agent.WAKE_BENCH";
 
+    private static volatile ScreenLatchPending screenLatchPending;
+
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null || !ACTION.equals(intent.getAction())) return;
-        final PendingResult pending = goAsync();
         final Context app = context.getApplicationContext();
         final String mode = intent.getStringExtra("mode");
         final String jobName = intent.getStringExtra("job");
         final String outName = intent.hasExtra("out") ? intent.getStringExtra("out") : "bench-result.json";
+        if ("screenlatch".equals(mode)) {
+            // Return immediately so the ordered broadcast queue can deliver ACTION_SCREEN_OFF
+            // to the pending guard while this setup runs.
+            new Thread(() -> {
+                JSONObject result = new JSONObject();
+                try {
+                    JSONObject job = new JSONObject(readText(jobFile(app, jobName)));
+                    ModelFiles.ensure(app);
+                    result = prepareScreenLatch(app, job);
+                } catch (Throwable e) {
+                    try {
+                        result.put("error", e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "" : e.getMessage()));
+                        result.put("mode", mode);
+                    } catch (JSONException ignored) {}
+                }
+                writeResult(app, outName, result);
+            }, "wake-bench-screenlatch").start();
+            return;
+        }
+        final PendingResult pending = goAsync();
         new Thread(() -> {
             JSONObject result = new JSONObject();
             try {
@@ -50,7 +71,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("pipeline".equals(mode)) return runPipeline(app, job);
         if ("personalization".equals(mode)) return runPersonalization(app, job);
         if ("locked".equals(mode)) return runLocked(app, job);
-        if ("screenlatch".equals(mode)) return runScreenLatch(app, job);
+        if ("screenlatch-check".equals(mode)) return runScreenLatchCheck(app);
         if ("timed".equals(mode)) return runTimed(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
@@ -504,9 +525,31 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
     }
 
     // A wake command detected while unlocked is held as a pending guard while the engine starts.
-    // The script turns the screen off and unlocks again before releasing it; the screen-off
-    // broadcast must have latched that existing guard even though the phone is unlocked at delivery.
-    private static JSONObject runScreenLatch(Context app, JSONObject job) throws Exception {
+    // The script turns the screen off and unlocks again before sending screenlatch-check; the
+    // screen-off broadcast must have latched that existing guard even though the phone is unlocked
+    // at delivery. Setup returns immediately so the broadcast queue is not held across screen-off.
+    private static final class ScreenLatchPending {
+        final Store.Profile profile;
+        final String command;
+        final WakeGuard.Session pending;
+        final String speaker;
+        final boolean matched;
+        final boolean speakerProfileReady;
+        final boolean lockedAtDetection;
+        final boolean restrictedBefore;
+        final String error;
+        ScreenLatchPending(Store.Profile profile, String command, WakeGuard.Session pending,
+                String speaker, boolean matched, boolean speakerProfileReady,
+                boolean lockedAtDetection, boolean restrictedBefore, String error) {
+            this.profile = profile; this.command = command; this.pending = pending;
+            this.speaker = speaker; this.matched = matched;
+            this.speakerProfileReady = speakerProfileReady;
+            this.lockedAtDetection = lockedAtDetection;
+            this.restrictedBefore = restrictedBefore; this.error = error;
+        }
+    }
+
+    private static JSONObject prepareScreenLatch(Context app, JSONObject job) throws Exception {
         File modelDir = ModelFiles.dir(app);
         Map<String,String> dict = ModelFiles.dictionary(app);
         Setup setup = setup(app, job.optString("profileName", "WakeScreenPending"),
@@ -532,39 +575,55 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             SessionManager.INSTANCE::phoneLockedNow));
         WakeGuard.Session pending = start.session();
         boolean restrictedBefore = pending.restricted();
+        String speaker = r.speaker == null ? "NOT_TRAINED" : r.speaker.name();
+        boolean ready = speakerProfile != null && speakerProfile.ready();
+        screenLatchPending = new ScreenLatchPending(profile, command, pending, speaker, r.matched(), ready,
+            r.lockedAtDetection, restrictedBefore, r.error);
         JSONObject out = new JSONObject();
         out.put("profileId", profile.id);
         out.put("profileName", profile.name);
         out.put("matched", r.matched());
         out.put("command", command);
-        out.put("speaker", r.speaker == null ? "NOT_TRAINED" : r.speaker.name());
-        out.put("speakerProfileReady", speakerProfile != null && speakerProfile.ready());
+        out.put("speaker", speaker);
+        out.put("speakerProfileReady", ready);
         out.put("lockedAtDetection", r.lockedAtDetection);
         out.put("restrictedBefore", restrictedBefore);
         out.put("error", nullable(r.error));
+        return out;
+    }
 
-        File ready = new File(benchDir(app), "screenlatch-ready");
-        File go = new File(benchDir(app), "screenlatch-go");
-        writeText(ready, "ready");
-        long deadline = System.currentTimeMillis() + 30000L;
-        while (!go.isFile() && System.currentTimeMillis() < deadline) Thread.sleep(50);
-        boolean released = go.isFile();
+    private static JSONObject runScreenLatchCheck(Context app) throws Exception {
+        ScreenLatchPending p = screenLatchPending;
+        if (p == null) throw new IllegalStateException("No pending screen-latch command");
+        boolean released = true;
         boolean lockedAtDelivery = keyguardLocked(app);
-        boolean restrictedAtDelivery = pending.restricted();
+        boolean restrictedAtDelivery = p.pending.restricted();
+        JSONObject out = new JSONObject();
+        out.put("profileId", p.profile.id);
+        out.put("profileName", p.profile.name);
+        out.put("matched", p.matched);
+        out.put("command", p.command);
+        out.put("speaker", p.speaker);
+        out.put("speakerProfileReady", p.speakerProfileReady);
+        out.put("lockedAtDetection", p.lockedAtDetection);
+        out.put("restrictedBefore", p.restrictedBefore);
+        out.put("error", nullable(p.error));
         out.put("released", released);
         out.put("keyguardLockedAtDelivery", lockedAtDelivery);
         out.put("restrictedAfterScreenOff", restrictedAtDelivery);
         out.put("delivered", false);
         if (released && restrictedAtDelivery) {
-            SessionRuntime runtime = manager.openRestricted(profile.id);
+            final SessionRuntime[] holder = new SessionRuntime[1];
+            onMain(() -> { holder[0] = SessionManager.INSTANCE.openRestricted(p.profile.id); return null; });
+            SessionRuntime runtime = holder[0];
             out.put("openedRestrictedRuntime", runtime != null);
             if (runtime != null) {
-                onMain(() -> { runtime.routeSpokenRestricted(command, pending); return null; });
+                final WakeGuard.Session pending = p.pending;
+                onMain(() -> { runtime.routeSpokenRestricted(p.command, pending); return null; });
                 out.put("delivered", true);
             }
         }
-        go.delete();
-        ready.delete();
+        screenLatchPending = null;
         return out;
     }
 

@@ -114,10 +114,6 @@ def is_locked():
 def device_exists(name):
     return adb("shell", "test", "-f", DEVICE_DIR + "/" + name).returncode == 0
 
-def device_touch(name):
-    r = adb("shell", "touch", DEVICE_DIR + "/" + name)
-    if r.returncode: raise RuntimeError("touch failed: %s %s" % (r.stdout, r.stderr))
-
 def session_snapshot(profile_id):
     base = "files/profiles/%s/sessions" % profile_id
     r = adb("shell", "run-as", PKG, "find", base, "-type", "f")
@@ -165,16 +161,18 @@ def lock_device():
     return " | ".join(lines[:4])
 
 def unlock_device():
-    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-    time.sleep(0.5)
-    adb("shell", "input", "swipe", "540", "2000", "540", "400", "250")
-    time.sleep(0.8)
-    adb("shell", "input", "text", "1234")
-    time.sleep(0.3)
-    adb("shell", "input", "keyevent", "ENTER")
-    time.sleep(1.5)
-    r = adb("shell", "dumpsys", "window")
-    return not ("isKeyguardShowing=true" in r.stdout or "mShowingLockscreen=true" in r.stdout)
+    for attempt in range(2):
+        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        time.sleep(0.5)
+        if not is_locked(): return True
+        adb("shell", "input", "swipe", "540", "2000", "540", "400", "250")
+        time.sleep(0.8)
+        adb("shell", "input", "text", "1234")
+        time.sleep(0.3)
+        adb("shell", "input", "keyevent", "ENTER")
+        time.sleep(1.5)
+        if not is_locked(): return True
+    return False
 
 def main():
     dir = pathlib.Path(tempfile.mkdtemp(prefix="wake-locked-"))
@@ -213,21 +211,23 @@ def main():
         push(dir, {"screenlatch.json"})
         screen_offset = logpath.stat().st_size if logpath.exists() else 0
         adb("shell", "logcat", "-c")
-        start_job("screenlatch", "screenlatch.json", "screenlatch-result.json")
-        end = time.time() + 20
-        while time.time() < end and not device_exists("screenlatch-ready"):
-            time.sleep(0.15)
-        expect(device_exists("screenlatch-ready"), "pending wake command reached its waiting guard")
+        start_job("screenlatch", "screenlatch.json", "screenlatch-ready.json")
+        ready = wait_job_result("screenlatch-ready.json", 20)
+        expect(ready.get("matched") is True and ready.get("restrictedBefore") is False,
+               "pending wake command reached its waiting guard")
         expect(not is_locked(), "phone is unlocked before screen-off pending case")
         adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
         time.sleep(0.8)
+        adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        time.sleep(0.5)
         screen_off_locked = is_locked()
         print("screen off locked=%s" % screen_off_locked, flush=True)
+        expect(screen_off_locked, "screen off locked the phone while the wake command was pending")
         unlocked_again = unlock_device()
         screen_unlocked = unlocked_again and not is_locked()
         print("unlocked again before delivery=%s" % screen_unlocked, flush=True)
-        device_touch("screenlatch-go")
-        screen_result = wait_job_result("screenlatch-result.json", 20)
+        expect(screen_unlocked, "phone unlocked again before the pending wake command was delivered")
+        screen_result = run_job("screenlatch-check", "screenlatch.json", "screenlatch-result.json", 20)
         print("screenlatch result: %s" % json.dumps(screen_result), flush=True)
         expect(screen_result.get("matched") is True and screen_result.get("speaker") == "MATCH",
                "screen-off pending case detected with real pipeline and MATCH speaker")
