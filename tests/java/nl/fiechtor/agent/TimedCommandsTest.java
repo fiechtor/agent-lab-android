@@ -165,7 +165,34 @@ public class TimedCommandsTest {
         check(made.get(0).message.startsWith("Outcome unknown:") && made.get(0).message.contains("may have run")
             && made.get(0).message.contains("was not run again"), "interrupted result wording");
         check(!store.contains("e2"), "interrupted entry is not run again");
+
+        TimedCommands.Entry waiting = entry("e3", "p1", "/s", due + 700_000);
+        store.add(waiting);
+        TimedCommands.Entry running = entry("e4", "p1", "/s", due + 800_000);
+        store.add(running);
+        store.markInFlight("e4");
+        made = store.accessMissing(due + 750_000, Collections.singleton("e4"));
+        equal(1, made.size(), "access-missing reports waiting entry");
+        equal("e3", made.get(0).id, "access-missing entry id");
+        equal(ChatModel.State.NOT_RUN.name(), made.get(0).state, "access-missing entry is not run");
+        check(made.get(0).message.contains("Alarms & reminders access is missing")
+            && made.get(0).message.contains("Settings > Routing"), "access-missing message names access and fix");
+        check(!store.contains("e3"), "access-missing waiting entry removed");
+        check(store.contains("e4"), "access-missing leaves in-flight entry");
         Files.delete(dir);
+    }
+
+    static void wording() {
+        java.time.ZoneId utc = java.time.ZoneId.of("UTC");
+        long now = java.time.ZonedDateTime.of(2026, 12, 26, 20, 0, 0, 0, utc).toInstant().toEpochMilli();
+        long laterToday = java.time.ZonedDateTime.of(2026, 12, 26, 23, 30, 0, 0, utc).toInstant().toEpochMilli();
+        long tomorrowMorning = java.time.ZonedDateTime.of(2026, 12, 27, 7, 5, 0, 0, utc).toInstant().toEpochMilli();
+        equal("at 23:30", TimedCommands.at(laterToday, now, utc), "today keeps clock wording");
+        equal("23:30", TimedCommands.forTime(laterToday, now, utc), "today for-time keeps clock");
+        equal("tomorrow at 07:05", TimedCommands.at(tomorrowMorning, now, utc), "tomorrow time says tomorrow");
+        equal("tomorrow at 07:05", TimedCommands.forTime(tomorrowMorning, now, utc), "tomorrow for-time says tomorrow");
+        check(!TimedCommands.tomorrow(laterToday, now, utc), "today is not tomorrow");
+        check(TimedCommands.tomorrow(tomorrowMorning, now, utc), "next calendar day is tomorrow");
     }
 
     static void grants() {
@@ -200,6 +227,7 @@ public class TimedCommandsTest {
         persistence();
         profileCancel();
         window();
+        wording();
         grants();
         System.out.println("TimedCommandsTest passed " + checks + " checks.");
     }

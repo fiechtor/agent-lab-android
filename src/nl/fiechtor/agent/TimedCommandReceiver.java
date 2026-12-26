@@ -29,7 +29,8 @@ public class TimedCommandReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
                 || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)
-                || TimedAlarm.ACTION_WATCHDOG.equals(action)) {
+                || TimedAlarm.ACTION_WATCHDOG.equals(action)
+                || TimedAlarm.ACTION_CHECK.equals(action)) {
             final PendingResult pending = goAsync();
             final Context app = context.getApplicationContext();
             new Thread(() -> {

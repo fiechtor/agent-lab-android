@@ -196,16 +196,19 @@ final class SessionNotifier {
             .build();
     }
 
-    void showTimedResult(String profileName, String message, String profileId, String sessionPath, String resultId) {
+    void showTimedResult(String profileName, String utterance, String message, String profileId,
+            String sessionPath, String resultId) {
         int notificationId = 0x62000000 + ((resultId == null ? 0 : resultId.hashCode()) & 0x0fffffff);
-        String profile = McpServers.clean(profileName == null ? "" : profileName);
-        String body = McpServers.clean(message == null ? "" : message);
-        String text = (profile.isEmpty() ? "" : profile + " · ") + clip(body, 160);
+        String full = McpServers.clean(SessionNotices.timedText(
+            McpServers.clean(profileName == null ? "" : profileName),
+            McpServers.clean(utterance == null ? "" : utterance),
+            McpServers.clean(message == null ? "" : message)));
+        String text = clip(full, 160);
         Notification.Builder b = new Notification.Builder(app, CHANNEL_TIMED)
             .setSmallIcon(smallIcon)
             .setContentTitle("Scheduled command")
             .setContentText(text)
-            .setStyle(new Notification.BigTextStyle().bigText(body.isEmpty() ? text : body))
+            .setStyle(new Notification.BigTextStyle().bigText(full))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp(profileId == null || profileId.isEmpty() ? null : profileId,

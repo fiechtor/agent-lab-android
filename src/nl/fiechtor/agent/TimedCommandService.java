@@ -42,6 +42,10 @@ public class TimedCommandService extends Service {
         synchronized (pendingPrimaries) { return pendingPrimaries.contains(undoId); }
     }
 
+    static Set<String> pendingPrimaryIds() {
+        synchronized (pendingPrimaries) { return new HashSet<>(pendingPrimaries); }
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private SessionNotifier notifier;
     private PowerManager.WakeLock wake;

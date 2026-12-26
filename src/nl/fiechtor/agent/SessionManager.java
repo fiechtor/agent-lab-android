@@ -150,6 +150,7 @@ final class SessionManager {
             return false;
         }
         TimedAlarm.armBackstop(app, entry);
+        TimedAlarm.armCheck(app, entry);
         return true;
     }
 
@@ -162,6 +163,7 @@ final class SessionManager {
         if (app != null) {
             if (TimedAlarm.canScheduleExact(app)) TimedAlarm.arm(app, entry);
             TimedAlarm.armBackstop(app, entry);
+            TimedAlarm.armCheck(app, entry);
         }
         return true;
     }
@@ -233,18 +235,24 @@ final class SessionManager {
     }
 
     private void reconcileTimedOnMain() {
-        List<TimedCommands.Result> made;
-        try {
-            made = timed.reconcile(System.currentTimeMillis(), TimedCommandService.runningIds());
-        } catch (IOException e) { return; }
-        for (TimedCommands.Result r : made) TimedAlarm.cancel(app, r.id);
-        boolean exact = TimedAlarm.canScheduleExact(app);
         long now = System.currentTimeMillis();
         Set<String> active = TimedCommandService.runningIds();
+        boolean exact = TimedAlarm.canScheduleExact(app);
+        ArrayList<TimedCommands.Result> made = new ArrayList<>();
+        try {
+            if (!exact) {
+                Set<String> skip = new HashSet<>(active);
+                skip.addAll(TimedCommandService.pendingPrimaryIds());
+                made.addAll(timed.accessMissing(now, skip));
+            }
+            made.addAll(timed.reconcile(now, active));
+        } catch (IOException e) { return; }
+        for (TimedCommands.Result r : made) TimedAlarm.cancel(app, r.id);
         for (TimedCommands.Entry e : timed.entries()) {
             if (active.contains(e.id) || TimedCommands.expired(e, now)) continue;
             if (exact) TimedAlarm.arm(app, e);
             TimedAlarm.armBackstop(app, e);
+            if (e.dueAt > now) TimedAlarm.armCheck(app, e);
         }
         for (TimedCommands.Result r : made) notifyTimedResult(r);
         if (!made.isEmpty()) {
@@ -261,7 +269,8 @@ final class SessionManager {
         SessionRuntime rt = result.sessionPath == null || result.sessionPath.isEmpty()
             ? null : findRuntime(result.profileId, result.sessionPath);
         if (result.ok() && rt != null && isLookingAt(rt)) return;
-        notifier.showTimedResult(result.profileName, result.message, result.profileId, result.sessionPath, result.id);
+        notifier.showTimedResult(result.profileName, result.utterance, result.message,
+            result.profileId, result.sessionPath, result.id);
     }
 
     void deliverTimedResultsToOpen() {

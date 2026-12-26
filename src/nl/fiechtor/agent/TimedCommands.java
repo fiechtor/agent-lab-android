@@ -16,6 +16,8 @@ final class TimedCommands {
     // A command never runs more than this long after its time, and Home Assistant is retried for it.
     static final long WINDOW_MS = 120000L;
     static final long RETRY_MS = 10000L;
+    static final String ACCESS_MISSING_MESSAGE =
+        "Not run: Alarms & reminders access is missing. Allow it in Settings > Routing and schedule the command again.";
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
 
     static final class Entry {
@@ -195,6 +197,25 @@ final class TimedCommands {
         return true;
     }
 
+    // Exact-alarm access was withdrawn: waiting entries can no longer run, so report them
+    // now with that reason rather than waiting for the inexact backstop and blaming lateness.
+    // Active runs and in-flight calls are left to complete normally.
+    synchronized List<Result> accessMissing(long now, Set<String> activeIds) throws IOException {
+        ArrayList<Result> made = new ArrayList<>();
+        boolean changed = false;
+        for (Entry e : new ArrayList<>(entries)) {
+            if (activeIds != null && activeIds.contains(e.id)) continue;
+            if (e.inFlight) continue;
+            entries.remove(e);
+            Result r = result(e, ChatModel.State.NOT_RUN.name(), ACCESS_MISSING_MESSAGE, now);
+            results.add(r);
+            made.add(r.copy());
+            changed = true;
+        }
+        if (changed) save();
+        return made;
+    }
+
     // After a restart or app start: an entry left in flight may already have reached Home
     // Assistant, so it is never run again; one more than two minutes late is missed.
     synchronized List<Result> reconcile(long now, Set<String> activeIds) throws IOException {
@@ -298,6 +319,31 @@ final class TimedCommands {
 
     static String clock(long millis, ZoneId zone) {
         return ZonedDateTime.ofInstant(Instant.ofEpochMilli(millis), zone == null ? ZoneId.systemDefault() : zone).format(CLOCK);
+    }
+
+    // Whether the instant falls on the next local calendar day.
+    static boolean tomorrow(long millis, long now, ZoneId zone) {
+        ZoneId z = zone == null ? ZoneId.systemDefault() : zone;
+        return Instant.ofEpochMilli(millis).atZone(z).toLocalDate()
+            .equals(Instant.ofEpochMilli(now).atZone(z).toLocalDate().plusDays(1));
+    }
+
+    static boolean isTomorrow(long millis) {
+        return tomorrow(millis, System.currentTimeMillis(), ZoneId.systemDefault());
+    }
+
+    // "at 19:00" today, "tomorrow at 07:00" tomorrow.
+    static String at(long millis) { return at(millis, System.currentTimeMillis(), ZoneId.systemDefault()); }
+
+    static String at(long millis, long now, ZoneId zone) {
+        return tomorrow(millis, now, zone) ? "tomorrow at " + clock(millis, zone) : "at " + clock(millis, zone);
+    }
+
+    // "19:00" today, "tomorrow at 07:00" tomorrow, for phrases after "for".
+    static String forTime(long millis) { return forTime(millis, System.currentTimeMillis(), ZoneId.systemDefault()); }
+
+    static String forTime(long millis, long now, ZoneId zone) {
+        return tomorrow(millis, now, zone) ? "tomorrow at " + clock(millis, zone) : clock(millis, zone);
     }
 
     // ---- persistence

@@ -2175,10 +2175,11 @@ public class MainActivity extends Activity {
         super.onResume();
         if(isLocked())return;
         onUnlocked();
-        if(awaitingExactAlarm){
+        if(awaitingExactAlarm||!TimedAlarm.canScheduleExact(this)){
+            boolean wasAwaiting=awaitingExactAlarm;
             awaitingExactAlarm=false;
             sessions.reconcileTimed(this);
-            if(settings)showSettings();
+            if(wasAwaiting&&settings)showSettings();
         }
         if(voice!=null)voice.onResume();
     }

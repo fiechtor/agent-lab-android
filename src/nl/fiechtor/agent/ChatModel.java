@@ -48,6 +48,9 @@ final class ChatModel {
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
         boolean live, expanded, routed, progress;
+        // A notice can carry its own label and tone (quiet, waiting/amber or trouble/red).
+        String label = "";
+        int tone = Header.TROUBLE;
         // Raised on every change, so a view knows when to redraw.
         int version;
 
@@ -237,13 +240,34 @@ final class ChatModel {
         turn.version++;
     }
 
+    // A timed result notice is muted when the command succeeded; red only for a real
+    // failure/refusal/not-run, amber for an unknown or partial outcome.
+    private static int timedTone(Map<?,?> details) {
+        int tone = Header.QUIET;
+        Object calls = details.get("calls");
+        if (calls instanceof List) for (Object raw : (List<?>) calls) {
+            Map<?,?> entry = map(raw);
+            State state = State.DONE;
+            try { state = State.valueOf(string(entry.get("state"))); } catch (IllegalArgumentException ignored) {}
+            if (state == State.FAILED || state == State.REFUSED || state == State.NOT_RUN) return Header.TROUBLE;
+            if (state == State.UNKNOWN) tone = Header.WAITING;
+        }
+        if (Boolean.TRUE.equals(details.get("maybeHappened")) || Boolean.TRUE.equals(details.get("partial")))
+            tone = Header.WAITING;
+        return tone;
+    }
+
     private void routedDetails(Map<?,?> details) {
         if (details == null || details.isEmpty()) return;
         String utterance = string(details.get("utterance"));
         if (utterance.isEmpty()) return;
         boolean timedResult = Boolean.TRUE.equals(details.get("timedResult"));
-        if (timedResult) items.add(new Item(Item.NOTICE, "Scheduled · " + utterance));
-        else spokenOwner(utterance);
+        if (timedResult) {
+            Item notice = new Item(Item.NOTICE, utterance);
+            notice.label = "Scheduled";
+            notice.tone = timedTone(details);
+            items.add(notice);
+        } else spokenOwner(utterance);
         Item turn = routedTurn();
         Object calls = details.get("calls");
         if (calls instanceof List) for (Object raw : (List<?>) calls) {

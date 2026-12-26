@@ -42,8 +42,11 @@ final class SessionRuntime {
     // Per session: the last routed spoken command, cleared whenever a message goes to the LLM.
     String previousRoutedCommand;
     private final HashMap<String,RoutedCall> routedCalls = new HashMap<>();
-    private static final int ROUTE_MODEL_BUDGET_MS = 6000, ROUTE_MCP_TIMEOUT_MS = 8000;
-    private static final long ROUTE_METADATA_BUDGET_MS = 6000;
+    // A cold start can slow the first Home Assistant and model calls; give routing enough
+    // room that a slow first fetch does not silently fall back to the LLM.
+    private static final int ROUTE_MODEL_BUDGET_MS = 18000, ROUTE_MODEL_TIMEOUT_MS = 15000;
+    private static final int ROUTE_MCP_TIMEOUT_MS = 8000, ROUTE_METADATA_TIMEOUT_MS = 15000;
+    private static final long ROUTE_METADATA_BUDGET_MS = 20000;
     // Bumped on every routed utterance and every message sent to the LLM; a route only records
     // the previous routed command while its generation is still current.
     private long routeGeneration;
@@ -404,7 +407,7 @@ final class SessionRuntime {
             McpClient.CallResult live;
             try {
                 live = McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
-                    Collections.<String,Object>emptyMap(), ROUTE_MCP_TIMEOUT_MS, ROUTE_METADATA_BUDGET_MS);
+                    Collections.<String,Object>emptyMap(), ROUTE_METADATA_TIMEOUT_MS, ROUTE_METADATA_BUDGET_MS);
             } catch (Exception e) { fallbackFromWorker(req); return; }
             if (live.isError) { fallbackFromWorker(req); return; }
             String liveText = McpServers.redact(live.text, headers.values());
@@ -449,7 +452,7 @@ final class SessionRuntime {
     private static DecisionsClient.Reply askModel(String base, String key, String model, String state,
             Map<String,Object> questions) {
         try {
-            return new DecisionsClient(base, key).ask(model, state, questions);
+            return new DecisionsClient(base, key, ROUTE_MODEL_TIMEOUT_MS).ask(model, state, questions);
         } catch (RuntimeException e) {
             return null;
         }
@@ -518,7 +521,7 @@ final class SessionRuntime {
             if (p.call.at != null) {
                 anyTimed = true;
                 dueAt[i] = p.call.at.toInstant().toEpochMilli();
-                notes[i] = "Runs at " + TimedCommands.clock(dueAt[i]) + " without asking again.";
+                notes[i] = "Runs " + TimedCommands.at(dueAt[i]) + " without asking again.";
             } else if (p.call.forSeconds > 0) {
                 anyTimed = true;
                 inverse[i] = Routing.inverse(profile, server, p);
@@ -800,7 +803,7 @@ final class SessionRuntime {
             RoutedCall rc = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
             if (rc == null) continue;
             if (p.call.at != null) {
-                String msg = "Scheduled for " + TimedCommands.clock(job.dueAt[i]) + ".";
+                String msg = "Scheduled for " + TimedCommands.forTime(job.dueAt[i]) + ".";
                 finishRoutedCall(rc, new Routing.Result(true, msg, msg), ChatModel.State.SCHEDULED);
             } else if (!rc.started) {
                 rc.started = true;

@@ -280,6 +280,12 @@ public class RoutingTest {
             && duration.contains("Turns off"), "duration confirmation names both actions and relative time");
         equal("1 minute", Routing.durationWords(60), "duration words singular");
         check(Routing.undoSummary(inv, 0).startsWith("Turns off Kitchen light at "), "undo summary");
+        long tomorrow = java.time.ZonedDateTime.now().toLocalDate().plusDays(1).atTime(7, 5)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        check(Routing.undoSummary(inv, tomorrow).contains("tomorrow at 07:05"),
+            "undo summary says tomorrow for a next-day time: " + Routing.undoSummary(inv, tomorrow));
+        check(Routing.undoCancelledNote(tomorrow).contains("tomorrow at 07:05"),
+            "cancelled undo says tomorrow for a next-day time");
     }
 
 

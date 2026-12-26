@@ -216,7 +216,7 @@ final class Routing {
     static String undoSummary(Router.Call inverse, long undoAt) {
         String phrase = actionPhrase(inverse);
         if (phrase.endsWith(".")) phrase = phrase.substring(0, phrase.length() - 1);
-        return phrase + " at " + TimedCommands.clock(undoAt) + ".";
+        return phrase + " " + TimedCommands.at(undoAt) + ".";
     }
 
     // When the first call definitely did not happen, its scheduled undo is cancelled. A call
@@ -233,7 +233,7 @@ final class Routing {
     }
 
     static String undoCancelledNote(long undoAt) {
-        return "The undo at " + TimedCommands.clock(undoAt) + " was cancelled because the command did not happen.";
+        return "The undo " + TimedCommands.at(undoAt) + " was cancelled because the command did not happen.";
     }
 
     static Result withUndoCancelled(Result result, long undoAt) {
@@ -561,7 +561,7 @@ final class Routing {
         for (TimedCommands.Entry e : scheduled) {
             if (e == null) continue;
             out.append("- ").append(e.tool).append(' ').append(Grants.canonical(e.args))
-                .append(" -> scheduled for ").append(TimedCommands.clock(e.dueAt))
+                .append(" -> scheduled for ").append(TimedCommands.forTime(e.dueAt))
                 .append(" (not run yet; do not run it yourself)\n");
         }
     }

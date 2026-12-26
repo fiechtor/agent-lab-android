@@ -63,7 +63,9 @@ final class RoutingUi {
             r.addView(app.text(said.isEmpty() ? action : said, 15, app.WHITE, true));
             app.space(r, 3);
             String profile = e.profileName == null || e.profileName.isEmpty() ? "Profile" : e.profileName;
-            r.addView(app.text(app.date(e.dueAt) + " · " + profile + (e.inFlight ? " · running now" : ""), 12,
+            String due = TimedCommands.isTomorrow(e.dueAt)
+                ? "Tomorrow at " + TimedCommands.clock(e.dueAt) : app.date(e.dueAt);
+            r.addView(app.text(due + " · " + profile + (e.inFlight ? " · running now" : ""), 12,
                 e.inFlight ? app.AMBER : app.GREEN, false));
             if (!said.isEmpty()) {
                 app.space(r, 3);

@@ -203,6 +203,14 @@ public class SessionsTest {
         equal("Stop 2", SessionNotices.stopLabel(1, 2), "second stop label");
 
         long start = 3600000L;
+        String timedNotRun = SessionNotices.timedText("Default", "turn off the kitchen light at 19:00",
+            "Not run: the scheduled command was more than two minutes overdue.");
+        check(timedNotRun.contains("Default") && timedNotRun.contains("turn off the kitchen light at 19:00")
+            && timedNotRun.contains("Not run"), "timed not-run notification names the command");
+        String timedUnknown = SessionNotices.timedText("Default", "turn on the fan for 5 minutes",
+            "Outcome unknown: the scheduled command may have run.");
+        check(timedUnknown.contains("turn on the fan for 5 minutes") && timedUnknown.contains("Outcome unknown"),
+            "timed unknown notification names the command");
         check(SessionNotices.finishedTitle("Default").contains("Default"), "finished title names the profile");
         check(SessionNotices.finishedTitle("Default").contains("Reply finished"), "finished title says finished");
         check(SessionNotices.finishedText(start).startsWith("Started "), "finished text includes the reply start");

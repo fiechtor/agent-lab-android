@@ -11,10 +11,13 @@ import android.os.Build;
 final class TimedAlarm {
     static final String ACTION_RUN = "nl.fiechtor.agent.action.TIMED_RUN";
     static final String ACTION_WATCHDOG = "nl.fiechtor.agent.action.TIMED_WATCHDOG";
+    static final String ACTION_CHECK = "nl.fiechtor.agent.action.TIMED_CHECK";
     static final String EXTRA_ID = "nl.fiechtor.agent.TIMED_ID";
     private static final String DATA_PREFIX = "agentlab://timed/";
     // Inexact backstop after the run window; it only reconciles and notifies, never runs a command.
     static final long BACKSTOP_MARGIN_MS = 15000L;
+    // Inexact due-time check: as early as Android allows when exact-alarm access is gone.
+    static final long CHECK_MARGIN_MS = 1000L;
 
     private TimedAlarm() {}
 
@@ -72,10 +75,26 @@ final class TimedAlarm {
         }
     }
 
+    // Inexact alarm around the due time: wakes the receiver to report missing exact-alarm
+    // access rather than waiting for the late backstop. Never runs the command itself.
+    static boolean armCheck(Context context, TimedCommands.Entry entry) {
+        if (context == null || entry == null || entry.id == null || entry.id.isEmpty()) return false;
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return false;
+        long trigger = Math.max(entry.dueAt + CHECK_MARGIN_MS, System.currentTimeMillis() + 1000L);
+        try {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger,
+                pendingIntent(context, ACTION_CHECK, entry.id, true));
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     static void cancel(Context context, String id) {
         if (context == null || id == null || id.isEmpty()) return;
         AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        for (String action : new String[]{ACTION_RUN, ACTION_WATCHDOG}) {
+        for (String action : new String[]{ACTION_RUN, ACTION_WATCHDOG, ACTION_CHECK}) {
             PendingIntent pi = pendingIntent(context, action, id, false);
             if (am != null && pi != null) am.cancel(pi);
             if (pi != null) pi.cancel();
