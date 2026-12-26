@@ -287,6 +287,9 @@ public class WakeHardeningTest {
         check(WakeDeliveryPolicy.locked(false, true), "current keyguard lock restricts");
         check(WakeDeliveryPolicy.locked(true, false), "detection lock restricts");
         check(!WakeDeliveryPolicy.locked(false, false), "both unlocked is unrestricted");
+        WakeGuard.Start unlockedMismatch = WakeGuard.begin(new WakeGuard.Facts(false, WakeGuard.Speaker.MISMATCH, () -> false));
+        check(!unlockedMismatch.restricted() && WakeGuard.speakerPolicy(unlockedMismatch.session()) == WakeGuard.SpeakerPolicy.UNRESTRICTED,
+            "unlocked wake words ignore a trained unknown-boundary speaker mismatch");
 
         equal(WakeGuard.Speaker.MATCH, WakeDeliveryPolicy.guardSpeaker(SpeakerFacts.Fact.MATCH), "match fact maps");
         equal(WakeGuard.Speaker.NOT_TRAINED, WakeDeliveryPolicy.guardSpeaker(SpeakerFacts.Fact.NOT_TRAINED), "not-trained fact maps");

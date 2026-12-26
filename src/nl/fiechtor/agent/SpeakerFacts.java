@@ -36,9 +36,10 @@ final class SpeakerFacts {
     }
 
     // Without usable KWS timestamps the command span starts at 0 and includes the wake phrase,
-    // so its speech-length gate cannot be trusted. A locked trained command fails closed;
-    // unlocked sessions keep their existing speaker handling.
-    static boolean unknownBoundaryRejectsLocked(boolean hasProfile, boolean locked, long boundaryAbs) {
-        return hasProfile && locked && boundaryAbs < 0;
+    // so its speech-length gate cannot be trusted. Any existing voice profile makes the fact
+    // MISMATCH regardless of lock state; only restricted delivery consults it, so unlocked
+    // Anyone and Enrolled-owner wake commands keep their existing launch behavior.
+    static boolean unknownBoundaryRejects(boolean hasProfile, long boundaryAbs) {
+        return hasProfile && boundaryAbs < 0;
     }
 }

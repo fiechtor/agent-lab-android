@@ -39,14 +39,13 @@ public class SpeakerFactsTest {
         check(!SpeakerFacts.ownerAllowed(true, true, false, true, false), "owner awake fails model");
         check(!SpeakerFacts.ownerAllowed(true, true, true, false, false), "owner awake fails similarity");
         check(!SpeakerFacts.ownerAllowed(true, true, true, true, true), "owner awake fails closed on error");
-        check(!SpeakerFacts.unknownBoundaryRejectsLocked(false, true, -1), "no profile at unknown boundary is not a mismatch");
-        check(!SpeakerFacts.unknownBoundaryRejectsLocked(true, false, -1), "unlocked unknown boundary keeps existing speaker behavior");
-        check(!SpeakerFacts.unknownBoundaryRejectsLocked(true, true, 0), "locked known boundary is not rejected by boundary alone");
-        check(SpeakerFacts.unknownBoundaryRejectsLocked(true, true, -1), "locked trained unknown boundary is a mismatch");
+        check(!SpeakerFacts.unknownBoundaryRejects(false, -1), "no profile at unknown boundary is not a mismatch");
+        check(!SpeakerFacts.unknownBoundaryRejects(true, 0), "known boundary is not rejected by boundary alone");
+        check(SpeakerFacts.unknownBoundaryRejects(true, -1), "trained unknown boundary mismatches regardless of lock state");
         long sr = AudioFeatures.SAMPLE_RATE;
         long knownBoundary = SpeakerSegments.keywordEndSample(8 * sr, 5 * sr, 0, 0.5f);
-        check(knownBoundary > 0 && !SpeakerFacts.unknownBoundaryRejectsLocked(true, true, knownBoundary),
-            "a normal sherpa timestamp maps to a known locked boundary");
+        check(knownBoundary > 0 && !SpeakerFacts.unknownBoundaryRejects(true, knownBoundary),
+            "a normal sherpa timestamp maps to a known boundary");
         System.out.println("SpeakerFactsTest: " + checks + " checks passed.");
     }
 }
