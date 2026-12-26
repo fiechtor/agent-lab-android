@@ -36,6 +36,7 @@ No room detection: the router uses a room named in the command or the one from t
 - If Home Assistant cannot be reached, retry for two minutes, then notify. It never runs later than that.
 - After a phone restart, timed commands are scheduled again. One that is more than two minutes overdue is not run, and the owner is notified.
 - Scheduling exact alarms needs Android's Alarms & reminders special access (`SCHEDULE_EXACT_ALARM`); without it a timed command is not scheduled, and a duration's first half is not run either.
+- For a temporary duration, if the first call definitely did not happen (refused, Home Assistant error, or never sent), its scheduled undo is cancelled and the chat/context record says so; a timeout after sending keeps the undo. With partial success, the undo is kept only for what succeeded where the call shape allows, otherwise the undo is kept.
 
 ## What the owner sees
 

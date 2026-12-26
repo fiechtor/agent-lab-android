@@ -93,13 +93,19 @@ final class McpClient {
         }
     }
 
+    // The server refused the action request, or answered with a JSON-RPC error, so the action
+    // definitely did not run. Unlike a timeout after sending, it is safe to record as not done.
+    static final class RejectedException extends IOException {
+        RejectedException(String message) { super(message); }
+    }
+
     private CallResult call(String tool, Map<String,Object> args) throws IOException {
         try { initialize(); }
         catch (IOException e) { throw new UnsentException(e); }
         LinkedHashMap<String,Object> params = new LinkedHashMap<>();
         params.put("name", tool);
         params.put("arguments", args == null ? Collections.<String,Object>emptyMap() : args);
-        Map<?,?> result = request("tools/call", params);
+        Map<?,?> result = request("tools/call", params, true);
         boolean isError = Boolean.TRUE.equals(result.get("isError"));
         Object content = result.get("content");
         StringBuilder text = new StringBuilder();
@@ -140,12 +146,18 @@ final class McpClient {
     }
 
     private Map<?,?> request(String method, Map<String,Object> params) throws IOException {
+        return request(method, params, false);
+    }
+
+    private Map<?,?> request(String method, Map<String,Object> params, boolean action) throws IOException {
         int id = nextId++;
-        Map<?,?> reply = send(message(id, method, params), id);
+        Map<?,?> reply = send(message(id, method, params), id, action);
         Object error = reply.get("error");
         if (error != null) {
             Object text = error instanceof Map ? ((Map<?,?>) error).get("message") : null;
-            throw new IOException("The server refused " + method + (text instanceof String ? ": " + clip((String) text) : "."));
+            String message = "The server refused " + method + (text instanceof String ? ": " + clip((String) text) : ".");
+            if (action) throw new RejectedException(message);
+            throw new IOException(message);
         }
         if (!(reply.get("result") instanceof Map)) throw new IOException("The server sent an invalid answer.");
         return (Map<?,?>) reply.get("result");
@@ -175,17 +187,36 @@ final class McpClient {
 
     // With no id this is a notification and the answer's body does not matter.
     private Map<?,?> send(String body, Integer id) throws IOException {
-        HttpURLConnection c = open("POST");
+        return send(body, id, false);
+    }
+
+    private Map<?,?> send(String body, Integer id, boolean action) throws IOException {
+        HttpURLConnection c;
+        try { c = open("POST"); }
+        catch (IOException e) { throw action ? new UnsentException(e) : e; }
         try {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("Accept", "application/json, text/event-stream");
             byte[] data = body.getBytes(StandardCharsets.UTF_8);
             c.setFixedLengthStreamingMode(data.length);
-            try (OutputStream out = c.getOutputStream()) { out.write(data); }
+            OutputStream out;
+            try { out = c.getOutputStream(); }
+            catch (IOException e) { throw action ? new UnsentException(e) : e; }
+            try (OutputStream stream = out) { stream.write(data); }
             int code = c.getResponseCode();
-            if (code >= 300 && code < 400) throw new IOException("The server redirects. Enter the final URL.");
-            if (code == 401 || code == 403) throw new IOException("HTTP " + code + ": the server rejected the token or headers.");
+            if (code >= 300 && code < 400) {
+                String message = "The server redirects. Enter the final URL.";
+                throw action ? new RejectedException(message) : new IOException(message);
+            }
+            if (code == 401 || code == 403) {
+                String message = "HTTP " + code + ": the server rejected the token or headers.";
+                throw action ? new RejectedException(message) : new IOException(message);
+            }
+            if (code >= 400 && code < 500) {
+                String message = "HTTP " + code + " from the server.";
+                throw action ? new RejectedException(message) : new IOException(message);
+            }
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code + " from the server.");
             String sessionId = c.getHeaderField("Mcp-Session-Id");
             if (sessionId != null && sessionId.matches("[\\x21-\\x7e]+")) session = sessionId;

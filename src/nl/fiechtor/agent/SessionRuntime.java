@@ -73,7 +73,8 @@ final class SessionRuntime {
         final long[] dueAt, inverseDueAt;
         final boolean anyTimed;
         final ArrayList<TimedCommands.Entry> scheduledEntries = new ArrayList<>();
-        String undoSummary = "";
+        final String[] undoIds, undoSummaries;
+        final boolean[] undoCancelled;
         int remaining;
         boolean finished, enqueuing, applied;
         RoutedJob(RoutedRequest request, String serverId, int serverRevision, String serverUrl, String sessionId,
@@ -88,6 +89,9 @@ final class SessionRuntime {
             results = new Routing.Result[calls.size()];
             parts = new ChatModel.Part[calls.size()];
             states = new ChatModel.State[calls.size()];
+            undoIds = new String[calls.size()];
+            undoSummaries = new String[calls.size()];
+            undoCancelled = new boolean[calls.size()];
             remaining = calls.size();
         }
     }
@@ -591,7 +595,9 @@ final class SessionRuntime {
                 result = Routing.result(text, callResult.isError, prepared.call);
             } catch (Exception e) {
                 String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                result = new Routing.Result(false, "", McpServers.clean(McpServers.redact(message, job.serverHeaders.values())));
+                String cleaned = McpServers.clean(McpServers.redact(message, job.serverHeaders.values()));
+                boolean definite = e instanceof McpClient.UnsentException || e instanceof McpClient.RejectedException;
+                result = new Routing.Result(false, false, !definite, "", cleaned);
             }
             Routing.Result done = result;
             manager.main.post(() -> {
@@ -686,7 +692,8 @@ final class SessionRuntime {
             if (!rc.allowed) { failTimedBatchInner(job, "The command was refused."); return; }
         }
         ArrayList<TimedCommands.Entry> entries = new ArrayList<>();
-        StringBuilder undo = new StringBuilder();
+        String[] pendingUndoIds = new String[job.calls.size()];
+        String[] pendingUndoSummaries = new String[job.calls.size()];
         for (int i = 0; i < job.calls.size(); i++) {
             Routing.Prepared p = job.calls.get(i);
             if (p.call.at != null) {
@@ -694,10 +701,11 @@ final class SessionRuntime {
                     Store.GRANT_ASK.equals(profile.grants.get(p.engineTool)), job.request.utterance));
             } else if (p.call.forSeconds > 0) {
                 Routing.Prepared inv = job.inverse[i];
-                entries.add(timedEntry(profile, server, inv, job.inverseDueAt[i],
-                    Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)), job.request.utterance));
-                if (undo.length() > 0) undo.append(' ');
-                undo.append(Routing.undoSummary(inv.call, job.inverseDueAt[i]));
+                TimedCommands.Entry invEntry = timedEntry(profile, server, inv, job.inverseDueAt[i],
+                    Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)), job.request.utterance);
+                entries.add(invEntry);
+                pendingUndoIds[i] = invEntry.id;
+                pendingUndoSummaries[i] = Routing.undoSummary(inv.call, job.inverseDueAt[i]);
             }
         }
         ArrayList<TimedCommands.Entry> added = new ArrayList<>();
@@ -713,7 +721,10 @@ final class SessionRuntime {
             added.add(entry);
         }
         job.scheduledEntries.addAll(entries);
-        job.undoSummary = undo.toString();
+        for (int i = 0; i < job.calls.size(); i++) {
+            job.undoIds[i] = pendingUndoIds[i];
+            job.undoSummaries[i] = pendingUndoSummaries[i];
+        }
         for (int i = 0; i < job.calls.size(); i++) {
             Routing.Prepared p = job.calls.get(i);
             RoutedCall rc = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
@@ -759,8 +770,23 @@ final class SessionRuntime {
     private void finishRoutedCall(RoutedCall routed, Routing.Result result, ChatModel.State state) {
         routedCalls.remove(routed.id);
         RoutedJob job = routed.job;
-        job.results[routed.index] = result;
-        job.states[routed.index] = state;
+        int index = routed.index;
+        Routing.Prepared prepared = index >= 0 && index < job.calls.size() ? job.calls.get(index) : null;
+        if (prepared != null && prepared.call.forSeconds > 0 && job.undoIds[index] != null
+                && !job.undoCancelled[index] && Routing.cancelsUndo(prepared.call, result)) {
+            String undoId = job.undoIds[index];
+            if (manager.cancelTimed(undoId)) {
+                job.undoCancelled[index] = true;
+                job.undoSummaries[index] = "";
+                for (int i = job.scheduledEntries.size() - 1; i >= 0; i--) {
+                    TimedCommands.Entry scheduled = job.scheduledEntries.get(i);
+                    if (scheduled != null && undoId.equals(scheduled.id)) job.scheduledEntries.remove(i);
+                }
+                result = Routing.withUndoCancelled(result, job.inverseDueAt[index]);
+            }
+        }
+        job.results[index] = result;
+        job.states[index] = state;
         chat.routedCall(job.turn, routed.part, state, result.message,
             state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED ? "" : result.message);
         if (--job.remaining <= 0) completeRoutedJob(job);
@@ -780,7 +806,13 @@ final class SessionRuntime {
         if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
-        if (!job.undoSummary.isEmpty()) answer = answer.isEmpty() ? job.undoSummary : answer + " " + job.undoSummary;
+        StringBuilder undo = new StringBuilder();
+        for (String summary : job.undoSummaries) {
+            if (summary == null || summary.isEmpty()) continue;
+            if (undo.length() > 0) undo.append(' ');
+            undo.append(summary);
+        }
+        if (undo.length() > 0) answer = answer.isEmpty() ? undo.toString() : answer + " " + undo;
         if (answer.isEmpty()) answer = "Done.";
         chat.routedAnswer(job.turn, answer);
         manager.notifyDelta(this);
@@ -819,7 +851,8 @@ final class SessionRuntime {
         LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
         String context;
         if (allScheduled) context = Routing.scheduledContextText(job.request.utterance, job.scheduledEntries);
-        else if (!anyProgress && job.anyTimed) context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(job.results));
+        else if (!anyProgress && job.anyTimed && job.scheduledEntries.isEmpty())
+            context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(job.results));
         else context = Routing.contextText(job.request.utterance, job.calls, Arrays.asList(job.results), job.scheduledEntries);
         payload.put("context", context);
         payload.put("details", details);

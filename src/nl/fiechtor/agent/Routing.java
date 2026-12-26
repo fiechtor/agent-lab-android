@@ -199,13 +199,70 @@ final class Routing {
         return phrase + " at " + TimedCommands.clock(undoAt) + ".";
     }
 
+    // When the first call definitely did not happen, its scheduled undo is cancelled. A call
+    // that may have happened (timeout after sending) keeps it. Partial success keeps the undo
+    // unless the call targets one named device that the server reports failed.
+    static boolean cancelsUndo(Router.Call primary, Result result) {
+        if (primary == null || result == null || result.maybeHappened || result.ok) return false;
+        if (!result.partial) return true;
+        String name = namedTarget(primary);
+        if (name == null) return false;
+        boolean failed = containsIgnoreCase(result.failed, name);
+        boolean succeeded = containsIgnoreCase(result.succeeded, name);
+        return failed && !succeeded;
+    }
+
+    static String undoCancelledNote(long undoAt) {
+        return "The undo at " + TimedCommands.clock(undoAt) + " was cancelled because the command did not happen.";
+    }
+
+    static Result withUndoCancelled(Result result, long undoAt) {
+        if (result == null) return new Result(false, "", undoCancelledNote(undoAt));
+        String suffix = undoCancelledNote(undoAt);
+        String base = result.message == null ? "" : result.message.trim();
+        String message = base.isEmpty() ? suffix : base + (endsSentence(base) ? " " : ". ") + suffix;
+        return new Result(result.ok, result.partial, result.maybeHappened, result.speech, message,
+            result.succeeded, result.failed);
+    }
+
+    private static String namedTarget(Router.Call call) {
+        if (call.args == null) return null;
+        Object name = call.args.get("name");
+        if (!(name instanceof String) || ((String) name).trim().isEmpty()) return null;
+        return ((String) name).trim();
+    }
+
+    private static boolean containsIgnoreCase(List<String> values, String target) {
+        if (values == null || target == null) return false;
+        for (String v : values) if (v != null && v.trim().equalsIgnoreCase(target)) return true;
+        return false;
+    }
+
+    private static boolean endsSentence(String text) {
+        if (text.isEmpty()) return true;
+        char c = text.charAt(text.length() - 1);
+        return c == '.' || c == '!' || c == '?';
+    }
+
     static final class Result {
-        final boolean ok, partial;
+        final boolean ok, partial, maybeHappened;
         final String speech, message;
-        Result(boolean ok, String speech, String message) { this(ok, false, speech, message); }
+        final List<String> succeeded, failed;
+        Result(boolean ok, String speech, String message) {
+            this(ok, false, false, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
         Result(boolean ok, boolean partial, String speech, String message) {
-            this.ok = ok; this.partial = partial;
+            this(ok, partial, false, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
+        Result(boolean ok, boolean partial, boolean maybeHappened, String speech, String message) {
+            this(ok, partial, maybeHappened, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
+        Result(boolean ok, boolean partial, boolean maybeHappened, String speech, String message,
+                List<String> succeeded, List<String> failed) {
+            this.ok = ok; this.partial = partial; this.maybeHappened = maybeHappened;
             this.speech = speech == null ? "" : speech; this.message = message == null ? "" : message;
+            this.succeeded = succeeded == null ? Collections.<String>emptyList() : succeeded;
+            this.failed = failed == null ? Collections.<String>emptyList() : failed;
         }
         boolean progressed() { return ok || partial; }
     }
@@ -235,12 +292,13 @@ final class Routing {
         }
         String fallback = appSpeech(call);
         String speech = spoken.isEmpty() ? fallback : McpServers.cleanResult(spoken);
-        List<String> failed = failedNames(body.get("data"));
+        List<String> failed = names(body.get("data"), "failed");
         if (!failed.isEmpty()) {
             String base = speech.isEmpty() ? "The command partially failed." : speech;
             String message = base + " Failed: " + join(failed) + ".";
-            boolean someSucceeded = succeeded(body.get("data"));
-            return new Result(false, someSucceeded, message, message);
+            List<String> succeeded = names(body.get("data"), "success");
+            boolean someSucceeded = !succeeded.isEmpty();
+            return new Result(false, someSucceeded, false, message, message, succeeded, failed);
         }
         if (speech.isEmpty()) speech = "Done.";
         return new Result(true, speech, speech);
@@ -248,27 +306,23 @@ final class Routing {
 
     // Home Assistant's IntentResponse data.failed lists targets whose service call failed,
     // even when response_type is action_done and some other targets succeeded.
-    private static List<String> failedNames(Object dataValue) {
+    private static List<String> names(Object dataValue, String key) {
         if (!(dataValue instanceof Map)) return Collections.emptyList();
-        Object failed = ((Map<?,?>) dataValue).get("failed");
-        if (!(failed instanceof List)) return Collections.emptyList();
+        Object list = ((Map<?,?>) dataValue).get(key);
+        if (!(list instanceof List)) return Collections.emptyList();
         LinkedHashSet<String> names = new LinkedHashSet<>();
-        for (Object raw : (List<?>) failed) {
-            if (!(raw instanceof Map)) continue;
-            Map<?,?> target = (Map<?,?>) raw;
-            Object name = target.get("name");
-            if (!(name instanceof String) || ((String) name).trim().isEmpty()) name = target.get("id");
+        for (Object raw : (List<?>) list) {
+            Object name = raw;
+            if (raw instanceof Map) {
+                Map<?,?> target = (Map<?,?>) raw;
+                name = target.get("name");
+                if (!(name instanceof String) || ((String) name).trim().isEmpty()) name = target.get("id");
+            }
             if (!(name instanceof String)) continue;
             String cleaned = McpServers.clean((String) name);
             if (!cleaned.isEmpty()) names.add(cleaned);
         }
         return new ArrayList<>(names);
-    }
-
-    private static boolean succeeded(Object dataValue) {
-        if (!(dataValue instanceof Map)) return false;
-        Object success = ((Map<?,?>) dataValue).get("success");
-        return success instanceof List && !((List<?>) success).isEmpty();
     }
 
     private static String join(List<String> names) {

@@ -149,6 +149,21 @@ public class RoutingTest {
         check(partial.progressed(), "partial result progressed");
         check(partial.message.contains("Kitchen light"), "failed target name reported");
         check(partial.message.contains("Turned off the kitchen lights"), "partial success speech kept");
+        check(Routing.cancelsUndo(on, partial), "partial failure of the named target cancels its undo");
+        Router.Call area = call(Routing.TURN_ON, map("area", "Kitchen", "domain", Arrays.asList("light")));
+        check(!Routing.cancelsUndo(area, partial), "partial broad call keeps the undo");
+        Router.Call on2 = call(Routing.TURN_ON, map("name", "Hall light", "domain", Arrays.asList("light")));
+        check(!Routing.cancelsUndo(on2, partial), "partial result keeps undo for the target that succeeded");
+        check(!Routing.cancelsUndo(on, r), "success keeps the undo");
+        check(!Routing.cancelsUndo(on, new Routing.Result(false, false, true, "", "timed out")),
+            "timeout after sending keeps the undo");
+        Routing.Result haError = new Routing.Result(false, "", "Home Assistant could not carry out the command.");
+        check(Routing.cancelsUndo(on, haError), "definite HA error cancels the undo");
+        check(Routing.cancelsUndo(on, new Routing.Result(false, "", "Refused: denied")), "refused cancels the undo");
+        Routing.Result undoGone = Routing.withUndoCancelled(haError, 0);
+        check(undoGone.message.contains("Home Assistant could not carry out")
+            && undoGone.message.contains("undo at") && undoGone.message.contains("cancelled"),
+            "cancelled undo is stated in the record");
         Routing.Result failedOnly = Routing.result("{\"speech\":{},\"response_type\":\"action_done\","
             + "\"data\":{\"success\":[],\"failed\":[{\"name\":\"Hall light\"},{\"id\":\"fan.bed\"}]}}", false, on);
         check(!failedOnly.ok && !failedOnly.partial && failedOnly.message.contains("Hall light") && failedOnly.message.contains("fan.bed"),
