@@ -148,7 +148,6 @@ final class Routing {
         ArrayList<Prepared> out = new ArrayList<>();
         for (Router.Call call : calls) {
             if (call == null || call.tool == null) return null;
-            if (call.forSeconds > 0 || call.at != null) return null; // timed commands are #108
             String engine = names.get(call.tool);
             if (engine == null) return null;
             String level = profile.grants.get(engine);
@@ -159,6 +158,45 @@ final class Routing {
             out.add(new Prepared(call, engine, canonical, display));
         }
         return out;
+    }
+
+    static boolean isTimed(Prepared p) {
+        return p != null && p.call != null && (p.call.at != null || p.call.forSeconds > 0);
+    }
+
+    // The call that undoes a "for N minutes" change. Null when that tool is not granted
+    // or the change cannot be undone.
+    static Prepared inverse(Store.Profile profile, McpServers.Server server, Prepared p) {
+        if (p == null || p.call == null || p.call.forSeconds <= 0) return null;
+        String inverseTool;
+        if (TURN_ON.equals(p.call.tool)) inverseTool = TURN_OFF;
+        else if (TURN_OFF.equals(p.call.tool)) inverseTool = TURN_ON;
+        else return null;
+        List<Prepared> prepared = prepare(profile, server,
+            Collections.singletonList(new Router.Call(inverseTool, p.call.args, 0, null)));
+        return prepared == null || prepared.isEmpty() ? null : prepared.get(0);
+    }
+
+    // "Turns on the kitchen light." from the past-tense sentence used after a call.
+    static String actionPhrase(Router.Call call) {
+        String speech = appSpeech(call);
+        if (speech.startsWith("Turned ")) return "Turns " + speech.substring(7);
+        if (speech.startsWith("Set ")) return "Sets " + speech.substring(4);
+        if (speech.startsWith("Changed ")) return "Changes " + speech.substring(8);
+        if (speech.startsWith("Started ")) return "Starts " + speech.substring(8);
+        return speech;
+    }
+
+    // The confirmation note for a duration names what happens now and what is undone when.
+    static String durationNote(Router.Call primary, Router.Call inverse, long undoAt) {
+        return "Runs now: " + actionPhrase(primary) + " Undone at " + TimedCommands.clock(undoAt)
+            + ": " + actionPhrase(inverse);
+    }
+
+    static String undoSummary(Router.Call inverse, long undoAt) {
+        String phrase = actionPhrase(inverse);
+        if (phrase.endsWith(".")) phrase = phrase.substring(0, phrase.length() - 1);
+        return phrase + " at " + TimedCommands.clock(undoAt) + ".";
     }
 
     static final class Result {
@@ -288,6 +326,11 @@ final class Routing {
 
     // The record fed to the engine as a custom context message after a routed command.
     static String contextText(String utterance, List<Prepared> calls, List<Result> results) {
+        return contextText(utterance, calls, results, Collections.<TimedCommands.Entry>emptyList());
+    }
+
+    static String contextText(String utterance, List<Prepared> calls, List<Result> results,
+            List<TimedCommands.Entry> scheduled) {
         StringBuilder out = new StringBuilder();
         out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
@@ -300,6 +343,53 @@ final class Routing {
             else out.append(" -> failed: ").append(r.message);
             out.append('\n');
         }
+        appendScheduled(out, scheduled);
         return out.toString().trim();
+    }
+
+    static String scheduledContextText(String utterance, List<TimedCommands.Entry> entries) {
+        StringBuilder out = new StringBuilder();
+        out.append("Spoken command scheduled by Agent Lab routing (context only; it has not run yet; do not run it yourself).\n");
+        out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        appendScheduled(out, entries);
+        return out.toString().trim();
+    }
+
+    static String notRunContextText(String utterance, List<Prepared> calls, List<Result> results) {
+        StringBuilder out = new StringBuilder();
+        out.append("Spoken command was not carried out by Agent Lab routing (context only; do not run it again).\n");
+        out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        for (int i = 0; i < calls.size(); i++) {
+            Prepared p = calls.get(i);
+            Result r = i < results.size() ? results.get(i) : null;
+            out.append("- ").append(p.call.tool).append(' ').append(Grants.canonical(p.call.args));
+            out.append(r == null ? " -> not run" : " -> not run: " + r.message);
+            out.append('\n');
+        }
+        return out.toString().trim();
+    }
+
+    static String timedResultContextText(TimedCommands.Result r) {
+        if (r == null) return "";
+        boolean ok = r.ok();
+        StringBuilder out = new StringBuilder();
+        if (ok) out.append("Scheduled command carried out by Agent Lab routing (context only; do not run it again).\n");
+        else out.append("Scheduled command was not carried out by Agent Lab routing (context only; do not run it again).\n");
+        out.append("The owner said: \"").append(r.utterance == null ? "" : r.utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        out.append("- ").append(r.tool).append(' ').append(Grants.canonical(r.args));
+        if (ok) out.append(" -> ").append(r.message);
+        else out.append(" -> failed: ").append(r.message);
+        out.append('\n');
+        return out.toString().trim();
+    }
+
+    private static void appendScheduled(StringBuilder out, List<TimedCommands.Entry> scheduled) {
+        if (scheduled == null) return;
+        for (TimedCommands.Entry e : scheduled) {
+            if (e == null) continue;
+            out.append("- ").append(e.tool).append(' ').append(Grants.canonical(e.args))
+                .append(" -> scheduled for ").append(TimedCommands.clock(e.dueAt))
+                .append(" (not run yet; do not run it yourself)\n");
+        }
     }
 }

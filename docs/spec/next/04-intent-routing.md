@@ -31,9 +31,11 @@ No room detection: the router uses a room named in the command or the one from t
 
 ## Timed commands
 
-- One-off delays and clock times only (repeating: #90). The phone schedules them, and the owner can list and cancel them.
+- One-off delays and clock times only (repeating: #90). The phone schedules them with Android exact alarms and lists and cancels them in Settings > Routing.
 - With an Ask grant the owner confirms when giving the command; it then runs without asking. If the grant has been removed by then, it does not run.
 - If Home Assistant cannot be reached, retry for two minutes, then notify. It never runs later than that.
+- After a phone restart, timed commands are scheduled again. One that is more than two minutes overdue is not run, and the owner is notified.
+- Scheduling exact alarms needs Android's Alarms & reminders special access (`SCHEDULE_EXACT_ALARM`); without it a timed command is not scheduled, and a duration's first half is not run either.
 
 ## What the owner sees
 
@@ -44,6 +46,5 @@ No room detection: the router uses a room named in the command or the one from t
 
 - How the app knows which MCP server is Home Assistant.
 - Whether labels are worth keeping an admin token for.
-- What happens to scheduled commands after the phone restarts.
 - What happens to a routed command while the session is busy with the LLM.
 - Whether Turn on activates a scene (verify on a real server).

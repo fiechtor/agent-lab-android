@@ -105,10 +105,24 @@ public class RoutingTest {
         off.grants.put("mcp__home_assistant__intent__HassTurnOn", Store.GRANT_ALLOW);
         check(Routing.prepare(off, s, calls) == null, "off tool hands whole command to LLM");
         check(Routing.prepare(p, s, Collections.singletonList(
-            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))) == null, "for-time call goes to LLM");
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))) != null,
+            "for-time call is prepared by the app");
+        check(Routing.inverse(p, s, Routing.prepare(p, s, Collections.singletonList(
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))).get(0)) == null,
+            "missing inverse grant has no inverse");
+        p.grants.put("mcp__home_assistant__intent__HassTurnOff", Store.GRANT_ASK);
+        Routing.Prepared forOn = Routing.prepare(p, s, Collections.singletonList(
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))).get(0);
         check(Routing.prepare(p, s, Collections.singletonList(
             new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 0,
-                java.time.ZonedDateTime.now()))) == null, "at-time call goes to LLM");
+                java.time.ZonedDateTime.now()))) != null, "at-time call is prepared by the app");
+        Routing.Prepared inverse = Routing.inverse(p, s, forOn);
+        check(inverse != null, "inverse made when granted");
+        equal(Routing.TURN_OFF, inverse.call.tool, "inverse flips the tool");
+        equal("\"Kitchen light\"", inverse.canonical.get("name"), "inverse keeps the target");
+        check(Routing.isTimed(forOn), "for-time is timed");
+        check(!Routing.isTimed(Routing.prepare(p, s, calls).get(0)), "plain call is not timed");
+        p.grants.put("mcp__home_assistant__intent__HassTurnOff", Store.GRANT_ALLOW);
         check(Routing.prepare(p, s, Collections.singletonList(
             call("unknown__Tool", map("name", "x")))) == null, "unknown tool goes to LLM");
         check(Routing.prepare(p, s, Collections.<Router.Call>emptyList()) == null, "no calls goes to LLM");
@@ -168,6 +182,38 @@ public class RoutingTest {
         check(note.contains("turn on the kitchen light"), "note quotes utterance");
         check(note.contains("intent__HassTurnOn"), "note names call");
         check(note.contains("Turned on the kitchen light"), "note includes result");
+
+        TimedCommands.Entry scheduled = new TimedCommands.Entry();
+        scheduled.tool = Routing.TURN_OFF;
+        scheduled.engineTool = "mcp__home_assistant__intent__HassTurnOff";
+        scheduled.args = map("name", "Kitchen light");
+        scheduled.dueAt = System.currentTimeMillis() + 600000;
+        String sched = Routing.scheduledContextText("kitchen off in ten minutes", Collections.singletonList(scheduled));
+        check(sched.contains("has not run yet"), "scheduled context says not run yet");
+        check(sched.contains("do not run it yourself"), "scheduled context tells the LLM not to run it");
+        check(sched.contains("scheduled for"), "scheduled context names the time");
+        String carried = Routing.contextText("turn on for 5 minutes", prepared, results, Collections.singletonList(scheduled));
+        check(carried.contains("already carried out") && carried.contains("scheduled for"), "carried-out context also lists the undo");
+        String failed = Routing.notRunContextText("kitchen off in ten minutes", prepared,
+            Collections.singletonList(new Routing.Result(false, "", "Not scheduled: no access")));
+        check(failed.contains("was not carried out") && failed.contains("Not scheduled"), "not-run context");
+
+        TimedCommands.Result timed = new TimedCommands.Result();
+        timed.tool = Routing.TURN_OFF; timed.engineTool = "mcp__home_assistant__intent__HassTurnOff";
+        timed.args = map("name", "Kitchen light"); timed.utterance = "kitchen off at 19:00";
+        timed.state = ChatModel.State.DONE.name(); timed.message = "Turned off Kitchen light.";
+        String resultNote = Routing.timedResultContextText(timed);
+        check(resultNote.contains("Scheduled command carried out") && resultNote.contains("do not run it again"),
+            "timed result context is marked carried out");
+        timed.state = ChatModel.State.NOT_RUN.name(); timed.message = "Not run: overdue.";
+        check(Routing.timedResultContextText(timed).contains("was not carried out"), "failed timed result context");
+
+        Router.Call on = call(Routing.TURN_ON, map("name", "Kitchen light"));
+        Router.Call inv = call(Routing.TURN_OFF, map("name", "Kitchen light"));
+        String duration = Routing.durationNote(on, inv, 0);
+        check(duration.contains("Runs now") && duration.contains("Undone at") && duration.contains("Turns off"),
+            "duration confirmation names both actions and time");
+        check(Routing.undoSummary(inv, 0).startsWith("Turns off Kitchen light at "), "undo summary");
     }
 
     public static void main(String[] args) {

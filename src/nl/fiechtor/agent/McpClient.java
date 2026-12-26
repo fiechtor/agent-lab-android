@@ -74,8 +74,18 @@ final class McpClient {
         return new ArrayList<>(tools.values());
     }
 
+    // The action request could not even be sent (failed while connecting or initializing),
+    // so retrying it cannot make the server carry it out twice.
+    static final class UnsentException extends IOException {
+        UnsentException(IOException cause) {
+            super(cause == null ? "The call was not sent." : cause.getMessage());
+            if (cause != null) initCause(cause);
+        }
+    }
+
     private CallResult call(String tool, Map<String,Object> args) throws IOException {
-        initialize();
+        try { initialize(); }
+        catch (IOException e) { throw new UnsentException(e); }
         LinkedHashMap<String,Object> params = new LinkedHashMap<>();
         params.put("name", tool);
         params.put("arguments", args == null ? Collections.<String,Object>emptyMap() : args);

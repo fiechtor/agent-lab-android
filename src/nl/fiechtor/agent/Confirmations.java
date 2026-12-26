@@ -26,6 +26,10 @@ final class Confirmations {
         String callId = "";
         // True for a spoken routed command the app runs itself instead of the engine gate.
         boolean routed;
+        // Extra line for the sheet and speech, e.g. what a duration will undo and when.
+        String note = "";
+        // Timed duration confirmation must reach the owner even when the primary tool is Allow.
+        boolean forceConfirm;
         Request(String id, String tool, LinkedHashMap<String,String> canonicalArgs, LinkedHashMap<String,String> displayArgs) {
             this(id, tool, canonicalArgs, displayArgs, null, null, null);
         }
@@ -99,7 +103,7 @@ final class Confirmations {
             Grants.Decision decision = Grants.check(profile, request.tool, request.canonicalArgs, sessionAllowed);
             if (Grants.BLOCK.equals(decision.action)) { responder.answer(request, false, decision.reason); continue; }
             // A guard hit always reaches the owner, even under Allow, a matching rule or For this session.
-            if (!request.guarded() && Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
+            if (!request.guarded() && !request.forceConfirm && Grants.ALLOW.equals(decision.action)) { responder.answer(request, true, null); continue; }
             pending = request;
             deadlineMs = clock.nowMs() + timeoutSeconds * 1000L;
             return;
@@ -172,5 +176,19 @@ final class Confirmations {
         queue.clear();
         pending = null;
         sessionAllowed.clear();
+    }
+
+    // Removes waiting requests by id without answering them (the caller reports their outcome).
+    boolean remove(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return false;
+        boolean changed = false;
+        if (pending != null && ids.contains(pending.id)) { pending = null; changed = true; }
+        if (!queue.isEmpty()) {
+            Iterator<Request> it = queue.iterator();
+            while (it.hasNext()) {
+                if (ids.contains(it.next().id)) { it.remove(); changed = true; }
+            }
+        }
+        return changed;
     }
 }

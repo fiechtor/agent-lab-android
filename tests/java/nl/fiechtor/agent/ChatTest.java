@@ -164,6 +164,21 @@ public class ChatTest {
         equal("mcp__ha__light__HassLightSet:DONE", parts(restoredTurn.group()), "routed calls restored");
         equal("text:Set Bedroom light to 30%.", parts(restoredTurn.answer()), "routed result restored");
         equal("Bedroom light", restoredTurn.parts.get(0).args.get("name"), "arguments restored");
+
+        ChatModel timed = model();
+        List<Object> timedEntries = new ArrayList<>();
+        timedEntries.add(json("{'type':'message','id':'1','parentId':null,'message':{'role':'user','content':'hello'}}"));
+        timedEntries.add(json("{'type':'custom_message','id':'2','parentId':'1','customType':'agentlab-route',"
+            + "'content':'Scheduled command carried out','display':false,'details':{'utterance':'kitchen off at 19:00',"
+            + "'timedResult':true,'calls':[{'callId':'timed-1','tool':'mcp__ha__intent__HassTurnOff',"
+            + "'args':{'name':'Kitchen light'},'state':'DONE','output':'Turned off Kitchen light.','reason':''}],"
+            + "'answer':'Turned off Kitchen light.'}}"));
+        timed.history(timedEntries, "2");
+        equal(3, timed.items.size(), "owner, scheduled notice and result turn");
+        equal(ChatModel.Item.NOTICE, timed.items.get(1).kind, "timed result is a notice, not another owner message");
+        equal("Scheduled · kitchen off at 19:00", timed.items.get(1).text, "timed result notice names the command");
+        equal("Routed · 1 step", ChatModel.header(timed.items.get(2), true).text, "timed result turn header");
+        equal("text:Turned off Kitchen light.", parts(timed.items.get(2).answer()), "timed result answer");
     }
 
     static Map<String,Object> map(Object... pairs) {

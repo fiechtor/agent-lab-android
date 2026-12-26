@@ -10,7 +10,8 @@ final class ChatModel {
 
     enum State {
         PREPARING("…", "preparing"), RUNNING("…", "running"), WAITING("⏸", "waiting for you"),
-        DONE("✓", "done"), FAILED("✗", "failed"), REFUSED("⊘", "refused"), NOT_RUN("–", "not run");
+        DONE("✓", "done"), FAILED("✗", "failed"), REFUSED("⊘", "refused"), NOT_RUN("–", "not run"),
+        SCHEDULED("◷", "scheduled");
         final String symbol, word;
         State(String symbol, String word) { this.symbol = symbol; this.word = word; }
         boolean terminal() { return ordinal() >= DONE.ordinal(); }
@@ -219,7 +220,9 @@ final class ChatModel {
         if (details == null || details.isEmpty()) return;
         String utterance = string(details.get("utterance"));
         if (utterance.isEmpty()) return;
-        spokenOwner(utterance);
+        boolean timedResult = Boolean.TRUE.equals(details.get("timedResult"));
+        if (timedResult) items.add(new Item(Item.NOTICE, "Scheduled · " + utterance));
+        else spokenOwner(utterance);
         Item turn = routedTurn();
         Object calls = details.get("calls");
         if (calls instanceof List) for (Object raw : (List<?>) calls) {
@@ -233,6 +236,9 @@ final class ChatModel {
         }
         routedAnswer(turn, string(details.get("answer")));
     }
+
+    // A scheduled command's later result, shown without repeating the owner's message.
+    void routedTimedResult(Map<?,?> details) { routedDetails(details); }
 
     // The turn that still receives parts, or null.
     Item openTurn() { return turn != null && turn.live ? turn : null; }

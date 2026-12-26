@@ -14,6 +14,8 @@ final class SessionNotifier {
     static final String CHANNEL_CONFIRM = "agentlab_confirmation";
     static final String CHANNEL_ASK = "agentlab_ask";
     static final String CHANNEL_APPROVALS = "agentlab_approvals";
+    static final String CHANNEL_TIMED_RUN = "agentlab_timed_run";
+    static final String CHANNEL_TIMED = "agentlab_timed";
 
     static final class ProgressItem {
         final String runtimeId, profile, status;
@@ -50,11 +52,18 @@ final class SessionNotifier {
         ask.setDescription("Tells you the agent asked a question. Tap to open its session.");
         NotificationChannel approvals = new NotificationChannel(CHANNEL_APPROVALS, "Approvals", NotificationManager.IMPORTANCE_HIGH);
         approvals.setDescription("Tells you the Builder submitted a skill or proposed profile changes for review. Tap to review them.");
+        NotificationChannel timedRun = new NotificationChannel(CHANNEL_TIMED_RUN, "Running timed commands", NotificationManager.IMPORTANCE_LOW);
+        timedRun.setDescription("Shows a scheduled home command while it runs.");
+        timedRun.setShowBadge(false);
+        NotificationChannel timed = new NotificationChannel(CHANNEL_TIMED, "Timed command results", NotificationManager.IMPORTANCE_DEFAULT);
+        timed.setDescription("Tells you a scheduled home command ran, failed or was missed.");
         nm.createNotificationChannel(progress);
         nm.createNotificationChannel(finished);
         nm.createNotificationChannel(confirm);
         nm.createNotificationChannel(ask);
         nm.createNotificationChannel(approvals);
+        nm.createNotificationChannel(timedRun);
+        nm.createNotificationChannel(timed);
     }
 
     private static int id(String prefix, String key) {
@@ -173,6 +182,35 @@ final class SessionNotifier {
 
     void cancelProgress() {
         nm.cancel(FG_ID);
+    }
+
+    Notification timedOngoing() {
+        return new Notification.Builder(app, CHANNEL_TIMED_RUN)
+            .setSmallIcon(smallIcon)
+            .setContentTitle("Scheduled command")
+            .setContentText("Running a scheduled command…")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(openApp(null, null, 5000))
+            .build();
+    }
+
+    void showTimedResult(String profileName, String message, String profileId, String sessionPath, String resultId) {
+        int notificationId = 0x62000000 + ((resultId == null ? 0 : resultId.hashCode()) & 0x0fffffff);
+        String profile = McpServers.clean(profileName == null ? "" : profileName);
+        String body = McpServers.clean(message == null ? "" : message);
+        String text = (profile.isEmpty() ? "" : profile + " · ") + clip(body, 160);
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_TIMED)
+            .setSmallIcon(smallIcon)
+            .setContentTitle("Scheduled command")
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(body.isEmpty() ? text : body))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp(profileId == null || profileId.isEmpty() ? null : profileId,
+                sessionPath == null || sessionPath.isEmpty() ? null : sessionPath, notificationId));
+        nm.notify(notificationId, b.build());
     }
 
     private PendingIntent approvalIntent(String kind, String id, int requestCode) {

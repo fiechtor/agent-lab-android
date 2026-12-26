@@ -24,6 +24,63 @@ final class RoutingUi {
         modelCard(form, true);
         app.space(form, 8);
         modelCard(form, false);
+        app.space(form, 8);
+        timedCard(form);
+    }
+
+    private void timedCard(LinearLayout form) {
+        app.sessions.ensureTimed(app);
+        List<TimedCommands.Entry> entries = app.sessions.timed == null
+            ? new ArrayList<TimedCommands.Entry>() : app.sessions.timed.entries();
+        entries.sort(Comparator.comparingLong(e -> e.dueAt));
+        boolean exact = TimedAlarm.canScheduleExact(app);
+        form.addView(app.text("Timed commands", 15, app.WHITE, true));
+        app.space(form, 4);
+        form.addView(app.text("One-off delays and clock times for routed spoken commands. Alarms & reminders access is needed to schedule them.", 12, app.MUTED, false));
+        app.space(form, 8);
+        LinearLayout access = app.card();
+        access.setClickable(false);
+        access.addView(app.text("Alarms & reminders", 15, app.WHITE, true));
+        app.space(access, 4);
+        access.addView(app.text(exact ? "Allowed. Timed commands run at their time."
+            : "Off. Timed commands cannot be scheduled or armed until it is allowed.", 12, exact ? app.GREEN : app.AMBER, false));
+        if (!exact) {
+            app.space(access, 8);
+            access.addView(app.button("Allow Alarms & reminders", false, app::requestExactAlarmAccess));
+        }
+        form.addView(access);
+        app.space(form, 8);
+        if (entries.isEmpty()) {
+            form.addView(app.text("Nothing scheduled.", 13, app.MUTED, false));
+            return;
+        }
+        for (TimedCommands.Entry e : entries) {
+            LinearLayout r = app.column();
+            app.pad(r, 14, 11);
+            r.setBackground(app.shape(app.PANEL, app.LINE, 10));
+            String said = e.utterance == null ? "" : e.utterance.trim();
+            String action = Routing.actionPhrase(new Router.Call(e.tool, e.args, 0, null));
+            r.addView(app.text(said.isEmpty() ? action : said, 15, app.WHITE, true));
+            app.space(r, 3);
+            String profile = e.profileName == null || e.profileName.isEmpty() ? "Profile" : e.profileName;
+            r.addView(app.text(app.date(e.dueAt) + " · " + profile + (e.inFlight ? " · running now" : ""), 12,
+                e.inFlight ? app.AMBER : app.GREEN, false));
+            if (!said.isEmpty()) {
+                app.space(r, 3);
+                r.addView(app.text(action, 12, app.MUTED, false));
+            }
+            if (!e.inFlight) {
+                app.space(r, 8);
+                final String id = e.id;
+                r.addView(app.button("Cancel", false, () -> {
+                    if (app.sessions.cancelTimed(id)) app.showSettings();
+                    else app.toast("The command could not be cancelled");
+                }));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.bottomMargin = app.dp(8);
+            form.addView(r, lp);
+        }
     }
 
 

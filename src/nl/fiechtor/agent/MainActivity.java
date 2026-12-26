@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private String currentSessionPath="";
     private boolean newSessionSelected=false;
     boolean deleting=false;
+    private boolean awaitingExactAlarm=false;
     private int retentionDays;
     private boolean settings,authTesting;
     private String state="Not configured";
@@ -162,6 +163,7 @@ public class MainActivity extends Activity {
         sessions.attachObserver(sessionObserver);
         sessions.activity=this;
         sessions.phoneScreen.screen=this;
+        sessions.reconcileTimed(this);
         voice=new VoiceController(this,new VoiceController.Host(){
             public SessionRuntime currentRuntime(){return runtime;}
             public Store.Profile currentProfile(){return store==null?null:store.activeProfile();}
@@ -632,6 +634,7 @@ public class MainActivity extends Activity {
     private void closeForProposal(final List<String> deleted, final List<String> removed,
             final List<String> removedExtensions, final int di, final int ri, final int ei, final Runnable after) {
         if (di < deleted.size()) {
+            sessions.cancelTimedForProfile(deleted.get(di));
             sessions.closeProfile(deleted.get(di), true,
                 () -> closeForProposal(deleted, removed, removedExtensions, di + 1, ri, ei, after));
         } else if (ri < removed.size()) {
@@ -1462,6 +1465,7 @@ public class MainActivity extends Activity {
         confirm("Delete profile?","\""+profile.name+"\" and its sessions move to quarantine. No agent can read it.",()->{
             boolean active=profile.id.equals(store.activeProfileId);
             deleting=true;resetConfirmUiState();
+            sessions.cancelTimedForProfile(profile.id);
             sessions.closeProfile(profile.id,true,()->{
                 Quarantine.Item item=null;
                 try{
@@ -1810,6 +1814,9 @@ public class MainActivity extends Activity {
             value.setBackground(shape(0xff21362c,0,8));pad(value,10,8);sheet.addView(value);space(sheet,8);
         }
         space(sheet,4);
+        if(g.note!=null&&!g.note.isEmpty()){
+            TextView note=text(g.note,13,AMBER,false);note.setLineSpacing(dp(2),1f);sheet.addView(note);space(sheet,8);
+        }
         addFull(sheet,button("Once",true,this::allowOnce),6);
         LinearLayout middle=row();
         TextView forSession=button("For this session",false,this::allowForSession);
@@ -2058,6 +2065,25 @@ public class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).show();
     }
     void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();}
+    void requestExactAlarmAccess(){
+        if(TimedAlarm.canScheduleExact(this)){toast("Alarms & reminders are already allowed");return;}
+        try{
+            awaitingExactAlarm=true;
+            Intent intent=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+            intent.setData(Uri.parse("package:"+getPackageName()));
+            startActivity(intent);
+        }catch(Exception e){
+            awaitingExactAlarm=false;
+            try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}
+            catch(Exception ex){toast("Open Android settings to allow Alarms & reminders");}
+        }
+    }
+    void promptExactAlarm(String message){
+        if(isDestroyed()||isFinishing())return;
+        new AlertDialog.Builder(this).setTitle("Alarms & reminders").setMessage(message)
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Open settings",(d,w)->requestExactAlarmAccess()).show();
+    }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
         if(skillsUi.onActivityResult(requestCode,resultCode,data))return;
@@ -2149,6 +2175,11 @@ public class MainActivity extends Activity {
         super.onResume();
         if(isLocked())return;
         onUnlocked();
+        if(awaitingExactAlarm){
+            awaitingExactAlarm=false;
+            sessions.reconcileTimed(this);
+            if(settings)showSettings();
+        }
         if(voice!=null)voice.onResume();
     }
     @Override protected void onStop(){

@@ -835,7 +835,7 @@ final class VoiceController {
         ++speechGeneration;
         output.stop();
         String spoken = Voice.confirmSpoken(host.toolTitle(request), request.tool, request.displayArgs,
-            request.guarded(), request.guardReason);
+            request.guarded(), request.guardReason, request.note);
         caption = spoken; partial = ""; notice = ""; reading = true;
         state = VoiceTurns.State.CONFIRMING;
         applyVoiceSettings();
