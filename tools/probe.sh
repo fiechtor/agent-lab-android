@@ -46,6 +46,32 @@ for d in deps deps-out models; do
   done
 done
 cp "$cache/tls/ca.pem" "$tree/probe-ca.pem"
+# The probe app's own Java HTTPS clients (decisions and MCP) trust the same throwaway CA
+# as the bundled engine. This is probe-only; release builds keep the normal trust store.
+mkdir -p "$tree/res/xml" "$tree/res/raw"
+cp "$tree/probe-ca.pem" "$tree/res/raw/probe_ca"
+cat > "$tree/res/xml/network_security_config.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system"/>
+      <certificates src="user"/>
+      <certificates src="@raw/probe_ca"/>
+    </trust-anchors>
+  </base-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="true">10.0.2.2</domain>
+    <domain includeSubdomains="true">localhost</domain>
+    <domain includeSubdomains="true">127.0.0.1</domain>
+    <trust-anchors>
+      <certificates src="system"/>
+      <certificates src="user"/>
+      <certificates src="@raw/probe_ca"/>
+    </trust-anchors>
+  </domain-config>
+</network-security-config>
+XML
 
 cd "$tree"
 # patch <file> <python expression on s>: fails if it changes nothing, so a moved line cannot go unnoticed.
@@ -62,6 +88,7 @@ patch AndroidManifest.xml "s.replace('package=\"nl.fiechtor.agent\"', 'package=\
 patch AndroidManifest.xml "s.replace('android:name=\".', 'android:name=\"nl.fiechtor.agent.')"
 patch AndroidManifest.xml "s.replace('android:label=\"Agent Lab\"', 'android:label=\"Agent Lab Probe\"')"
 patch AndroidManifest.xml "s.replace('<application ', '<application android:debuggable=\"true\" ')"
+patch AndroidManifest.xml "s.replace('<application ', '<application android:networkSecurityConfig=\"@xml/network_security_config\" ')"
 python3 - <<'PY'
 import pathlib
 p = pathlib.Path("AndroidManifest.xml")
