@@ -595,17 +595,17 @@ final class WakeStore {
 
     // ---- diagnostics
 
-    List<Event> diagnostics() {
+    synchronized List<Event> diagnostics() {
         ArrayList<Event> out = new ArrayList<>();
         for (Event e : diagnostics) out.add(e.copy());
         return out;
     }
 
-    Event addDiagnostic(String kind, String detail, String route, String alias, Double inferenceMs) {
+    synchronized Event addDiagnostic(String kind, String detail, String route, String alias, Double inferenceMs) {
         return addDiagnostic(kind, detail, route, alias, inferenceMs, false);
     }
 
-    Event addDiagnostic(String kind, String detail, String route, String alias, Double inferenceMs, boolean testMatch) {
+    synchronized Event addDiagnostic(String kind, String detail, String route, String alias, Double inferenceMs, boolean testMatch) {
         Event e = new Event();
         e.timestamp = System.currentTimeMillis();
         e.kind = kind == null ? "" : kind;
@@ -618,7 +618,7 @@ final class WakeStore {
         return e.copy();
     }
 
-    Event addPerformance(String captureId, long durationMs, long frames, long keywordFrames,
+    synchronized Event addPerformance(String captureId, long durationMs, long frames, long keywordFrames,
             long threadCpuMs, long processCpuMs, int startBattery, int battery,
             boolean vadRequested, boolean vadActive, boolean testMode, boolean finished) {
         int pct = frames == 0 ? 0 : (int) (100 * keywordFrames / frames);
@@ -651,7 +651,7 @@ final class WakeStore {
         saveDiagnostics();
     }
 
-    String observe(String id, String result) {
+    synchronized String observe(String id, String result) {
         if (id == null || id.isEmpty()) return TestObservations.ERROR_MISSING;
         String normalized = TestObservations.normalizeResult(result);
         if (normalized == null) return TestObservations.ERROR_INVALID;
@@ -667,7 +667,7 @@ final class WakeStore {
         return TestObservations.ERROR_MISSING;
     }
 
-    Event missed(String route) {
+    synchronized Event missed(String route) {
         Event e = new Event();
         e.timestamp = System.currentTimeMillis();
         e.kind = TestObservations.KIND_MISSED;
@@ -677,20 +677,20 @@ final class WakeStore {
         return e.copy();
     }
 
-    TestObservations.Summary observations() {
+    synchronized TestObservations.Summary observations() {
         ArrayList<TestObservations.Event> list = new ArrayList<>();
         for (Event e : diagnostics)
             list.add(new TestObservations.Event(e.id, e.kind, e.testMatch, e.observation));
         return TestObservations.summarize(list);
     }
 
-    String diagnosticsJson() {
+    synchronized String diagnosticsJson() {
         ArrayList<Object> out = new ArrayList<>();
         for (Event e : diagnostics) out.add(encodeEvent(e));
         return Grants.canonical(out);
     }
 
-    void clearDiagnostics() {
+    synchronized void clearDiagnostics() {
         diagnostics.clear();
         if (bytes.get(DIAGNOSTICS, null) == null) return;
         Write w = new Write();
@@ -698,7 +698,7 @@ final class WakeStore {
         w.commit(bytes);
     }
 
-    private void saveDiagnostics() {
+    private synchronized void saveDiagnostics() {
         ArrayList<Object> out = new ArrayList<>();
         for (Event e : diagnostics) out.add(encodeEvent(e));
         Write w = new Write();
