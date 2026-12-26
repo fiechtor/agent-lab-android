@@ -15,13 +15,21 @@ public class TimedCommandReceiver extends BroadcastReceiver {
             Intent service = new Intent(context, TimedCommandService.class);
             service.setAction(TimedCommandService.ACTION_RUN);
             service.putExtra(TimedAlarm.EXTRA_ID, id);
+            final Context app = context.getApplicationContext();
             try { context.startForegroundService(service); }
-            catch (RuntimeException ignored) {}
+            catch (RuntimeException e) {
+                final PendingResult pending = goAsync();
+                new Thread(() -> {
+                    try { SessionManager.INSTANCE.failTimedStart(app, id); }
+                    finally { pending.finish(); }
+                }, "timed-start-fail").start();
+            }
             return;
         }
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
-                || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
+                || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)
+                || TimedAlarm.ACTION_WATCHDOG.equals(action)) {
             final PendingResult pending = goAsync();
             final Context app = context.getApplicationContext();
             new Thread(() -> {

@@ -58,6 +58,7 @@ final class TimedCommands {
         LinkedHashMap<String,String> display = new LinkedHashMap<>();
         String state = ChatModel.State.NOT_RUN.name();
         String message = "";
+        boolean maybeHappened, partial;
         long dueAt, finishedAt;
 
         Result copy() {
@@ -67,11 +68,13 @@ final class TimedCommands {
             r.args = copyMap(args);
             r.canonical = new LinkedHashMap<>(canonical);
             r.display = new LinkedHashMap<>(display);
-            r.state = state; r.message = message; r.dueAt = dueAt; r.finishedAt = finishedAt;
+            r.state = state; r.message = message; r.maybeHappened = maybeHappened; r.partial = partial;
+            r.dueAt = dueAt; r.finishedAt = finishedAt;
             return r;
         }
 
         boolean ok() { return ChatModel.State.DONE.name().equals(state); }
+        boolean progressed() { return ok() || partial; }
 
         // The details shape the chat model and route.js already understand.
         LinkedHashMap<String,Object> details() {
@@ -90,6 +93,8 @@ final class TimedCommands {
             calls.add(call);
             details.put("calls", calls);
             details.put("answer", message);
+            details.put("maybeHappened", maybeHappened);
+            details.put("partial", partial);
             return details;
         }
     }
@@ -135,6 +140,23 @@ final class TimedCommands {
         Entry e = internal(id);
         if (e == null || e.inFlight) return false;
         entries.remove(e);
+        save();
+        return true;
+    }
+
+    // Moves an undo to run after its primary call returned, without changing confirmation state.
+    synchronized boolean reschedule(String id, long dueAt) throws IOException {
+        Entry e = internal(id);
+        if (e == null || e.inFlight) return false;
+        e.dueAt = dueAt;
+        save();
+        return true;
+    }
+
+    // Records a result that must outlive a closed session (primary duration call result).
+    synchronized boolean addResult(Result result) throws IOException {
+        if (result == null || result.id == null || result.id.isEmpty()) return false;
+        results.add(result.copy());
         save();
         return true;
     }
@@ -260,7 +282,12 @@ final class TimedCommands {
     }
 
     static Result result(Entry e, String state, String message, long now) {
+        return result(e, state, message, now, false, false);
+    }
+
+    static Result result(Entry e, String state, String message, long now, boolean maybeHappened, boolean partial) {
         Result r = new Result();
+        r.maybeHappened = maybeHappened; r.partial = partial;
         r.id = e.id == null || e.id.isEmpty() ? UUID.randomUUID().toString() : e.id;
         r.profileId = e.profileId; r.profileName = e.profileName; r.sessionPath = e.sessionPath;
         r.sessionId = e.sessionId;
@@ -353,6 +380,8 @@ final class TimedCommands {
         m.put("display", r.display);
         m.put("state", r.state);
         m.put("message", r.message);
+        m.put("maybeHappened", r.maybeHappened);
+        m.put("partial", r.partial);
         m.put("dueAt", r.dueAt);
         m.put("finishedAt", r.finishedAt);
         return m;
@@ -401,6 +430,8 @@ final class TimedCommands {
         r.state = str(m.get("state"));
         if (r.state.isEmpty()) r.state = ChatModel.State.NOT_RUN.name();
         r.message = str(m.get("message"));
+        r.maybeHappened = Boolean.TRUE.equals(m.get("maybeHappened"));
+        r.partial = Boolean.TRUE.equals(m.get("partial"));
         r.dueAt = num(m.get("dueAt"), 0);
         r.finishedAt = num(m.get("finishedAt"), 0);
         return r.id.isEmpty() ? null : r;

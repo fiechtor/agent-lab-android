@@ -188,9 +188,27 @@ final class Routing {
     }
 
     // The confirmation note for a duration names what happens now and what is undone when.
-    static String durationNote(Router.Call primary, Router.Call inverse, long undoAt) {
-        return "Runs now: " + actionPhrase(primary) + " Undone at " + TimedCommands.clock(undoAt)
-            + ": " + actionPhrase(inverse);
+    // The undo counts from when the first call is sent, after this confirmation.
+    static String durationNote(Router.Call primary, Router.Call inverse, long forSeconds) {
+        return "Runs now: " + actionPhrase(primary) + " Undone " + durationWords(forSeconds)
+            + " after you confirm: " + actionPhrase(inverse);
+    }
+
+    static String durationWords(long seconds) {
+        if (seconds <= 0) return "after you confirm";
+        if (seconds % 86400L == 0) {
+            long n = seconds / 86400L;
+            return n + (n == 1 ? " day" : " days");
+        }
+        if (seconds % 3600L == 0) {
+            long n = seconds / 3600L;
+            return n + (n == 1 ? " hour" : " hours");
+        }
+        if (seconds % 60L == 0) {
+            long n = seconds / 60L;
+            return n + (n == 1 ? " minute" : " minutes");
+        }
+        return seconds + (seconds == 1 ? " second" : " seconds");
     }
 
     static String undoSummary(Router.Call inverse, long undoAt) {
@@ -429,17 +447,19 @@ final class Routing {
 
     static String contextText(String utterance, List<Prepared> calls, List<Result> results,
             List<TimedCommands.Entry> scheduled) {
-        boolean anyProgress = false, allOk = calls != null && !calls.isEmpty();
+        boolean anyProgress = false, anyUnknown = false, allOk = calls != null && !calls.isEmpty();
         if (calls != null) {
             for (int i = 0; i < calls.size(); i++) {
                 Result r = results != null && i < results.size() ? results.get(i) : null;
                 if (r != null && r.progressed()) anyProgress = true;
+                else if (r != null && r.maybeHappened) anyUnknown = true;
                 if (r == null || !r.ok) allOk = false;
             }
         } else allOk = false;
         StringBuilder out = new StringBuilder();
         if (allOk) out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
         else if (anyProgress) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
+        else if (anyUnknown) out.append("Spoken command may have been carried out by Agent Lab routing (a call timed out after sending; context only; do not repeat it unless the owner asks).\n");
         else out.append("Spoken command was not carried out by Agent Lab routing (context only).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
         if (calls != null) for (int i = 0; i < calls.size(); i++) {
@@ -448,6 +468,8 @@ final class Routing {
             out.append("- ").append(p.call.tool).append(' ').append(Grants.canonical(p.call.args));
             if (r == null) out.append(" -> no result");
             else if (r.ok) out.append(" -> ").append(r.message);
+            else if (r.partial) out.append(" -> partly failed: ").append(r.message);
+            else if (r.maybeHappened) out.append(" -> may have happened: ").append(r.message);
             else out.append(" -> failed: ").append(r.message);
             out.append('\n');
         }
@@ -482,10 +504,14 @@ final class Routing {
         boolean ok = r.ok();
         StringBuilder out = new StringBuilder();
         if (ok) out.append("Scheduled command carried out by Agent Lab routing (context only; do not run it again).\n");
+        else if (r.partial) out.append("Scheduled command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
+        else if (r.maybeHappened) out.append("Scheduled command may have been carried out by Agent Lab routing (it timed out after sending; context only; do not run it again unless the owner asks).\n");
         else out.append("Scheduled command was not carried out by Agent Lab routing (context only; do not run it again).\n");
         out.append("The owner said: \"").append(r.utterance == null ? "" : r.utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
         out.append("- ").append(r.tool).append(' ').append(Grants.canonical(r.args));
         if (ok) out.append(" -> ").append(r.message);
+        else if (r.partial) out.append(" -> partly failed: ").append(r.message);
+        else if (r.maybeHappened) out.append(" -> may have happened: ").append(r.message);
         else out.append(" -> failed: ").append(r.message);
         out.append('\n');
         return out.toString().trim();

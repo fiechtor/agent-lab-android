@@ -228,6 +228,11 @@ public class RoutingTest {
         check(partialOneNote.contains("partly carried out"), "one partial call says partly carried out");
         check(!partialOneNote.contains("was not carried out"), "partial call is not called unexecuted");
         check(partly.contains("already carried out"), "all-ok context says already carried out");
+        Routing.Result timedOut = new Routing.Result(false, false, true, "", "timed out after sending");
+        String unknownNote = Routing.contextText("turn it off", prepared, Collections.singletonList(timedOut));
+        check(unknownNote.contains("may have been carried out"), "unknown outcome says may have been carried out");
+        check(unknownNote.contains("may have happened: timed out after sending"), "unknown outcome line says may have happened");
+        check(!unknownNote.contains("was not carried out"), "unknown outcome is not called unexecuted");
 
         TimedCommands.Entry scheduled = new TimedCommands.Entry();
         scheduled.tool = Routing.TURN_OFF;
@@ -254,13 +259,25 @@ public class RoutingTest {
         check(resultNote.contains("Scheduled command carried out") && resultNote.contains("do not run it again"),
             "timed result context is marked carried out");
         timed.state = ChatModel.State.NOT_RUN.name(); timed.message = "Not run: overdue.";
+        timed.maybeHappened = false; timed.partial = false;
         check(Routing.timedResultContextText(timed).contains("was not carried out"), "failed timed result context");
+        timed.state = ChatModel.State.FAILED.name(); timed.message = "Home Assistant did not answer: timed out.";
+        timed.maybeHappened = true;
+        String unknownTimed = Routing.timedResultContextText(timed);
+        check(unknownTimed.contains("may have been carried out"), "unknown timed result says may have been carried out");
+        check(unknownTimed.contains("may have happened:"), "unknown timed result line says may have happened");
+        check(!unknownTimed.contains("was not carried out"), "unknown timed result is not called unexecuted");
+        timed.maybeHappened = false; timed.partial = true; timed.message = "The command partially failed. Failed: Kettle.";
+        String partialTimed = Routing.timedResultContextText(timed);
+        check(partialTimed.contains("partly carried out"), "partial timed result says partly carried out");
+        check(partialTimed.contains("partly failed:"), "partial timed result line says partly failed");
 
         Router.Call on = call(Routing.TURN_ON, map("name", "Kitchen light"));
         Router.Call inv = call(Routing.TURN_OFF, map("name", "Kitchen light"));
-        String duration = Routing.durationNote(on, inv, 0);
-        check(duration.contains("Runs now") && duration.contains("Undone at") && duration.contains("Turns off"),
-            "duration confirmation names both actions and time");
+        String duration = Routing.durationNote(on, inv, 300);
+        check(duration.contains("Runs now") && duration.contains("Undone 5 minutes after you confirm")
+            && duration.contains("Turns off"), "duration confirmation names both actions and relative time");
+        equal("1 minute", Routing.durationWords(60), "duration words singular");
         check(Routing.undoSummary(inv, 0).startsWith("Turns off Kitchen light at "), "undo summary");
     }
 

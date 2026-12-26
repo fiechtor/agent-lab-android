@@ -21,15 +21,31 @@ public class TimedCommandService extends Service {
     private static final long WAKELOCK_MS = 5 * 60 * 1000L;
 
     private static final HashSet<String> running = new HashSet<>();
+    private static final HashSet<String> pendingPrimaries = new HashSet<>();
 
     static Set<String> runningIds() {
         synchronized (running) { return new HashSet<>(running); }
     }
 
+    // A duration primary is in flight: its undo must not run until it returns.
+    static void primaryStarted(String undoId) {
+        if (undoId == null || undoId.isEmpty()) return;
+        synchronized (pendingPrimaries) { pendingPrimaries.add(undoId); }
+    }
+
+    static void primaryFinished(String undoId) {
+        if (undoId == null || undoId.isEmpty()) return;
+        synchronized (pendingPrimaries) { pendingPrimaries.remove(undoId); }
+    }
+
+    private static boolean primaryPending(String undoId) {
+        synchronized (pendingPrimaries) { return pendingPrimaries.contains(undoId); }
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private SessionNotifier notifier;
     private PowerManager.WakeLock wake;
-    private int active;
+    private int active, latestStartId;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -39,23 +55,29 @@ public class TimedCommandService extends Service {
         if (pm != null) {
             wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AgentLab:timed");
             wake.setReferenceCounted(false);
-            wake.acquire(WAKELOCK_MS);
         }
     }
 
+    private void wakeUp() {
+        if (wake == null) return;
+        try { wake.acquire(WAKELOCK_MS); } catch (RuntimeException ignored) {}
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         final String id = intent == null ? null : intent.getStringExtra(TimedAlarm.EXTRA_ID);
         if (id == null || id.isEmpty()) {
             if (active == 0) stopSelf(startId);
             return START_NOT_STICKY;
         }
+        try { startForeground(ONGOING_ID, notifier.timedOngoing()); }
+        catch (RuntimeException ignored) {}
         synchronized (running) {
             if (running.contains(id)) return START_NOT_STICKY;
             running.add(id);
         }
         active++;
-        try { startForeground(ONGOING_ID, notifier.timedOngoing()); }
-        catch (RuntimeException ignored) {}
+        wakeUp();
         new Thread(() -> {
             try { runEntry(id); }
             finally {
@@ -71,7 +93,8 @@ public class TimedCommandService extends Service {
         if (active > 0) return;
         active = 0;
         try { stopForeground(true); } catch (RuntimeException ignored) {}
-        stopSelf();
+        if (wake != null && wake.isHeld()) wake.release();
+        stopSelf(latestStartId);
     }
 
     @Override public void onDestroy() {
@@ -139,11 +162,22 @@ public class TimedCommandService extends Service {
                 "Not run: the app's stored settings could not be read.", System.currentTimeMillis());
             return;
         }
+        mgr.armTimedBackstop(id);
         final long deadline = TimedCommands.deadline(first);
         while (true) {
             TimedCommands.Entry current = store.find(id);
             if (current == null) return; // cancelled
+            if (primaryPending(id)) {
+                // Its duration primary is still in flight; try again shortly, never early.
+                TimedAlarm.armAt(context, id, System.currentTimeMillis() + 1000L);
+                return;
+            }
             long now = System.currentTimeMillis();
+            if (now < current.dueAt) {
+                // An older postponed alarm fired before a rescheduled due time; wait for it.
+                TimedAlarm.armAt(context, id, current.dueAt);
+                return;
+            }
             if (TimedCommands.expired(current, now)) {
                 finish(mgr, store, id, ChatModel.State.NOT_RUN.name(),
                     "Not run: the scheduled command was more than two minutes overdue.", now);
@@ -156,31 +190,51 @@ public class TimedCommandService extends Service {
                     "Not run: " + attempt.blockReason, System.currentTimeMillis());
                 return;
             }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                finish(mgr, store, id, ChatModel.State.NOT_RUN.name(),
+                    "Not run: the scheduled command was more than two minutes overdue.", System.currentTimeMillis());
+                return;
+            }
+            int timeout = (int) Math.min(MCP_TIMEOUT_MS, Math.max(1L, remaining));
             McpClient.CallResult callResult = null;
             String failure = null;
+            Exception failureCause = null;
             boolean retryable = false;
             try {
                 callResult = McpClient.callTool(attempt.url, attempt.headers,
-                    attempt.entry.tool, attempt.entry.args, MCP_TIMEOUT_MS);
+                    attempt.entry.tool, attempt.entry.args, timeout, remaining);
             } catch (McpClient.UnsentException e) {
                 retryable = true;
                 failure = e.getMessage();
+            } catch (McpClient.RejectedException e) {
+                failure = e.getMessage();
+                failureCause = e;
             } catch (Exception e) {
                 failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                failureCause = e;
             }
             if (callResult != null) {
                 String text = McpServers.redact(callResult.text, attempt.headers.values());
                 Routing.Result result = Routing.result(text, callResult.isError,
                     new Router.Call(attempt.entry.tool, attempt.entry.args, 0, null));
                 finish(mgr, store, id, result.ok ? ChatModel.State.DONE.name() : ChatModel.State.FAILED.name(),
-                    result.message, System.currentTimeMillis());
+                    result.message, System.currentTimeMillis(), result.maybeHappened, result.partial);
                 return;
             }
             if (!retryable) {
                 String why = failure == null ? "" : McpServers.clean(McpServers.redact(failure, attempt.headers.values()));
-                String message = "Home Assistant did not answer" + (why.isEmpty() ? "." : ": " + why)
-                    + " The command was not retried so it cannot run twice.";
-                finish(mgr, store, id, ChatModel.State.FAILED.name(), message, System.currentTimeMillis());
+                boolean rejected = failureCause instanceof McpClient.RejectedException;
+                String message;
+                if (rejected) {
+                    message = "Home Assistant refused the command" + (why.isEmpty() ? "." : ": " + why)
+                        + " The command was not run.";
+                } else {
+                    message = "Home Assistant did not answer" + (why.isEmpty() ? "." : ": " + why)
+                        + " The command may have run; it was not retried so it cannot run twice.";
+                }
+                finish(mgr, store, id, ChatModel.State.FAILED.name(), message,
+                    System.currentTimeMillis(), !rejected, false);
                 return;
             }
             try { store.clearInFlight(id); }
@@ -208,14 +262,20 @@ public class TimedCommandService extends Service {
 
     private void finish(SessionManager mgr, TimedCommands store, String id, String state,
             String message, long now) {
+        finish(mgr, store, id, state, message, now, false, false);
+    }
+
+    private void finish(SessionManager mgr, TimedCommands store, String id, String state,
+            String message, long now, boolean maybeHappened, boolean partial) {
         TimedCommands.Entry entry = store.find(id);
         if (entry == null) return;
         TimedCommands.Result result = TimedCommands.result(entry, state,
-            McpServers.clean(message == null ? "" : message), now);
+            McpServers.clean(message == null ? "" : message), now, maybeHappened, partial);
         boolean completed;
         try { completed = store.complete(id, result); }
         catch (IOException e) { completed = false; }
         if (!completed) return;
+        TimedAlarm.cancel(getApplicationContext(), id);
         mgr.main.post(() -> {
             mgr.notifyTimedResult(result);
             mgr.deliverTimedResultsToOpen();

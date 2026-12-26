@@ -70,11 +70,15 @@ public class TimedCommandsTest {
 
         check(reloaded.markInFlight("e2"), "can mark in flight");
         check(!reloaded.cancel("e2"), "in-flight entry cannot be cancelled");
+        check(!reloaded.reschedule("e2", due + 10000), "in-flight entry cannot be rescheduled");
         check(reloaded.find("e2").inFlight, "in-flight flag set");
         reloaded.clearInFlight("e2");
         check(!reloaded.find("e2").inFlight, "in-flight flag cleared");
 
         TimedCommands.Entry done = reloaded.find("e2");
+        check(reloaded.reschedule("e2", due + 9000), "waiting entry can be rescheduled");
+        equal(due + 9000, reloaded.find("e2").dueAt, "rescheduled due time");
+        equal(due + 9000, new TimedCommands(file).find("e2").dueAt, "rescheduled due time persisted");
         TimedCommands.Result result = TimedCommands.result(done, ChatModel.State.DONE.name(), "Set Kitchen light to 40%.", 5000);
         check(reloaded.complete("e2", result), "complete removes entry and records result");
         check(!reloaded.complete("e2", result), "cannot complete twice");
@@ -94,9 +98,17 @@ public class TimedCommandsTest {
         TimedCommands.Entry byId = entry("e3", "p2", "/sessions/other", 6000);
         byId.sessionId = "session-7";
         reloaded.add(byId);
-        reloaded.complete("e3", TimedCommands.result(byId, ChatModel.State.DONE.name(), "ok", 7000));
+        reloaded.complete("e3", TimedCommands.result(byId, ChatModel.State.FAILED.name(), "may have run", 7000, true, false));
+        TimedCommands.Result unknown = new TimedCommands(file).results().get(0);
+        check(unknown.maybeHappened && !unknown.partial, "maybe-happened result flag survives reload");
+        check(!unknown.progressed(), "maybe-happened result has not progressed");
         equal(1, reloaded.takeResults("p2", "/different", "session-7").size(), "result matches by session id");
         check(new TimedCommands(file).results().isEmpty(), "session-id match persisted away");
+        TimedCommands.Result extra = TimedCommands.result(byId, ChatModel.State.FAILED.name(), "partial", 8000, false, true);
+        extra.id = "primary-1";
+        check(reloaded.addResult(extra), "closed-session result can be added");
+        TimedCommands.Result savedPartial = new TimedCommands(file).results().get(0);
+        check(savedPartial.partial && savedPartial.progressed(), "partial result flag survives reload");
         Files.delete(dir);
     }
 

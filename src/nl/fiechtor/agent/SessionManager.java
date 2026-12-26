@@ -9,6 +9,7 @@ import android.os.Looper;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 
 // Process-wide session manager: tracks each open session's runtime, the three-session limit,
 // foreground service state and notifications. All state changes happen on the main thread.
@@ -148,7 +149,28 @@ final class SessionManager {
             try { timed.cancel(entry.id); } catch (IOException ignored) {}
             return false;
         }
+        TimedAlarm.armBackstop(app, entry);
         return true;
+    }
+
+    // Moves an undo to count from when its primary call returned and re-arms both alarms.
+    boolean rescheduleTimed(String id, long dueAt) {
+        if (timed == null || id == null) return false;
+        try { timed.reschedule(id, dueAt); } catch (IOException ignored) {}
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry == null || entry.dueAt != dueAt) return false;
+        if (app != null) {
+            if (TimedAlarm.canScheduleExact(app)) TimedAlarm.arm(app, entry);
+            TimedAlarm.armBackstop(app, entry);
+        }
+        return true;
+    }
+
+    // Arms an inexact backstop while a due command is starting, in case the process dies.
+    void armTimedBackstop(String id) {
+        if (timed == null || app == null || id == null) return;
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry != null) TimedAlarm.armBackstop(app, entry);
     }
 
     boolean cancelTimed(String id) {
@@ -168,6 +190,37 @@ final class SessionManager {
         } catch (IOException ignored) {}
     }
 
+    // A foreground-service start failed (e.g. background restriction): record it and tell the owner.
+    void failTimedStart(Context context, String id) {
+        if (id == null || id.isEmpty()) return;
+        ensureTimed(context);
+        if (timed == null || TimedCommandService.runningIds().contains(id)) return;
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry == null || entry.inFlight) return;
+        TimedCommands.Result result = TimedCommands.result(entry, ChatModel.State.NOT_RUN.name(),
+            "Not run: the scheduled command could not be started.", System.currentTimeMillis());
+        boolean completed;
+        try { completed = timed.complete(id, result); }
+        catch (IOException e) { completed = false; }
+        if (!completed) return;
+        if (app != null) TimedAlarm.cancel(app, id);
+        main.post(() -> {
+            notifyTimedResult(result);
+            deliverTimedResultsToOpen();
+        });
+    }
+
+    // Stores a primary duration result when its session closed while the call was in flight.
+    void recordTimedResult(TimedCommands.Result result) {
+        if (result == null) return;
+        if (timed == null && app != null) ensureTimed(app);
+        if (timed != null) {
+            try { timed.addResult(result); } catch (IOException ignored) {}
+        }
+        notifyTimedResult(result);
+        deliverTimedResultsToOpen();
+    }
+
     void promptExactAlarm(String message) {
         final MainActivity a = activity;
         if (a == null || a.isDestroyed()) return;
@@ -175,24 +228,39 @@ final class SessionManager {
     }
 
     // Re-arms waiting entries after a restart or permission change and reports overdue ones.
+    // It always runs on the main thread, where markInFlight happens, so a live run is not
+    // mistaken for an interrupted one.
     void reconcileTimed(Context context) {
         ensureTimed(context);
         if (timed == null || app == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            CountDownLatch done = new CountDownLatch(1);
+            main.post(() -> { try { reconcileTimedOnMain(); } finally { done.countDown(); } });
+            try { done.await(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return;
+        }
+        reconcileTimedOnMain();
+    }
+
+    private void reconcileTimedOnMain() {
         List<TimedCommands.Result> made;
         try {
             made = timed.reconcile(System.currentTimeMillis(), TimedCommandService.runningIds());
         } catch (IOException e) { return; }
-        if (TimedAlarm.canScheduleExact(app)) {
-            long now = System.currentTimeMillis();
-            for (TimedCommands.Entry e : timed.entries()) {
-                if (!TimedCommands.expired(e, now)) TimedAlarm.arm(app, e);
-            }
+        for (TimedCommands.Result r : made) TimedAlarm.cancel(app, r.id);
+        boolean exact = TimedAlarm.canScheduleExact(app);
+        long now = System.currentTimeMillis();
+        Set<String> active = TimedCommandService.runningIds();
+        for (TimedCommands.Entry e : timed.entries()) {
+            if (active.contains(e.id) || TimedCommands.expired(e, now)) continue;
+            if (exact) TimedAlarm.arm(app, e);
+            TimedAlarm.armBackstop(app, e);
         }
-        final List<TimedCommands.Result> notify = made;
-        if (!notify.isEmpty()) main.post(() -> {
-            for (TimedCommands.Result r : notify) notifyTimedResult(r);
+        for (TimedCommands.Result r : made) notifyTimedResult(r);
+        if (!made.isEmpty()) {
             for (SessionRuntime r : new ArrayList<>(runtimes.values())) deliverTimedResults(r);
-        });
+        }
     }
 
     void notifyTimedResult(TimedCommands.Result result) {
