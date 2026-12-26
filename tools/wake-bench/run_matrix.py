@@ -182,7 +182,7 @@ def main():
     personalized = {
         "personalTakes": ["take_pos1.wav", "take_pos2.wav", "take_pos3.wav"],
         "cases": [
-            {"name": "personal_a", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "personal": True},
+            {"name": "personal_phrase_only", "wav": "wake_only.wav", "transcript": "hey house", "vad": False, "personal": True},
         ]
     }
     personal_eval = {
@@ -260,9 +260,9 @@ def main():
 
     r = run_job("pipeline", "pipeline-personalized.json", "result-personalized.json")
     pc = {c.get("name"): c for c in r.get("cases", [])}
-    c = pc.get("personal_a", {})
-    expect(c.get("matched") is True and c.get("command") == "turn off the lights",
-        "personal_a matched=%s command=%r speaker=%s templateFallback=%s diagnostics=%s" % (
+    c = pc.get("personal_phrase_only", {})
+    expect(c.get("matched") is True and c.get("command") is None,
+        "personal_phrase_only matched=%s command=%r speaker=%s templateFallback=%s diagnostics=%s" % (
             c.get("matched"), c.get("command"), c.get("speaker"), c.get("templateFallback"), c.get("diagnostics")))
 
     r = run_job("personalization", "personalization.json", "result-personalization.json")

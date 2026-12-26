@@ -90,6 +90,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/WakeTemplate.java \
   src/nl/fiechtor/agent/WakeVerifier.java \
   src/nl/fiechtor/agent/WakeGuard.java \
+  src/nl/fiechtor/agent/SessionServiceGuard.java \
   src/nl/fiechtor/agent/WakeUiModel.java \
   src/nl/fiechtor/agent/AudioHistory.java \
   src/nl/fiechtor/agent/SpeakerSegments.java \

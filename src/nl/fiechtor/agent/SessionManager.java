@@ -1145,7 +1145,8 @@ final class SessionManager {
             } else if (!serviceStarting) {
                 serviceStarting = true;
                 Intent intent = new Intent(app, AgentService.class);
-                app.startForegroundService(intent);
+                if (!SessionServiceGuard.start(() -> app.startForegroundService(intent)))
+                    serviceStarting = false;
             }
         } else {
             serviceStarting = false;
