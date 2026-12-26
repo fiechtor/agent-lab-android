@@ -70,6 +70,7 @@ public class WakeHardeningTest {
         handoverFallback();
         deliveryDecisions();
         evalStats();
+        restrictedEngineProfileAssets();
         System.out.println("WakeHardeningTest: " + checks + " checks passed.");
     }
 
@@ -296,6 +297,17 @@ public class WakeHardeningTest {
         equal(Launch.WAKE_SPEAKER_MATCH, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.MATCH), "match extra value");
         equal(Launch.WAKE_SPEAKER_NOT_TRAINED, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.NOT_TRAINED), "not-trained extra value");
         equal(Launch.WAKE_SPEAKER_MISMATCH, WakeDeliveryPolicy.speakerExtra(SpeakerFacts.Fact.MISMATCH), "mismatch extra value");
+    }
+
+    static void restrictedEngineProfileAssets() {
+        check(!EngineFiles.profileAssetsAllowed(true), "noSession engine skips profile extensions and skills");
+        check(EngineFiles.profileAssetsAllowed(false), "normal engine loads profile extensions and skills");
+        check(!EngineFiles.todoAllowed(Arrays.asList("todo", "read"), true), "noSession engine skips the todo extension");
+        check(EngineFiles.todoAllowed(Arrays.asList("todo", "read"), false), "normal engine loads granted todo");
+        equal(Collections.emptyList(), EngineFiles.skillArgs(true, Arrays.asList("/a", "/b")),
+            "noSession engine passes no profile --skill arguments");
+        equal(Arrays.asList("--skill", "/a", "--skill", "/b"), EngineFiles.skillArgs(false, Arrays.asList("/a", "/b")),
+            "normal engine passes picked profile skills");
     }
 
     static void evalStats() {

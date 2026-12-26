@@ -34,4 +34,11 @@ final class SpeakerFacts {
         return ownerAllowed(profile != null, profile != null && profile.ready(),
             modelAvailable, accepted, error);
     }
+
+    // Without usable KWS timestamps the command span starts at 0 and includes the wake phrase,
+    // so its speech-length gate cannot be trusted. A locked trained command fails closed;
+    // unlocked sessions keep their existing speaker handling.
+    static boolean unknownBoundaryRejectsLocked(boolean hasProfile, boolean locked, long boundaryAbs) {
+        return hasProfile && locked && boundaryAbs < 0;
+    }
 }

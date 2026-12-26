@@ -453,27 +453,34 @@ final class SessionManager {
     }
 
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession) {
+        return buildConfig(profile, resumePath, newSession, false);
+    }
+
+    private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession, boolean noSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
         if (provider == null || provider.keyError || profile.model == null || profile.model.isEmpty()) return null;
         Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
+        config.noSession = noSession;
         config.providerFields.putAll(provider.fields);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
-        if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
-        if (skills != null) {
-            SkillLibrary.Selection selection = skills.selection(profile);
-            config.skills.addAll(selection.paths);
-            config.skillIds.addAll(selection.ids);
-            config.skillNotices.addAll(selection.notices);
-        }
-        if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
-        if (extensions != null) {
-            ExtensionLibrary.Selection selection = extensions.selection(profile);
-            config.extensions.addAll(selection.extensions);
-            config.extensionNotices.addAll(selection.notices);
-            for (String tool : selection.toolNames) if (!config.tools.contains(tool)) config.tools.add(tool);
+        if (EngineFiles.profileAssetsAllowed(noSession)) {
+            if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
+            if (skills != null) {
+                SkillLibrary.Selection selection = skills.selection(profile);
+                config.skills.addAll(selection.paths);
+                config.skillIds.addAll(selection.ids);
+                config.skillNotices.addAll(selection.notices);
+            }
+            if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+            if (extensions != null) {
+                ExtensionLibrary.Selection selection = extensions.selection(profile);
+                config.extensions.addAll(selection.extensions);
+                config.extensionNotices.addAll(selection.notices);
+                for (String tool : selection.toolNames) if (!config.tools.contains(tool)) config.tools.add(tool);
+            }
         }
         return config;
     }
@@ -569,9 +576,8 @@ final class SessionManager {
     SessionRuntime openRestricted(String profileId) {
         Store.Profile profile = store == null ? null : store.findProfile(profileId);
         if (profile == null) return null;
-        Engine.Config config = buildConfig(profile, null, true);
+        Engine.Config config = buildConfig(profile, null, true, true);
         if (config == null) return null;
-        config.noSession = true;
         return createRuntime(profile, config, null, true);
     }
 

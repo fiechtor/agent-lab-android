@@ -48,6 +48,23 @@ final class EngineFiles {
         if (!mcp) out.add("--no-mcp");
         return out;
     }
+    // Profile skills, extensions and todo are user code. A restricted no-session engine
+    // (a locked-phone wake command) starts without them; built-in gate/ask/session assets stay.
+    static boolean profileAssetsAllowed(boolean noSession) {
+        return !noSession;
+    }
+    static boolean todoAllowed(Collection<String> tools, boolean noSession) {
+        return profileAssetsAllowed(noSession) && tools != null && tools.contains("todo");
+    }
+    static List<String> skillArgs(boolean noSession, Collection<String> paths) {
+        ArrayList<String> out = new ArrayList<>();
+        if (!profileAssetsAllowed(noSession) || paths == null) return out;
+        for (String path : paths) if (path != null && !path.isEmpty()) {
+            out.add("--skill");
+            out.add(path);
+        }
+        return out;
+    }
     private static String quote(String s) {
         if (s == null) s = "";
         StringBuilder b = new StringBuilder("\"");

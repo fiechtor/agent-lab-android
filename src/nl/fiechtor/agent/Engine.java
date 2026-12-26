@@ -611,8 +611,9 @@ final class Engine {
                 boolean builder=Builder.isBuiltinId(cfg.profileId);
                 File builderExt=new File(agent,"builder.js");
                 if(builder)copy("builder.js",builderExt);
+                boolean profileAssets = EngineFiles.profileAssetsAllowed(cfg.noSession);
                 // The todo extension keeps state and injects reminders, so it is not even loaded without its grant.
-                boolean todoGranted=cfg.tools.contains("todo")&&!cfg.noSession;
+                boolean todoGranted = EngineFiles.todoAllowed(cfg.tools, cfg.noSession);
                 File todo=new File(agent,"extensions/todo");
                 if(todoGranted)copyTree("todo",todo);
                 // The bridge is only loaded for a profile with a phone tool.
@@ -623,13 +624,15 @@ final class Engine {
                     copy("phone.js",phone);
                     put(phoneList,DroidTools.definitions(app,phoneTools));
                 }
-                if(!cfg.extensions.isEmpty()){
+                if(profileAssets&&!cfg.extensions.isEmpty()){
                     extensions=ExtensionCopies.make(cfg.extensions,new File(root,"extensions/"+UUID.randomUUID()));
                     listener.extensions(extensions);
                 }
                 configure(agent,cfg);
-                skills=SkillCopies.make(cfg.skills,new File(root,"skills/"+UUID.randomUUID()));
-                listener.skills(skills);
+                if(profileAssets){
+                    skills=SkillCopies.make(cfg.skills,new File(root,"skills/"+UUID.randomUUID()));
+                    listener.skills(skills);
+                }
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider",providerArg(cfg),"--model",cfg.model,
@@ -642,7 +645,7 @@ final class Engine {
                 // .pi/mcp.json that an agent wrote there from being read.
                 if(cfg.mcp.json!=null){cmd.add("-e");cmd.add("builtin:mcp");cmd.add("--no-approve");}
                 cmd.add("--no-skills");
-                for(String skill:skills.paths){cmd.add("--skill");cmd.add(skill);}
+                cmd.addAll(EngineFiles.skillArgs(cfg.noSession, skills==null?Collections.<String>emptyList():skills.paths));
                 cmd.add("--no-prompt-templates");
                 cmd.add("-e");cmd.add(auth.getPath());
                 cmd.add("-e");cmd.add(gate.getPath());
@@ -650,7 +653,7 @@ final class Engine {
                 cmd.add("-e");cmd.add(sessions.getPath());
                 cmd.add("-e");cmd.add(route.getPath());
                 if(builder){cmd.add("-e");cmd.add(builderExt.getPath());}
-                if(extensions!=null&&!extensions.copied.isEmpty()){
+                if(profileAssets&&extensions!=null&&!extensions.copied.isEmpty()){
                     File extLoader=new File(agent,"extloader.js");
                     copy("extloader.js",extLoader);
                     File settingsFile=extensions.settingsFile();
@@ -694,7 +697,7 @@ final class Engine {
                 send(object("id","boot","type","get_state"));
                 if(!cfg.noSession)send(object("id","history","type","get_entries"));
                 // The engine drops a skill it cannot parse without saying so; ask it what it loaded.
-                if(!skills.paths.isEmpty())send(object("id","skills","type","get_commands"));
+                if(profileAssets&&!skills.paths.isEmpty())send(object("id","skills","type","get_commands"));
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {
                     String line;
                     while(!closed&&(line=r.readLine())!=null) {
