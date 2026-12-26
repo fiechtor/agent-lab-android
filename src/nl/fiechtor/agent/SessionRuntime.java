@@ -246,46 +246,85 @@ final class SessionRuntime {
         engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
     }
 
+    // Explicit Stop (chat button or ongoing-notification action): stops the LLM reply and
+    // cancels routed planning, pending routed confirmations and queued routed commands.
     void requestStop() {
-        if (queued) {
+        boolean stopQueued = queued;
+        if (stopQueued) {
             manager.cancelQueued(this);
-            return;
+            chat.notice("Stopped before it ran.");
         }
-        if (stopping) return;
-        boolean routed = hasRoutedWork();
-        boolean pending = confirmations.hasPending();
-        boolean asking = asks.hasPending();
-        if (!running && !routed && !pending && !asking) return;
-        boolean wasRunning = running;
-        if (wasRunning) {
+        boolean stopRunning = running && !stopping;
+        if (!stopQueued && !stopRunning && !hasRoutedWork() && !confirmations.hasPending()) return;
+        String reason = stopRunning ? "The owner stopped this reply." : "The owner stopped this command.";
+        if (stopRunning) {
             stopping = true;
             status = SessionNotices.STATUS_STOPPING;
         }
-        RoutedRequest routeBefore = activeRoute;
-        if (routed) {
-            routeGeneration++;
-            routeQueue.clear();
-        }
-        if (pending) confirmations.denyAll("The owner stopped this reply.");
-        if (closed) return;
-        manager.phoneAccess.cancel(this);
-        if (asks.hasPending()) asks.cancel();
-        if (wasRunning && engine != null) engine.abort();
-        if (routeBefore != null && activeRoute == routeBefore) {
-            boolean started = false;
-            for (RoutedCall rc : routedCalls.values()) if (rc.started) { started = true; break; }
-            if (!started) {
-                endActiveRoute(routeBefore);
-                chat.clearRouteNotice();
-                manager.routedFinished(this, "", false);
-            }
-        } else if (routed && activeRoute == null) {
-            chat.clearRouteNotice();
+        cancelRoutedWork(reason);
+        if (stopRunning) {
+            manager.phoneAccess.cancel(this);
+            if (asks.hasPending()) asks.cancel();
+            if (engine != null) engine.abort();
         }
         manager.confirmationChanged(this);
         if (asks.hasPending()) manager.askChanged(this);
-        if (!wasRunning) stopping = false;
         manager.notifyRuntime(this);
+    }
+
+    // Voice mic tap: stops only the LLM reply (or queued prompt); routed work is left alone,
+    // and routed confirmations stay pending while LLM confirmations are refused.
+    void requestReplyStop() {
+        if (queued) {
+            manager.cancelQueued(this);
+            chat.notice("Stopped before it ran.");
+            manager.notifyRuntime(this);
+            return;
+        }
+        if (!running || stopping) return;
+        stopping = true;
+        status = SessionNotices.STATUS_STOPPING;
+        if (confirmations.hasPending()) confirmations.denyUnrouted("The owner stopped this reply.");
+        manager.phoneAccess.cancel(this);
+        if (asks.hasPending()) asks.cancel();
+        if (engine != null) engine.abort();
+        manager.confirmationChanged(this);
+        if (asks.hasPending()) manager.askChanged(this);
+        manager.notifyRuntime(this);
+    }
+
+    private String stoppedBeforeNotice(String utterance) {
+        String shown = utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim();
+        if (shown.length() > 120) shown = shown.substring(0, 119) + "…";
+        return "Stopped before it ran." + (shown.isEmpty() ? "" : " \"" + shown + "\"");
+    }
+
+    // STOP on the ongoing notification cancels the active routed planning/confirmations and
+    // every queued route; pending routed confirmations become refused and nothing is sent.
+    private void cancelRoutedWork(String reason) {
+        boolean changed = false;
+        if (!routeQueue.isEmpty()) {
+            for (RoutedRequest req : routeQueue) chat.notice(stoppedBeforeNotice(req.utterance));
+            routeQueue.clear();
+            changed = true;
+        }
+        if (activeRoute != null && routedCalls.isEmpty()) {
+            RoutedRequest req = activeRoute;
+            activeRoute = null;
+            chat.clearRouteNotice();
+            chat.notice(stoppedBeforeNotice(req.utterance));
+            manager.routedFinished(this, "", true);
+            changed = true;
+        }
+        if (confirmations.hasPending()) {
+            confirmations.denyAll(reason);
+            changed = true;
+        }
+        if (closed) return;
+        if (changed) {
+            manager.confirmationChanged(this);
+            continueRouteQueue();
+        }
     }
 
     void tickConfirm() {
@@ -294,14 +333,6 @@ final class SessionRuntime {
 
     void tickAsk() {
         if (asks.hasPending() && asks.tick()) manager.askChanged(this);
-    }
-
-    void markQueuedStopped() {
-        queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        status = "Engine ready";
-        chat.notice("Stopped before it ran.");
     }
 
     void failQueued(String reason) {
@@ -523,6 +554,7 @@ final class SessionRuntime {
             requests.add(request);
         }
         manager.notifyDelta(this);
+        journalRoutedSnapshot(job);
         String workspace = engine != null ? engine.workspaceFor(profileId) : null;
         String home = engine != null ? engine.homeFor(profileId) : null;
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
@@ -603,6 +635,7 @@ final class SessionRuntime {
             return;
         }
         routed.started = true;
+        journalRoutedSnapshot(job);
         final Routing.Prepared prepared = job.calls.get(routed.index);
         chat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
         manager.notifyDelta(this);
@@ -618,19 +651,18 @@ final class SessionRuntime {
                 String text = McpServers.redact(callResult.text, job.serverHeaders.values());
                 result = Routing.result(text, callResult.isError, prepared.call);
             } catch (Exception e) {
-                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                String cleaned = McpServers.clean(McpServers.redact(message, job.serverHeaders.values()));
-                boolean definite = e instanceof McpClient.UnsentException || e instanceof McpClient.RejectedException;
-                result = new Routing.Result(false, false, !definite, "", cleaned);
+                result = Routing.callFailure(e, job.serverHeaders.values());
             }
             Routing.Result done = result;
+            ChatModel.State endState = done.ok ? ChatModel.State.DONE
+                : done.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED;
             manager.main.post(() -> {
                 if (closed) {
                     Routing.Result settled = settleUndo(job, routed.index, done);
                     reportClosedPrimary(job, routed.index, settled, System.currentTimeMillis());
                     return;
                 }
-                finishRoutedCall(routed, done, done.ok ? ChatModel.State.DONE : ChatModel.State.FAILED);
+                finishRoutedCall(routed, done, endState);
             });
         }, "route-call").start();
     }
@@ -769,6 +801,7 @@ final class SessionRuntime {
                 rc.started = true;
                 if (job.undoIds[i] != null) TimedCommandService.primaryStarted(job.undoIds[i]);
                 chat.routedCall(job.turn, rc.part, ChatModel.State.RUNNING, "", "");
+                journalRoutedSnapshot(job);
                 manager.notifyDelta(this);
                 startRoutedNetwork(job, rc, p);
             }
@@ -862,7 +895,8 @@ final class SessionRuntime {
         r.args = new LinkedHashMap<>(prepared.call.args);
         r.canonical = new LinkedHashMap<>(prepared.canonical);
         r.display = new LinkedHashMap<>(prepared.display);
-        r.state = (result.ok ? ChatModel.State.DONE : ChatModel.State.FAILED).name();
+        r.state = (result.ok ? ChatModel.State.DONE
+            : result.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED).name();
         r.message = result.message;
         r.maybeHappened = result.maybeHappened;
         r.partial = result.partial;
@@ -883,20 +917,17 @@ final class SessionRuntime {
         chat.routedCall(job.turn, routed.part, state, result.message,
             state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED ? "" : result.message);
         if (--job.remaining <= 0) completeRoutedJob(job);
-        else manager.notifyDelta(this);
+        else {
+            journalRoutedSnapshot(job);
+            manager.notifyDelta(this);
+        }
     }
 
     private void completeRoutedJob(RoutedJob job) {
         if (job.finished) return;
         job.finished = true;
-        boolean anyProgress = false, anyMaybe = false;
-        boolean allScheduled = !job.scheduledEntries.isEmpty();
-        for (int i = 0; i < job.results.length; i++) {
-            Routing.Result r = job.results[i];
-            if (r != null && r.progressed()) anyProgress = true;
-            else if (r != null && r.maybeHappened) anyMaybe = true;
-            if (job.states[i] != ChatModel.State.SCHEDULED) allScheduled = false;
-        }
+        boolean anyProgress = false;
+        for (Routing.Result r : job.results) if (r != null && r.progressed()) { anyProgress = true; break; }
         if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
@@ -910,7 +941,7 @@ final class SessionRuntime {
         if (answer.isEmpty()) answer = "Done.";
         chat.routedAnswer(job.turn, answer);
         manager.notifyDelta(this);
-        LinkedHashMap<String,Object> payload = routePayload(job, answer, allScheduled, anyProgress, anyMaybe);
+        LinkedHashMap<String,Object> payload = routePayload(job, answer);
         @SuppressWarnings("unchecked")
         Map<String,Object> details = (Map<String,Object>) payload.get("details");
         manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
@@ -921,8 +952,48 @@ final class SessionRuntime {
         continueRouteQueue();
     }
 
-    private LinkedHashMap<String,Object> routePayload(RoutedJob job, String answer,
-            boolean allScheduled, boolean anyProgress, boolean anyMaybe) {
+    private LinkedHashMap<String,Object> routePayload(RoutedJob job, String answer) {
+        return buildRoutePayload(job, job.results, job.states, answer);
+    }
+
+    // A journal snapshot before asking/calling and on each state change: never sent calls show
+    // NOT_RUN, calls already sent show UNKNOWN until their real result replaces it.
+    private LinkedHashMap<String,Object> snapshotPayload(RoutedJob job) {
+        int n = job.calls.size();
+        Routing.Result[] results = new Routing.Result[n];
+        ChatModel.State[] states = new ChatModel.State[n];
+        for (int i = 0; i < n; i++) {
+            if (job.results[i] != null) {
+                results[i] = job.results[i];
+                states[i] = job.states[i] == null
+                    ? (results[i].ok ? ChatModel.State.DONE
+                        : results[i].maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED)
+                    : job.states[i];
+                continue;
+            }
+            RoutedCall active = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
+            if (active != null && active.started) {
+                results[i] = new Routing.Result(false, false, true, "", Routing.UNKNOWN_OUTCOME);
+                states[i] = ChatModel.State.UNKNOWN;
+            } else {
+                results[i] = new Routing.Result(false, false, false, "", Routing.NOT_RUN);
+                states[i] = ChatModel.State.NOT_RUN;
+            }
+        }
+        String answer = Routing.summary(Arrays.asList(results));
+        StringBuilder undo = new StringBuilder();
+        for (String summary : job.undoSummaries) {
+            if (summary == null || summary.isEmpty()) continue;
+            if (undo.length() > 0) undo.append(' ');
+            undo.append(summary);
+        }
+        if (undo.length() > 0) answer = answer.isEmpty() ? undo.toString() : answer + " " + undo;
+        if (answer.isEmpty()) answer = Routing.NOT_RUN;
+        return buildRoutePayload(job, results, states, answer);
+    }
+
+    private LinkedHashMap<String,Object> buildRoutePayload(RoutedJob job, Routing.Result[] results,
+            ChatModel.State[] states, String answer) {
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
         details.put("routeId", job.routeId);
         details.put("utterance", job.request.utterance);
@@ -933,8 +1004,8 @@ final class SessionRuntime {
             entry.put("callId", job.parts[i] == null ? "" : job.parts[i].callId);
             entry.put("tool", p.engineTool);
             entry.put("args", p.call.args);
-            ChatModel.State state = job.states[i] == null ? ChatModel.State.DONE : job.states[i];
-            Routing.Result result = job.results[i];
+            ChatModel.State state = states[i] == null ? ChatModel.State.DONE : states[i];
+            Routing.Result result = results[i];
             entry.put("state", state.name());
             entry.put("output", result == null ? "" : result.message);
             entry.put("reason", state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED || result == null ? "" : result.message);
@@ -943,14 +1014,31 @@ final class SessionRuntime {
         details.put("calls", calls);
         details.put("answer", answer);
         LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
+        boolean allScheduled = !job.scheduledEntries.isEmpty();
+        boolean anyProgress = false, anyMaybe = false;
+        for (int i = 0; i < results.length; i++) {
+            Routing.Result r = results[i];
+            if (r != null && r.progressed()) anyProgress = true;
+            else if (r != null && r.maybeHappened) anyMaybe = true;
+            if (i >= states.length || states[i] != ChatModel.State.SCHEDULED) allScheduled = false;
+        }
         String context;
         if (allScheduled) context = Routing.scheduledContextText(job.request.utterance, job.scheduledEntries);
         else if (!anyProgress && !anyMaybe && job.anyTimed && job.scheduledEntries.isEmpty())
-            context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(job.results));
-        else context = Routing.contextText(job.request.utterance, job.calls, Arrays.asList(job.results), job.scheduledEntries);
+            context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(results));
+        else context = Routing.contextText(job.request.utterance, job.calls, Arrays.asList(results), job.scheduledEntries);
         payload.put("context", context);
         payload.put("details", details);
         return payload;
+    }
+
+    private void journalRoutedSnapshot(RoutedJob job) {
+        if (closed) return;
+        LinkedHashMap<String,Object> payload = snapshotPayload(job);
+        @SuppressWarnings("unchecked")
+        Map<String,Object> details = (Map<String,Object>) payload.get("details");
+        manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
+            (String) payload.get("context"), details);
     }
 
     private void sendRouteContext(Map<String,Object> payload) {

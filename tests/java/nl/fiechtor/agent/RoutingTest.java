@@ -230,8 +230,9 @@ public class RoutingTest {
         check(partly.contains("already carried out"), "all-ok context says already carried out");
         Routing.Result timedOut = new Routing.Result(false, false, true, "", "timed out after sending");
         String unknownNote = Routing.contextText("turn it off", prepared, Collections.singletonList(timedOut));
-        check(unknownNote.contains("may have been carried out"), "unknown outcome says may have been carried out");
-        check(unknownNote.contains("may have happened: timed out after sending"), "unknown outcome line says may have happened");
+        check(unknownNote.contains("outcome unknown") && unknownNote.contains("may have been carried out"),
+            "unknown outcome says may have been carried out");
+        check(unknownNote.contains("timed out after sending"), "unknown outcome line keeps its reason");
         check(!unknownNote.contains("was not carried out"), "unknown outcome is not called unexecuted");
 
         TimedCommands.Entry scheduled = new TimedCommands.Entry();
@@ -281,11 +282,54 @@ public class RoutingTest {
         check(Routing.undoSummary(inv, 0).startsWith("Turns off Kitchen light at "), "undo summary");
     }
 
+
+    static void failures() {
+        Router.Call on = call(Routing.TURN_ON, map("name", "Kitchen light", "domain", Arrays.asList("light")));
+        Routing.Result rejected = Routing.callFailure(new McpClient.RejectedException("HTTP 401: bad token"),
+            Collections.singletonList("secret-token"));
+        check(!rejected.ok && !rejected.partial && !rejected.maybeHappened && !rejected.progressed(),
+            "rejected action definitely did not run");
+        check(rejected.message.contains("HTTP 401") && !rejected.message.contains("secret-token"),
+            "rejected message cleaned and redacted");
+        Routing.Result unsent = Routing.callFailure(new McpClient.UnsentException(new java.net.ConnectException("Connection refused")),
+            Collections.<String>emptyList());
+        check(!unsent.ok && !unsent.maybeHappened && unsent.message.contains("Connection refused"),
+            "unsent action definitely did not run");
+        Routing.Result unknown = Routing.callFailure(new java.net.SocketTimeoutException("Read timed out"),
+            Collections.<String>emptyList());
+        check(!unknown.ok && unknown.maybeHappened && !unknown.progressed(),
+            "timeout after sending has unknown outcome");
+        equal(Routing.UNKNOWN_OUTCOME, unknown.message, "unknown outcome has plain message");
+        check(!unknown.message.contains("Socket") && !unknown.message.contains("Read timed out"),
+            "unknown outcome hides Java exception text");
+
+        Store.Profile p = new Store.Profile("p", "P", "", "prov", "m", "off");
+        p.grants.put("mcp__home_assistant__intent__HassTurnOn", Store.GRANT_ALLOW);
+        List<Routing.Prepared> prepared = Routing.prepare(p, server(), Collections.singletonList(on));
+        String unknownNote = Routing.contextText("turn it on", prepared, Collections.singletonList(unknown));
+        check(unknownNote.contains("outcome unknown") && unknownNote.contains("may have been carried out")
+            && unknownNote.contains("check before repeating"), "unknown context tells the LLM to check first");
+        check(!unknownNote.contains("was not carried out"), "unknown context does not say it was not carried out");
+        check(unknownNote.contains(Routing.UNKNOWN_OUTCOME), "unknown context includes its plain message");
+
+        Routing.Result notRun = new Routing.Result(false, false, false, "", Routing.NOT_RUN);
+        String notRunNote = Routing.contextText("turn it on", prepared, Collections.singletonList(notRun));
+        check(notRunNote.contains("was not carried out") && notRunNote.contains("Not run"),
+            "never-sent call is recorded as not run");
+        List<Routing.Prepared> two = new ArrayList<>(prepared);
+        two.add(prepared.get(0));
+        String mixed = Routing.contextText("turn it on", two,
+            Arrays.asList(new Routing.Result(true, "Done.", "Done."), unknown));
+        check(mixed.contains("partly carried out") && mixed.contains("unknown outcome"),
+            "success plus unknown is partly carried out with unknown outcome");
+    }
+
     public static void main(String[] args) {
         liveContext();
         prepare();
         results();
         context();
+        failures();
         System.out.println("RoutingTest: " + checks + " checks passed.");
     }
 }

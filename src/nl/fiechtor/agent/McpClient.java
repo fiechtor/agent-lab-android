@@ -46,6 +46,21 @@ final class McpClient {
         CallResult(String text, boolean isError) { this.text = text == null ? "" : text; this.isError = isError; }
     }
 
+    // The action request could not even be sent (failed while connecting or initializing),
+    // so retrying it cannot make the server carry it out twice.
+    static final class UnsentException extends IOException {
+        UnsentException(IOException cause) {
+            super(cause == null ? "The call was not sent." : cause.getMessage());
+            if (cause != null) initCause(cause);
+        }
+    }
+
+    // The server refused the action request, or answered with a JSON-RPC error, so the action
+    // definitely did not run. Unlike a timeout after sending, it is safe to record as not done.
+    static final class RejectedException extends IOException {
+        RejectedException(String message) { super(message); }
+    }
+
     static CallResult callTool(String url, Map<String,String> headers, String tool, Map<String,Object> args, int timeoutMs) throws IOException {
         return callTool(url, headers, tool, args, timeoutMs, 3L * timeoutMs);
     }
@@ -82,21 +97,6 @@ final class McpClient {
             cursor = (String) next;
         }
         return new ArrayList<>(tools.values());
-    }
-
-    // The action request could not even be sent (failed while connecting or initializing),
-    // so retrying it cannot make the server carry it out twice.
-    static final class UnsentException extends IOException {
-        UnsentException(IOException cause) {
-            super(cause == null ? "The call was not sent." : cause.getMessage());
-            if (cause != null) initCause(cause);
-        }
-    }
-
-    // The server refused the action request, or answered with a JSON-RPC error, so the action
-    // definitely did not run. Unlike a timeout after sending, it is safe to record as not done.
-    static final class RejectedException extends IOException {
-        RejectedException(String message) { super(message); }
     }
 
     private CallResult call(String tool, Map<String,Object> args) throws IOException {

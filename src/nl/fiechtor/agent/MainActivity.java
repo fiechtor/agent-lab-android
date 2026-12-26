@@ -2010,7 +2010,7 @@ public class MainActivity extends Activity {
         return true;
     }
     private void stopReplyForVoice(){
-        if(runtime!=null&&!runtime.closed)sessions.stop(runtime);
+        if(runtime!=null&&!runtime.closed)sessions.interruptReply(runtime);
         updateStatus();updateControls();updateBanner();
     }
     private String confirmationTitle(Confirmations.Request g){

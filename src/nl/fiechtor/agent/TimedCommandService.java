@@ -233,8 +233,8 @@ public class TimedCommandService extends Service {
                     message = "Home Assistant did not answer" + (why.isEmpty() ? "." : ": " + why)
                         + " The command may have run; it was not retried so it cannot run twice.";
                 }
-                finish(mgr, store, id, ChatModel.State.FAILED.name(), message,
-                    System.currentTimeMillis(), !rejected, false);
+                finish(mgr, store, id, rejected ? ChatModel.State.FAILED.name() : ChatModel.State.UNKNOWN.name(),
+                    message, System.currentTimeMillis(), !rejected, false);
                 return;
             }
             try { store.clearInFlight(id); }

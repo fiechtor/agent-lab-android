@@ -749,6 +749,11 @@ final class VoiceController {
             }
             return;
         }
+        if (VoiceTurns.keepsListeningOnRoutedResult(listening, pendingListen,
+                afterPermission != null, modelDownloading)) {
+            // The microphone is listening for the next command; the result is already in chat.
+            return;
+        }
         stopListening();
         ++speechGeneration;
         output.stop();
@@ -765,7 +770,12 @@ final class VoiceController {
         Store.Profile profile = host.currentProfile();
         String mode = profile == null ? Store.ROUTE_SPEAK : Store.normalizeRouteVoice(profile.routeVoice);
         final int gen = ++speechGeneration;
-        if (Store.ROUTE_SILENCE.equals(mode) || spoken == null || spoken.trim().isEmpty()) {
+        if (spoken == null || spoken.trim().isEmpty()) {
+            state = VoiceTurns.State.IDLE;
+            render();
+            return;
+        }
+        if (Store.ROUTE_SILENCE.equals(mode)) {
             state = VoiceTurns.State.IDLE;
             render();
             finishRoutedVoice(gen);

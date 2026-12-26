@@ -160,6 +160,28 @@ final class Confirmations {
         while (!queue.isEmpty()) responder.answer(queue.poll(), false, why);
     }
 
+
+    // Refuses pending/queued calls that are not routed spoken commands, keeping a routed
+    // confirmation (and any routed queue behind it) for its own answer.
+    void denyUnrouted(String reason) {
+        String why = reason == null || reason.isEmpty() ? DENY_REASON : reason;
+        if (pending != null && !pending.routed) {
+            Request request = pending;
+            pending = null;
+            responder.answer(request, false, why);
+        }
+        if (!queue.isEmpty()) {
+            ArrayDeque<Request> kept = new ArrayDeque<>();
+            for (Request request : queue) {
+                if (request.routed) kept.add(request);
+                else responder.answer(request, false, why);
+            }
+            queue.clear();
+            queue.addAll(kept);
+        }
+        drain();
+    }
+
     // Drops pending calls that are not spoken routed calls; a routed call keeps waiting for its answer.
     void clearUnrouted() {
         if (pending != null && !pending.routed) pending = null;

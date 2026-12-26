@@ -25,6 +25,12 @@ final class VoiceTurns {
     // "Show chat" returns from the full screen while keeping the voice bar alive.
     static View showChat(View view) { return view == View.FULL ? View.BAR : view; }
 
+    // A routed result arriving while the next command is being listened for must not cut the mic.
+    static boolean keepsListeningOnRoutedResult(boolean listening, boolean pendingListen,
+            boolean waitingPermission, boolean downloadingModel) {
+        return listening || pendingListen || waitingPermission || downloadingModel;
+    }
+
     static Tap onMicTap(State state) {
         if (state == State.LISTENING) return Tap.STOP_LISTENING;
         if (state == State.SPEAKING || state == State.THINKING) return Tap.INTERRUPT_AND_LISTEN;

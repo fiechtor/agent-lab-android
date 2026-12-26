@@ -630,13 +630,13 @@ final class SessionManager {
 
     void stop(SessionRuntime runtime) {
         if (runtime == null || runtime.closed) return;
-        if (runtime.queued) {
-            queue.cancelWaiting(runtime.id);
-            runtime.markQueuedStopped();
-            notifyRuntime(runtime);
-            return;
-        }
         runtime.requestStop();
+    }
+
+    // Voice mic tap: stop only the LLM reply (or its queued prompt), never routed work.
+    void interruptReply(SessionRuntime runtime) {
+        if (runtime == null || runtime.closed) return;
+        runtime.requestReplyStop();
     }
 
     void stopRuntimeById(String id) {

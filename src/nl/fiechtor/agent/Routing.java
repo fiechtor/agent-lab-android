@@ -9,6 +9,8 @@ final class Routing {
     static final String LIVE_CONTEXT = "homeassistant__GetLiveContext";
     static final String TURN_ON = "intent__HassTurnOn", TURN_OFF = "intent__HassTurnOff";
     static final String LIGHT_SET = "light__HassLightSet", CLIMATE_SET = "climate__HassClimateSetTemperature";
+    static final String UNKNOWN_OUTCOME = "Outcome unknown, may have been carried out; check before repeating.";
+    static final String NOT_RUN = "Not run: never sent before the app stopped.";
     private static final HashSet<String> DOMAINS = new HashSet<>(Arrays.asList(
         "light", "switch", "fan", "scene", "climate"));
 
@@ -285,6 +287,18 @@ final class Routing {
         boolean progressed() { return ok || partial; }
     }
 
+    // Classifies a call that threw after it was allowed/confirmed. Unsent and server-rejected
+    // actions definitely did not run; any other failure may have run and must not be retried blindly.
+    static Result callFailure(Throwable error, Collection<String> secrets) {
+        if (error instanceof McpClient.UnsentException || error instanceof McpClient.RejectedException) {
+            String message = error.getMessage() == null ? "The call was not sent." : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            if (message.isEmpty()) message = "The call was not sent.";
+            return new Result(false, false, false, "", message);
+        }
+        return new Result(false, false, true, "", UNKNOWN_OUTCOME);
+    }
+
     // One Home Assistant tool response. Speech is the intent's plain speech when it gave
     // one, else a short app sentence; message is what the chat shows.
     static Result result(String text, boolean isError, Router.Call call) {
@@ -322,8 +336,7 @@ final class Routing {
         return new Result(true, speech, speech);
     }
 
-    // Home Assistant's IntentResponse data.failed lists targets whose service call failed,
-    // even when response_type is action_done and some other targets succeeded.
+    // Home Assistant's IntentResponse data.success/data.failed lists targets.
     private static List<String> names(Object dataValue, String key) {
         if (!(dataValue instanceof Map)) return Collections.emptyList();
         Object list = ((Map<?,?>) dataValue).get(key);
@@ -452,14 +465,17 @@ final class Routing {
             for (int i = 0; i < calls.size(); i++) {
                 Result r = results != null && i < results.size() ? results.get(i) : null;
                 if (r != null && r.progressed()) anyProgress = true;
-                else if (r != null && r.maybeHappened) anyUnknown = true;
+                if (r != null && r.maybeHappened) anyUnknown = true;
                 if (r == null || !r.ok) allOk = false;
             }
         } else allOk = false;
         StringBuilder out = new StringBuilder();
         if (allOk) out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
+        else if (anyUnknown && !anyProgress)
+            out.append("Spoken command outcome unknown; it may have been carried out, so check before repeating (context only).\n");
+        else if (anyUnknown)
+            out.append("Spoken command partly carried out by Agent Lab routing; some calls have unknown outcome, may have been carried out; check before repeating (context only; do not repeat calls that succeeded).\n");
         else if (anyProgress) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
-        else if (anyUnknown) out.append("Spoken command may have been carried out by Agent Lab routing (a call timed out after sending; context only; do not repeat it unless the owner asks).\n");
         else out.append("Spoken command was not carried out by Agent Lab routing (context only).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
         if (calls != null) for (int i = 0; i < calls.size(); i++) {
@@ -469,7 +485,8 @@ final class Routing {
             if (r == null) out.append(" -> no result");
             else if (r.ok) out.append(" -> ").append(r.message);
             else if (r.partial) out.append(" -> partly failed: ").append(r.message);
-            else if (r.maybeHappened) out.append(" -> may have happened: ").append(r.message);
+            else if (r.maybeHappened) out.append(" -> ").append(r.message);
+            else if (r.message.startsWith("Not run")) out.append(" -> ").append(r.message);
             else out.append(" -> failed: ").append(r.message);
             out.append('\n');
         }

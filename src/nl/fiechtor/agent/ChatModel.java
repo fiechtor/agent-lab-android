@@ -11,7 +11,7 @@ final class ChatModel {
     enum State {
         PREPARING("…", "preparing"), RUNNING("…", "running"), WAITING("⏸", "waiting for you"),
         DONE("✓", "done"), FAILED("✗", "failed"), REFUSED("⊘", "refused"), NOT_RUN("–", "not run"),
-        SCHEDULED("◷", "scheduled");
+        SCHEDULED("◷", "scheduled"), UNKNOWN("?", "outcome unknown");
         final String symbol, word;
         State(String symbol, String word) { this.symbol = symbol; this.word = word; }
         boolean terminal() { return ordinal() >= DONE.ordinal(); }
@@ -83,7 +83,7 @@ final class ChatModel {
     }
 
     static Header header(Item turn, boolean showThinking) {
-        int calls = 0, failed = 0, refused = 0, notRun = 0;
+        int calls = 0, failed = 0, refused = 0, notRun = 0, unknown = 0;
         Part waiting = null, current = null;
         for (Part p : turn.parts) {
             if (!p.isCall()) continue;
@@ -91,6 +91,7 @@ final class ChatModel {
             if (p.state == State.FAILED) failed++;
             if (p.state == State.REFUSED) refused++;
             if (p.state == State.NOT_RUN) notRun++;
+            if (p.state == State.UNKNOWN) unknown++;
             if (p.state == State.WAITING && waiting == null) waiting = p;
             if (!p.state.terminal()) current = p;
         }
@@ -104,7 +105,8 @@ final class ChatModel {
         if (failed > 0) out.append(" · ").append(failed).append(" failed");
         if (refused > 0) out.append(" · ").append(refused).append(" refused");
         if (notRun > 0) out.append(" · ").append(notRun).append(" not run");
-        int tone = waiting != null ? Header.WAITING : failed + refused + notRun > 0 ? Header.TROUBLE : Header.QUIET;
+        if (unknown > 0) out.append(" · ").append(unknown).append(" unknown");
+        int tone = waiting != null ? Header.WAITING : failed + refused + notRun + unknown > 0 ? Header.TROUBLE : Header.QUIET;
         return new Header(out.toString(), tone);
     }
 
@@ -124,7 +126,8 @@ final class ChatModel {
 
     // Why a failed or refused call ended that way, in one line.
     static String why(Part call) {
-        if (call.state != State.FAILED && call.state != State.REFUSED) return "";
+        if (call.state != State.FAILED && call.state != State.REFUSED && call.state != State.UNKNOWN
+                && call.state != State.NOT_RUN) return "";
         String text = call.reason.startsWith(REFUSED) ? call.reason.substring(REFUSED.length()) : call.reason;
         return clip(firstLine(text.trim()), 160);
     }
