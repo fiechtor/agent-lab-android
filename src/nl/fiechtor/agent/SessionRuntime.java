@@ -60,6 +60,7 @@ final class SessionRuntime {
     }
     private static final class RoutedJob {
         final RoutedRequest request;
+        final String routeId;
         final String serverId, serverUrl, sessionId;
         final LinkedHashMap<String,String> serverHeaders;
         final List<Routing.Prepared> calls;
@@ -71,7 +72,8 @@ final class SessionRuntime {
         boolean finished;
         RoutedJob(RoutedRequest request, String serverId, String serverUrl, String sessionId,
                 LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item turn) {
-            this.request = request; this.serverId = serverId; this.serverUrl = serverUrl; this.sessionId = sessionId;
+            this.request = request; this.routeId = UUID.randomUUID().toString();
+            this.serverId = serverId; this.serverUrl = serverUrl; this.sessionId = sessionId;
             this.serverHeaders = serverHeaders; this.calls = calls; this.turn = turn;
             results = new Routing.Result[calls.size()];
             parts = new ChatModel.Part[calls.size()];
@@ -507,9 +509,9 @@ final class SessionRuntime {
     private void completeRoutedJob(RoutedJob job) {
         if (job.finished) return;
         job.finished = true;
-        boolean anyOk = false;
-        for (Routing.Result r : job.results) if (r != null && r.ok) { anyOk = true; break; }
-        if (anyOk && activeRoute == job.request && job.request.generation == routeGeneration)
+        boolean anyProgress = false;
+        for (Routing.Result r : job.results) if (r != null && r.progressed()) { anyProgress = true; break; }
+        if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
         chat.routedAnswer(job.turn, answer);
@@ -527,6 +529,7 @@ final class SessionRuntime {
 
     private LinkedHashMap<String,Object> routePayload(RoutedJob job, String answer) {
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", job.routeId);
         details.put("utterance", job.request.utterance);
         ArrayList<Object> calls = new ArrayList<>();
         for (int i = 0; i < job.calls.size(); i++) {
@@ -1330,6 +1333,7 @@ final class SessionRuntime {
             manager.confirmationChanged(this);
             manager.notifyRuntime(this);
         }
+        continueRouteQueue();
     }
 
     Engine detachEngine() {

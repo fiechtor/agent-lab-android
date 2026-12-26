@@ -46,7 +46,7 @@ final class ChatModel {
         final String text;
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
-        boolean live, expanded, routed;
+        boolean live, expanded, routed, progress;
         // Raised on every change, so a view knows when to redraw.
         int version;
 
@@ -175,6 +175,7 @@ final class ChatModel {
     void routeNotice(String text) {
         clearRouteNotice();
         routeNotice = new Item(Item.NOTICE, text == null ? "" : text);
+        routeNotice.progress = true;
         items.add(routeNotice);
     }
 

@@ -162,11 +162,14 @@ final class Routing {
     }
 
     static final class Result {
-        final boolean ok;
+        final boolean ok, partial;
         final String speech, message;
-        Result(boolean ok, String speech, String message) {
-            this.ok = ok; this.speech = speech == null ? "" : speech; this.message = message == null ? "" : message;
+        Result(boolean ok, String speech, String message) { this(ok, false, speech, message); }
+        Result(boolean ok, boolean partial, String speech, String message) {
+            this.ok = ok; this.partial = partial;
+            this.speech = speech == null ? "" : speech; this.message = message == null ? "" : message;
         }
+        boolean progressed() { return ok || partial; }
     }
 
     // One Home Assistant tool response. Speech is the intent's plain speech when it gave
@@ -198,7 +201,8 @@ final class Routing {
         if (!failed.isEmpty()) {
             String base = speech.isEmpty() ? "The command partially failed." : speech;
             String message = base + " Failed: " + join(failed) + ".";
-            return new Result(false, message, message);
+            boolean someSucceeded = succeeded(body.get("data"));
+            return new Result(false, someSucceeded, message, message);
         }
         if (speech.isEmpty()) speech = "Done.";
         return new Result(true, speech, speech);
@@ -221,6 +225,12 @@ final class Routing {
             if (!cleaned.isEmpty()) names.add(cleaned);
         }
         return new ArrayList<>(names);
+    }
+
+    private static boolean succeeded(Object dataValue) {
+        if (!(dataValue instanceof Map)) return false;
+        Object success = ((Map<?,?>) dataValue).get("success");
+        return success instanceof List && !((List<?>) success).isEmpty();
     }
 
     private static String join(List<String> names) {
@@ -322,17 +332,17 @@ final class Routing {
 
     // The record fed to the engine as a custom context message after a routed command.
     static String contextText(String utterance, List<Prepared> calls, List<Result> results) {
-        boolean anyOk = false, allOk = calls != null && !calls.isEmpty();
+        boolean anyProgress = false, allOk = calls != null && !calls.isEmpty();
         if (calls != null) {
             for (int i = 0; i < calls.size(); i++) {
                 Result r = results != null && i < results.size() ? results.get(i) : null;
-                if (r != null && r.ok) anyOk = true;
-                else allOk = false;
+                if (r != null && r.progressed()) anyProgress = true;
+                if (r == null || !r.ok) allOk = false;
             }
         } else allOk = false;
         StringBuilder out = new StringBuilder();
         if (allOk) out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
-        else if (anyOk) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
+        else if (anyProgress) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
         else out.append("Spoken command was not carried out by Agent Lab routing (context only).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
         if (calls != null) for (int i = 0; i < calls.size(); i++) {

@@ -424,7 +424,8 @@ final class SessionManager {
     // Once an unfocused runtime finished its routed work, close it without losing its journaled
     // session; focus changes normally do this when picking another session.
     void pruneIdle(SessionRuntime runtime) {
-        if (runtime == null || runtime.closed || runtime.id.equals(focusedId) || runtime.isActive()) return;
+        if (runtime == null || runtime.closed || runtime.isActive()) return;
+        if (runtime.id.equals(focusedId) && !runtime.configStale) return;
         if (runtimes.get(runtime.id) == runtime) removeRuntimes(Collections.singletonList(runtime), false, true, null);
     }
 

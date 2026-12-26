@@ -131,13 +131,14 @@ public class RoutingTest {
         Routing.Result partial = Routing.result("{\"speech\":{\"plain\":{\"speech\":\"Turned off the kitchen lights\"}},"
             + "\"response_type\":\"action_done\",\"data\":{\"success\":[{\"name\":\"Hall light\"}],"
             + "\"failed\":[{\"name\":\"Kitchen light\",\"type\":\"entity\",\"id\":\"light.k\"}]}}", false, on);
-        check(!partial.ok, "data.failed makes the call fail");
+        check(!partial.ok && partial.partial, "data.failed with success is partial");
+        check(partial.progressed(), "partial result progressed");
         check(partial.message.contains("Kitchen light"), "failed target name reported");
         check(partial.message.contains("Turned off the kitchen lights"), "partial success speech kept");
         Routing.Result failedOnly = Routing.result("{\"speech\":{},\"response_type\":\"action_done\","
             + "\"data\":{\"success\":[],\"failed\":[{\"name\":\"Hall light\"},{\"id\":\"fan.bed\"}]}}", false, on);
-        check(!failedOnly.ok && failedOnly.message.contains("Hall light") && failedOnly.message.contains("fan.bed"),
-            "failed names and ids reported");
+        check(!failedOnly.ok && !failedOnly.partial && failedOnly.message.contains("Hall light") && failedOnly.message.contains("fan.bed"),
+            "failed names and ids reported, no success means not partial");
 
         Router.Call off = call(Routing.TURN_OFF, map("area", "Kitchen", "domain", Arrays.asList("light")));
         equal("Turned off the Kitchen lights.", Routing.result("{\"speech\":{}}", false, off).speech, "area sentence");
@@ -192,6 +193,11 @@ public class RoutingTest {
             new Routing.Result(false, "", "Failed: Kettle.")));
         check(partial.contains("partly carried out"), "partial context says partly carried out");
         check(partial.contains("failed: Failed: Kettle."), "partial context keeps failure");
+        Routing.Result partialOne = Routing.result("{\"response_type\":\"action_done\","
+            + "\"data\":{\"success\":[{\"name\":\"Hall light\"}],\"failed\":[{\"name\":\"Kitchen light\"}]}}", false, prepared.get(0).call);
+        String partialOneNote = Routing.contextText("turn it off", prepared, Collections.singletonList(partialOne));
+        check(partialOneNote.contains("partly carried out"), "one partial call says partly carried out");
+        check(!partialOneNote.contains("was not carried out"), "partial call is not called unexecuted");
         check(partly.contains("already carried out"), "all-ok context says already carried out");
     }
 
