@@ -271,8 +271,8 @@ def main():
                    "%s top resumed activity is not Agent Lab (%s)" % (c["name"], top_after or "none"))
 
         after_files = adb("shell", "run-as", PKG, "find", "files/profiles", "-type", "f")
-        print("profile files before:", before_files.strip().replace("\n", ", "), flush=True)
-        print("profile files after:", after_files.strip().replace("\n", ", "), flush=True)
+        print("profile files before:", before_files.stdout.strip().replace("\n", ", "), flush=True)
+        print("profile files after:", after_files.stdout.strip().replace("\n", ", "), flush=True)
         listed = adb("shell", "run-as", PKG, "sh", "-c",
                      "grep -R -l -E 'kitchen light|what is the weather|Turned on the kitchen|HassTurnOn' files/profiles 2>/dev/null || true")
         expect(not listed.stdout.strip(), "no restricted command text saved in profile/session files (%s)" % listed.stdout.strip())
