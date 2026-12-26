@@ -329,25 +329,51 @@ public class WakeGuardTest {
             TimedCommands store = new TimedCommands(file);
             TimedCommands.Entry e = new TimedCommands.Entry();
             e.id = "t1"; e.profileId = "p"; e.profileName = "P";
+            e.sessionPath = "/private/session.jsonl"; e.sessionId = "session-secret";
+            e.utterance = "turn on the secret gate";
             e.tool = "intent__HassTurnOn";
             e.engineTool = "mcp__home_assistant__intent__HassTurnOn";
-            e.dueAt = 1000L; e.restricted = true;
+            e.dueAt = 1000L; e.restricted = true; e.speaker = WakeGuard.Speaker.NOT_TRAINED;
             store.add(e);
-            check(store.find("t1").restricted, "restricted entry flag persisted");
+            TimedCommands.Entry saved = store.find("t1");
+            check(saved.restricted, "restricted entry flag persisted");
+            equal("", saved.utterance, "restricted entry does not keep the utterance");
+            equal("", saved.sessionPath, "restricted entry does not keep the session path");
+            equal("", saved.sessionId, "restricted entry does not keep the session id");
+            equal(WakeGuard.Speaker.NOT_TRAINED, saved.speaker, "restricted entry keeps speaker state");
+            String raw = new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            check(!raw.contains("secret gate") && !raw.contains("private/session") && !raw.contains("session-secret"),
+                "restricted entry metadata is not written to disk");
             store.markInFlight("t1");
             TimedCommands.Result result = TimedCommands.result(store.find("t1"),
                 ChatModel.State.DONE.name(), "ok", 2000L);
             check(result.restricted, "restricted result carries the flag");
+            equal(WakeGuard.Speaker.NOT_TRAINED, result.speaker, "restricted result carries speaker state");
+            equal("", result.utterance, "restricted result does not keep the utterance");
             store.complete("t1", result);
             TimedCommands reloaded = new TimedCommands(file);
-            check(reloaded.results().get(0).restricted, "restricted result flag reloaded");
+            check(reloaded.results().isEmpty(), "restricted timed result is not persisted");
             check(reloaded.takeResults("p", "").isEmpty(), "restricted timed result is not delivered to any session");
-            check(reloaded.results().isEmpty(), "restricted timed result is dropped, not kept for later");
+            check(!new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8).contains("\"message\""),
+                "restricted result message is not written to disk");
         } finally {
             java.nio.file.Files.walk(root).sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
                 try { java.nio.file.Files.deleteIfExists(path); } catch (Exception ignored) {}
             });
         }
+    }
+
+    static void screenOffLatch() {
+        boolean[] locked = {false};
+        WakeGuard.Start unlocked = WakeGuard.begin(new WakeGuard.Facts(false, WakeGuard.Speaker.MATCH, () -> locked[0]));
+        WakeGuard.Session session = unlocked.session();
+        check(!session.restricted(), "unlocked session starts unrestricted before screen off");
+        WakeGuard.onScreenOff();
+        check(session.restricted(), "screen off event latches an unlocked session even after unlock");
+        WakeGuard.Start after = WakeGuard.begin(new WakeGuard.Facts(false, WakeGuard.Speaker.MATCH, () -> locked[0]));
+        check(!after.restricted(), "a new session after the event is not restricted by the old event");
+        after.session().latch();
+        check(after.session().restricted(), "explicit latch restricts the session");
     }
 
     public static void main(String[] args) throws Exception {
@@ -358,6 +384,7 @@ public class WakeGuardTest {
         timed();
         timedPersistence();
         feedback();
+        screenOffLatch();
         System.out.println("WakeGuardTest: " + checks + " checks passed.");
     }
 }

@@ -79,8 +79,8 @@ public class MainActivity extends Activity {
     private long outboxPermissionToastAt;
     private VoiceController voice;
     private String pendingComposerText;
-    private boolean pendingWakeSpoken, pendingWakeLockedAtDetection;
-    private WakeGuard.Speaker pendingWakeSpeaker=WakeGuard.Speaker.MISMATCH;
+    private boolean pendingWakeSpoken;
+    private WakeGuard.Session pendingWakeGuard;
     private FrameLayout confirmOverlay;
     private TextView confirmCountdown;
     private final Runnable confirmTickRunnable=new Runnable(){public void run(){tickConfirm();}};
@@ -314,20 +314,21 @@ public class MainActivity extends Activity {
         clean.addCategory(Intent.CATEGORY_LAUNCHER);
         return clean;
     }
-    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;pendingWakeSpeaker=WakeGuard.Speaker.MISMATCH;pendingWakeLockedAtDetection=false;}
+    private void clearPendingWakePrompt(){pendingWakePrompt=null;pendingWakeRuntime=null;pendingWakeSpoken=false;pendingWakeGuard=null;}
     private void deliverPendingWakePrompt(){
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
-        boolean restricted=pendingWakeLockedAtDetection||!sessions.phoneLockedNow();
+        WakeGuard.Session pendingGuard=pendingWakeGuard;
+        boolean restricted=pendingGuard==null||pendingGuard.restricted()||!sessions.phoneLockedNow();
         Launch.WakeDelivery delivery=Launch.wakeDelivery(r.closed,r.starting,r.ready,r.historyLoaded,restricted);
         if(delivery==Launch.WakeDelivery.WAIT)return;
         String prompt=pendingWakePrompt;
         boolean spoken=pendingWakeSpoken;
-        WakeGuard.Speaker speaker=pendingWakeSpeaker;
-        boolean lockedDetection=pendingWakeLockedAtDetection;
+        WakeGuard.Speaker speaker=pendingGuard==null?WakeGuard.Speaker.MISMATCH:pendingGuard.speaker();
         String profileId=r.profileId;
         clearPendingWakePrompt();
-        WakeGuard.Facts facts=new WakeGuard.Facts(lockedDetection||!sessions.phoneLockedNow(),speaker,()->sessions.phoneLockedNow());
+        WakeGuard.Facts facts=new WakeGuard.Facts(restricted,speaker,()->sessions.phoneLockedNow());
+        WakeGuard.Facts lockedFacts=new WakeGuard.Facts(true,speaker,()->sessions.phoneLockedNow());
         if(delivery==Launch.WakeDelivery.RESTRICTED){
             sessions.wakeCommand(this,profileId,prompt,facts);
             if(!drainingPendingLaunches)drainPendingLaunches();
@@ -340,15 +341,15 @@ public class MainActivity extends Activity {
             return;
         }
         if(spoken&&voice!=null&&voice.isActive())voice.onTypedPrompt();
-        WakeGuard.Session guard=WakeGuard.begin(facts).session();
+        WakeGuard.Session guard=pendingGuard!=null?pendingGuard:WakeGuard.begin(facts).session();
         if(guard.restricted()){
-            sessions.wakeCommand(this,profileId,prompt,facts);
+            sessions.wakeCommand(this,profileId,prompt,lockedFacts);
             if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
         boolean routed=sessions.routeSpokenIfEnabled(r,prompt,spoken,guard);
         if(!routed&&guard.restricted()){
-            sessions.wakeCommand(this,profileId,prompt,facts);
+            sessions.wakeCommand(this,profileId,prompt,lockedFacts);
             if(!drainingPendingLaunches)drainPendingLaunches();
             return;
         }
@@ -419,11 +420,13 @@ public class MainActivity extends Activity {
             source==Launch.Source.PUBLIC?null:intent.getStringExtra(Launch.EXTRA_PROFILE_ID),
             source==Launch.Source.NOTIFICATION?intent.getStringExtra(Launch.EXTRA_SESSION_PATH):null,
             intent.getStringExtra(Launch.EXTRA_MODE));
+        WakeGuard.Session wakeGuard=null;
         if(source==Launch.Source.WAKE){
             Store.Profile wakeProfile=Launch.resolve(store,request);
             WakeGuard.Start wake=sessions.wakeCommand(this,wakeProfile==null?request.profileId:wakeProfile.id,
                 request.prompt,wakeFacts(intent,false));
             if(wake.restricted()){setIntent(cleanIntent());return true;}
+            wakeGuard=wake.session();
         }
         if(Launch.isBringForward(request)){
             if(initial)return false;
@@ -458,9 +461,7 @@ public class MainActivity extends Activity {
         if(request.prompt!=null){
             if(Launch.sendsPrompt(request)&&next!=null){
                 pendingWakeRuntime=next;pendingWakePrompt=request.prompt;pendingWakeSpoken=voiceLaunch;
-                pendingWakeSpeaker=Launch.wakeSpeaker(intent.getStringExtra(Launch.EXTRA_WAKE_SPEAKER));
-                pendingWakeLockedAtDetection=Launch.wakeLockedAtDetection(
-                    intent.getBooleanExtra(Launch.EXTRA_WAKE_LOCKED_AT_DETECTION,false),false);
+                pendingWakeGuard=wakeGuard!=null?wakeGuard:WakeGuard.begin(wakeFacts(intent,false)).session();
                 deliverPendingWakePrompt();
             }else if(composer!=null){
                 composer.setText(request.prompt);

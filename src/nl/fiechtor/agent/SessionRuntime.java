@@ -20,6 +20,7 @@ final class SessionRuntime {
     List<Todos.Task> todoTasks = new ArrayList<>();
     boolean todoExpanded;
 
+    final boolean unattached;
     String sessionPath, sessionId = "";
     String status = "";
     boolean ready, starting, gateReady, bootOk, closed;
@@ -123,11 +124,17 @@ final class SessionRuntime {
     }
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
+        this(manager, config, profileId, profileName, sessionPath, false);
+    }
+
+    SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath,
+            boolean unattached) {
         this.manager = manager;
         this.config = config;
         this.profileId = profileId;
         this.profileName = profileName;
         this.sessionPath = sessionPath;
+        this.unattached = unattached;
         this.confirmations = new Confirmations(
             new Confirmations.Clock() { public long nowMs() { return SystemClock.elapsedRealtime(); } },
             new Confirmations.Responder() {
@@ -942,13 +949,15 @@ final class SessionRuntime {
             if (p.call.at != null) {
                 entries.add(timedEntry(profile, server, p, job.dueAt[i],
                     !restricted && Store.GRANT_ASK.equals(profile.grants.get(p.engineTool)),
-                    job.request.utterance, restricted));
+                    job.request.utterance, restricted, job.request.guard == null
+                        ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker()));
             } else if (p.call.forSeconds > 0) {
                 Routing.Prepared inv = job.inverse[i];
                 long provisional = applyNow + p.call.forSeconds * 1000L;
                 TimedCommands.Entry invEntry = timedEntry(profile, server, inv, provisional,
                     !restricted && Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)),
-                    job.request.utterance, restricted);
+                    job.request.utterance, restricted, job.request.guard == null
+                        ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker());
                 invEntry.undo = true;
                 entries.add(invEntry);
                 pendingUndoIds[i] = invEntry.id;
@@ -1005,13 +1014,17 @@ final class SessionRuntime {
     }
 
     private TimedCommands.Entry timedEntry(Store.Profile profile, McpServers.Server server,
-            Routing.Prepared prepared, long dueAt, boolean askConfirmed, String utterance, boolean restricted) {
+            Routing.Prepared prepared, long dueAt, boolean askConfirmed, String utterance, boolean restricted,
+            WakeGuard.Speaker speaker) {
         TimedCommands.Entry e = new TimedCommands.Entry();
         e.id = "timed-" + UUID.randomUUID().toString();
         e.profileId = profile.id; e.profileName = profile.name == null ? "" : profile.name;
-        e.sessionPath = sessionPath == null ? "" : sessionPath;
-        e.sessionId = sessionId == null ? "" : sessionId;
-        e.utterance = utterance == null ? "" : utterance;
+        if (!restricted) {
+            e.sessionPath = sessionPath == null ? "" : sessionPath;
+            e.sessionId = sessionId == null ? "" : sessionId;
+            e.utterance = utterance == null ? "" : utterance;
+        }
+        e.speaker = speaker == null ? WakeGuard.Speaker.MISMATCH : speaker;
         e.serverId = server.id; e.serverRevision = server.urlRevision;
         e.tool = prepared.call.tool; e.engineTool = prepared.engineTool;
         e.args = new LinkedHashMap<>(prepared.call.args);
@@ -1083,9 +1096,12 @@ final class SessionRuntime {
         r.id = "primary-" + UUID.randomUUID().toString();
         r.profileId = profileId;
         r.profileName = profile.name == null ? "" : profile.name;
-        r.sessionPath = sessionPath == null ? "" : sessionPath;
-        r.sessionId = sessionId == null ? "" : sessionId;
-        r.utterance = job.request.utterance;
+        if (!restricted) {
+            r.sessionPath = sessionPath == null ? "" : sessionPath;
+            r.sessionId = sessionId == null ? "" : sessionId;
+            r.utterance = job.request.utterance;
+        }
+        r.speaker = job.request.guard == null ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker();
         r.tool = prepared.call.tool;
         r.engineTool = prepared.engineTool;
         r.args = new LinkedHashMap<>(prepared.call.args);
@@ -1464,6 +1480,7 @@ final class SessionRuntime {
         if ("response".equals(type)) {
             String id = e.optString("id");
             if ("history".equals(id)) {
+                if (unattached) return;
                 JSONObject data = e.optJSONObject("data");
                 if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("entries"), data.optString("leafId"));
                 historyLoaded = true;
@@ -1486,7 +1503,7 @@ final class SessionRuntime {
             }
             if ("boot".equals(id)) {
                 JSONObject data = e.optJSONObject("data");
-                if (data != null) {
+                if (data != null && !unattached) {
                     String sid = data.optString("sessionId", "");
                     if (!sid.isEmpty()) sessionId = sid;
                     String file = data.optString("sessionFile", "");
@@ -1495,7 +1512,7 @@ final class SessionRuntime {
                         manager.sessionPathChanged(this);
                     }
                 }
-                final String bootFile = sessionPath;
+                final String bootFile = unattached ? null : sessionPath;
                 Store.Profile bootProfile = manager.store == null ? null : manager.store.findProfile(profileId);
                 boolean todoGranted = bootProfile != null && Grants.grantedTools(bootProfile).contains("todo");
                 if (bootFile != null && !bootFile.isEmpty() && todoGranted) new Thread(() -> {
@@ -2057,7 +2074,7 @@ final class SessionRuntime {
     }
 
     private void loadHistory(JSONArray entries, String leafId) {
-        if (entries == null || running || queued) return;
+        if (unattached || entries == null || running || queued) return;
         ChatModel loaded = new ChatModel(this::redact);
         List<?> saved = (List<?>) plain(entries);
         loaded.history(saved, leafId);

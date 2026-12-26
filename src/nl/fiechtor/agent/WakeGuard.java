@@ -1,6 +1,7 @@
 package nl.fiechtor.agent;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 
 // Pure policy for a wake word command: phone lock restriction, speaker policy, exact
 // grants and saved rules, refusal wording and feedback. Android glue only asks whether the
@@ -12,6 +13,12 @@ final class WakeGuard {
     enum GrantState { ALLOWED, NEEDS_CONFIRMATION, NOT_GRANTED }
 
     interface LockCheck { boolean isLockedNow(); }
+
+    // Incremented by ACTION_SCREEN_OFF while the process is alive. A session created before
+    // the event stays restricted even when the phone is unlocked again before its next check.
+    private static final AtomicLong SCREEN_OFF_EPOCH = new AtomicLong();
+
+    static void onScreenOff() { SCREEN_OFF_EPOCH.incrementAndGet(); }
 
     static final String TRAINING_WARNING = "Voice training is advised for wake commands while the phone is locked.";
     static final String SPEAKER_REFUSAL = "Wake command refused: this voice does not match the enrolled speaker.";
@@ -52,20 +59,27 @@ final class WakeGuard {
 
     // One command's sticky restriction. Once restricted, unlocking later does not lift it.
     static final class Session {
-        private boolean restricted;
+        private volatile boolean restricted;
         private final Speaker speaker;
         private final LockCheck lock;
+        private final long createdEpoch;
         Session(boolean restricted, Speaker speaker, LockCheck lock) {
+            this(restricted, speaker, lock, SCREEN_OFF_EPOCH.get());
+        }
+        Session(boolean restricted, Speaker speaker, LockCheck lock, long createdEpoch) {
             this.restricted = restricted; this.speaker = speaker; this.lock = lock;
+            this.createdEpoch = createdEpoch;
         }
         private boolean lockedNow() {
             if (lock == null) return true;
             try { return lock.isLockedNow(); }
             catch (RuntimeException e) { return true; }
         }
-        // Re-reads the phone's lock state; true stays true even if the phone is unlocked later.
+        private boolean screenOffSinceCreation() { return SCREEN_OFF_EPOCH.get() != createdEpoch; }
+        void latch() { restricted = true; }
+        // Re-reads the lock state and the screen-off event latch; true stays true once set.
         boolean refresh() {
-            if (!restricted && lockedNow()) restricted = true;
+            if (!restricted && (screenOffSinceCreation() || lockedNow())) restricted = true;
             return restricted;
         }
         boolean restricted() { return refresh(); }
@@ -94,11 +108,12 @@ final class WakeGuard {
         Speaker speaker = facts == null ? Speaker.MISMATCH : facts.speaker;
         boolean lockedDetection = facts != null && facts.phoneLockedAtDetection;
         LockCheck lock = facts == null ? null : facts.lock;
+        long epoch = SCREEN_OFF_EPOCH.get();
         boolean lockedNow;
         if (lock == null) lockedNow = true;
         else try { lockedNow = lock.isLockedNow(); } catch (RuntimeException e) { lockedNow = true; }
-        boolean restricted = lockedDetection || lockedNow;
-        Session session = new Session(restricted, speaker, lock);
+        boolean restricted = lockedDetection || lockedNow || SCREEN_OFF_EPOCH.get() != epoch;
+        Session session = new Session(restricted, speaker, lock, epoch);
         return new Start(session, restricted, speakerPolicy(session, speaker));
     }
 

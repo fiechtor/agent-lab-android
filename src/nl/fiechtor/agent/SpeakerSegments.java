@@ -3,11 +3,14 @@ package nl.fiechtor.agent;
 import java.util.*;
 
 // Energy-based speech segments for speaker verification. Every segment must verify; segments
-// with under 600 ms of speech merge with the nearest neighbour first.
+// with under 600 ms of speech merge with the nearest neighbour inside one command span.
+// Only a low absolute floor is used so quiet speech is not skipped after a louder phrase.
 final class SpeakerSegments {
     static final int FRAME = AudioFeatures.SAMPLE_RATE / 50; // 20 ms
     static final int MIN_SPEECH_MS = SpeakerFacts.MIN_SPEECH_MS;
     static final int MIN_SPEECH_FRAMES = MIN_SPEECH_MS / 20;
+    // Sherpa transducer keyword timestamps are 40 ms frames (10 ms feature shift * 4x subsampling).
+    static final float KEYWORD_FRAME_SECONDS = 0.04f;
 
     static final class Segment {
         final int start, end, speechMs;
@@ -42,8 +45,8 @@ final class SpeakerSegments {
             rms[f] = (float) Math.sqrt(sum / Math.max(1, n));
             if (rms[f] > peak) peak = rms[f];
         }
-        if (peak < 0.008f) return out;
-        float threshold = Math.max(0.008f, peak * 0.08f);
+        if (peak < AudioFeatures.SPEECH_FLOOR) return out;
+        float threshold = AudioFeatures.SPEECH_FLOOR;
 
         ArrayList<Part> parts = new ArrayList<>();
         int runStart = -1, runFrames = 0;
@@ -87,6 +90,43 @@ final class SpeakerSegments {
         }
         for (Part p : parts) out.add(new Segment(p.start, p.end, p.frames));
         return out;
+    }
+
+
+    static float lastTimestamp(float[] timestamps) {
+        if (timestamps == null || timestamps.length == 0) return Float.NaN;
+        float last = timestamps[timestamps.length - 1];
+        return Float.isFinite(last) && last >= 0 ? last : Float.NaN;
+    }
+
+    // Maps the last keyword-token timestamp (seconds since the KWS decoder reset) to a raw
+    // sample position after the wake phrase. Stream audio is the contiguous suffix of the raw
+    // history that was fed to the spotter. Returns -1 when the timestamp cannot be trusted;
+    // callers then fail closed rather than scoring wake audio as command audio.
+    static long keywordEndSample(long historyEndSample, long streamFedSamples, long resetFedSamples,
+            float lastTimestampSeconds) {
+        if (streamFedSamples <= 0 || resetFedSamples < 0 || resetFedSamples > streamFedSamples) return -1;
+        if (!Float.isFinite(lastTimestampSeconds) || lastTimestampSeconds < 0) return -1;
+        long sinceReset = streamFedSamples - resetFedSamples;
+        long tokenSamples = Math.round((lastTimestampSeconds + KEYWORD_FRAME_SECONDS) * AudioFeatures.SAMPLE_RATE);
+        if (tokenSamples < 0 || tokenSamples > sinceReset) return -1;
+        long streamStart = historyEndSample - streamFedSamples;
+        return streamStart + resetFedSamples + tokenSamples;
+    }
+
+    static int commandStart(short[] buffered, long historyEndSample, long boundaryAbs) {
+        if (buffered == null || buffered.length == 0) return 0;
+        if (boundaryAbs < 0) return buffered.length;
+        long start = historyEndSample - buffered.length;
+        long offset = boundaryAbs - start;
+        if (offset <= 0) return 0;
+        if (offset >= buffered.length) return buffered.length;
+        return (int) offset;
+    }
+
+    static boolean enoughCommandSpeech(short[] pcm) {
+        return pcm != null && pcm.length > 0
+            && AudioFeatures.activeDurationMs(pcm) >= SpeakerFacts.MIN_SPEECH_MS;
     }
 
     static boolean allMatch(short[] pcm, Matcher matcher) {

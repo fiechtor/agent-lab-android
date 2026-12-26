@@ -1,9 +1,12 @@
 package nl.fiechtor.agent;
 
 import android.app.Notification;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
@@ -38,6 +41,7 @@ final class SessionManager {
     MainActivity activity;
     private SessionNotifier notifier;
     private AndroidSpeaker wakeSpeaker;
+    private BroadcastReceiver screenOffReceiver;
     private AgentService service;
     private boolean serviceStarting;
     private Observer observer;
@@ -93,6 +97,7 @@ final class SessionManager {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
         }
+        ensureScreenOffReceiver();
         ensureRoutedMaterialized();
         ensureTimed(context);
         if (this.store == null || !storeLoaded) {
@@ -102,6 +107,23 @@ final class SessionManager {
             extensions = new ExtensionLibrary(this.store, new File(app.getFilesDir(), "extensions"));
         }
         syncApprovals();
+    }
+
+    // Latch a lock event while a wake command is pending or running. A quick screen off/on
+    // between sampled checks still restricts every guard created before the event.
+    private void ensureScreenOffReceiver() {
+        if (app == null || screenOffReceiver != null) return;
+        final BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) WakeGuard.onScreenOff();
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else app.registerReceiver(receiver, filter);
+            screenOffReceiver = receiver;
+        } catch (RuntimeException ignored) {}
     }
 
     // ---- timed routed commands ----
@@ -115,6 +137,7 @@ final class SessionManager {
     // The background timed-command service loads the store itself if no activity has yet.
     synchronized boolean ensureStore(Context context) {
         ensureTimed(context);
+        ensureScreenOffReceiver();
         if (store != null && storeLoaded) return true;
         SharedPreferences prefs = context.getSharedPreferences("provider", Context.MODE_PRIVATE);
         SharedPreferences saved = context.getSharedPreferences("agentlab", Context.MODE_PRIVATE);
@@ -274,7 +297,8 @@ final class SessionManager {
             ? null : findRuntime(result.profileId, result.sessionPath);
         if (result.restricted) {
             Store.Profile profile = store == null ? null : store.findProfile(result.profileId);
-            wakeFeedback(profile, WakeGuard.feedback(profile, result.message, false));
+            wakeFeedback(profile, WakeGuard.feedback(profile, result.message,
+                result.speaker == WakeGuard.Speaker.NOT_TRAINED));
             return;
         }
         if (result.ok() && rt != null && isLookingAt(rt)) return;
@@ -382,7 +406,7 @@ final class SessionManager {
     }
 
     void materializeRouted(SessionRuntime runtime) {
-        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         RouteSessions.Materialized m = RouteSessions.materializeResult(
             profileDir(runtime.profileId), sessionDir(runtime.profileId), runtime.sessionPath);
         if (m == null) return;
@@ -395,14 +419,14 @@ final class SessionManager {
     // until the runtime closes or the next app start materializes it as a Pi session.
     void recordRoutedSession(SessionRuntime runtime, String sessionId, String utterance,
             String context, Map<String,Object> details) {
-        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         RouteSessions.record(profileDir(runtime.profileId), sessionDir(runtime.profileId),
             runtime.sessionPath, sessionId, workspaceDir(runtime.profileId).getAbsolutePath(),
             utterance, context, details, System.currentTimeMillis());
     }
 
     void recordTitle(SessionRuntime runtime, String prompt) {
-        if (runtime == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         SessionIndex index = indexFor(runtime.profileId);
         index.touch(new File(runtime.sessionPath).getName(), prompt, System.currentTimeMillis());
         try { index.save(indexFile(runtime.profileId)); } catch (IOException ignored) {}
@@ -418,7 +442,7 @@ final class SessionManager {
     SessionRuntime unsavedActive(String profileId) {
         SessionRuntime found = null;
         for (SessionRuntime r : runtimes.values())
-            if (!r.closed && profileId.equals(r.profileId) && r.isActive()
+            if (!r.closed && !r.unattached && profileId.equals(r.profileId) && r.isActive()
                     && (r.sessionPath == null || !new File(r.sessionPath).isFile())) found = r;
         return found;
     }
@@ -484,8 +508,13 @@ final class SessionManager {
     }
 
     private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath) {
+        return createRuntime(profile, config, sessionPath, false);
+    }
+
+    private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath,
+            boolean unattached) {
         publishGuard(); // Engine.start writes again and fails the session if the disk refuses.
-        SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath);
+        SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath, unattached);
         runtimes.put(runtime.id, runtime);
         String key = sessionKey(profile.id, sessionPath);
         if (key != null && closingKeys.contains(key)) {
@@ -526,6 +555,17 @@ final class SessionManager {
         String last = lastSessionPath(profileId);
         if (last != null) return openExisting(profileId, last);
         return openNew(profileId);
+    }
+
+    // A restricted wake command gets a fresh engine with no saved session: no resume path,
+    // no history request, no todo restore and no session file or last-session update.
+    SessionRuntime openRestricted(String profileId) {
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        if (profile == null) return null;
+        Engine.Config config = buildConfig(profile, null, true);
+        if (config == null) return null;
+        config.noSession = true;
+        return createRuntime(profile, config, null, true);
     }
 
     SessionRuntime findRuntime(String profileId, String sessionPath) {
@@ -696,7 +736,7 @@ final class SessionManager {
             wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
             return;
         }
-        SessionRuntime runtime = openForProfile(profileId);
+        SessionRuntime runtime = openRestricted(profileId);
         if (runtime == null) {
             wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
             return;
@@ -778,7 +818,7 @@ final class SessionManager {
     // session; focus changes normally do this when picking another session.
     void pruneIdle(SessionRuntime runtime) {
         if (runtime == null || runtime.closed || runtime.isActive()) return;
-        if (runtime.id.equals(focusedId) && !runtime.configStale) return;
+        if (runtime.id.equals(focusedId) && !runtime.configStale && !runtime.unattached) return;
         if (runtimes.get(runtime.id) == runtime) removeRuntimes(Collections.singletonList(runtime), false, true, null);
     }
 
@@ -821,7 +861,7 @@ final class SessionManager {
     }
 
     void sessionPathChanged(SessionRuntime runtime) {
-        if (runtime == null) return;
+        if (runtime == null || runtime.unattached) return;
         notifyRuntime(runtime);
         notifySessions();
     }

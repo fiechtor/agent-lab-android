@@ -5,6 +5,7 @@ package nl.fiechtor.agent;
 final class AudioFeatures {
     static final int SAMPLE_RATE=16000, DIM=12, WINDOW=400, HOP=160, FFT=512, MEL=26;
     private static final int ENERGY=320;
+    static final float SPEECH_FLOOR=0.002f;
     private static final double[] HANN=new double[WINDOW];
     private static final double[][] MEL_WEIGHTS=new double[MEL][FFT/2+1];
     private static final double[][] DCT=new double[DIM][MEL];
@@ -33,8 +34,8 @@ final class AudioFeatures {
             for(int i=0;i<n;i++){double x=pcm[off+i]/32768.0;sum+=x*x;}
             rms[f]=(float)Math.sqrt(sum/Math.max(1,n));if(rms[f]>peak)peak=rms[f];
         }
-        if(peak<0.008f)return null;
-        float threshold=Math.max(0.008f,peak*0.08f);
+        if(peak<SPEECH_FLOOR)return null;
+        float threshold=SPEECH_FLOOR;
         int first=-1,last=-1;
         for(int f=0;f<frames;f++)if(rms[f]>=threshold){if(first<0)first=f;last=f;}
         if(first<0)return null;

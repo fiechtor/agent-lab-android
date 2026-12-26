@@ -192,8 +192,15 @@ final class WakePipeline {
             boolean modelAvailable, SpeakerVerifier verifier, short[] commandAudio) {
         if (!hasProfile) return SpeakerFacts.Fact.NOT_TRAINED;
         if (profile == null || !profileReady || !modelAvailable || verifier == null) return SpeakerFacts.Fact.MISMATCH;
-        if (commandAudio == null || commandAudio.length == 0) return SpeakerFacts.Fact.MISMATCH;
+        if (!SpeakerSegments.enoughCommandSpeech(commandAudio)) {
+            store.addDiagnostic("speaker", "Rejected · insufficient command speech", null, null, null);
+            return SpeakerFacts.Fact.MISMATCH;
+        }
         final SpeakerVerifier active = verifier;
+        SpeakerVerifier.Result whole = active.verify(commandAudio);
+        store.addDiagnostic("speaker", ScoreText.speaker(whole.accepted, whole.reason,
+            whole.similarity, whole.threshold, whole.speechMs), null, null, null);
+        if (!whole.accepted) return SpeakerFacts.Fact.MISMATCH;
         boolean all = SpeakerSegments.allMatch(commandAudio, (pcm, start, end) -> {
             try {
                 int len = end - start;
@@ -281,11 +288,13 @@ final class WakePipeline {
             float[] frame = new float[SpeechGate.FRAME];
             int filled = 0;
             AudioHistory history = new AudioHistory(AudioFeatures.SAMPLE_RATE * 5 / 2);
+            long audioSamples = 0, streamStartAbs = -1, streamFedSamples = 0, kwsResetFedSamples = 0;
             long started = nowMs();
             long lastKwsAccept = -1;
             WakeStore.WakeWord matchedWord = null;
             String matchedKey = null;
             Double matchMs = null;
+            long matchBoundaryAbs = -1;
             boolean templateFallback = false;
 
             while (!cancelled && matchedWord == null) {
@@ -306,6 +315,7 @@ final class WakePipeline {
                     short raw = pcm[i];
                     consumed = i + 1;
                     history.append(raw);
+                    audioSamples++;
                     frame[filled++] = raw / 32768f;
                     if (filled < frame.length) continue;
                     filled = 0;
@@ -317,43 +327,55 @@ final class WakePipeline {
                         catch (Exception | LinkageError e) {
                             try { vad.release(); } catch (Throwable ignored) {}
                             vad = null;
-                            try { kws.reset(stream); } catch (RuntimeException ignored) {}
+                            try { kws.reset(stream); kwsResetFedSamples = streamFedSamples; } catch (RuntimeException ignored) {}
                             store.addDiagnostic("error", "VAD failed; using continuous recognition", null, null, null);
                             batch = new SpeechGate.Result(Collections.singletonList(frame), false);
                         }
                     }
+                    if (!batch.frames.isEmpty() && streamStartAbs < 0)
+                        streamStartAbs = audioSamples - (long) batch.frames.size() * SpeechGate.FRAME;
                     for (float[] samples : batch.frames) {
                         if (cancelled || matchedWord != null) break;
+                        streamFedSamples += samples.length;
+                        long fedEndAbs = streamStartAbs + streamFedSamples;
                         stream.acceptWaveform(samples, AudioFeatures.SAMPLE_RATE);
                         while (!cancelled && kws.isReady(stream)) {
                             long t = nowMs();
                             kws.decode(stream);
-                            String key = kws.getResult(stream).getKeyword();
+                            KeywordSpotterResult spot = kws.getResult(stream);
+                            String key = spot.getKeyword();
                             double elapsed = nowMs() - t;
                             if (key == null || key.isEmpty()) continue;
+                            long boundaryAbs = SpeakerSegments.keywordEndSample(fedEndAbs,
+                                streamFedSamples, kwsResetFedSamples, SpeakerSegments.lastTimestamp(spot.getTimestamps()));
                             int keyRoute = routeIndex(key);
                             WakeStore.WakeWord keyWord = keyRoute >= 0 && keyRoute < words.size() ? words.get(keyRoute) : null;
                             boolean personal = keyWord != null && keyWord.personal && store.personalizationEligible(keyWord.id);
                             boolean needAudio = personal || (keyWord != null && keyWord.ownerOnly());
                             short[] recent = needAudio ? history.snapshot() : null;
+                            short[] wakeAudio = recent;
+                            if (keyWord != null && keyWord.ownerOnly() && recent != null && boundaryAbs >= 0) {
+                                int wakeEnd = SpeakerSegments.commandStart(recent, audioSamples, boundaryAbs);
+                                wakeAudio = Arrays.copyOf(recent, wakeEnd);
+                            }
                             if (personal && !verifyCandidate(keyWord, recent)) {
                                 if (keyWord.ownerOnly()) {
                                     segmentGate.speakerRejected();
                                     history.clear();
                                 }
-                                kws.reset(stream);
+                                kws.reset(stream); kwsResetFedSamples = streamFedSamples;
                                 break;
                             }
-                            if (!verifySpeaker(keyWord, recent, verifier)) {
+                            if (!verifySpeaker(keyWord, wakeAudio, verifier)) {
                                 segmentGate.speakerRejected();
                                 history.clear();
-                                kws.reset(stream);
+                                kws.reset(stream); kwsResetFedSamples = streamFedSamples;
                                 break;
                             }
                             if (settings.testMode) {
                                 lastKwsAccept = nowMs();
                                 if (keyWord != null) recordMatch(keyWord, key, elapsed, true, false, personal);
-                                kws.reset(stream);
+                                kws.reset(stream); kwsResetFedSamples = streamFedSamples;
                                 segmentGate.reset();
                                 break;
                             }
@@ -361,10 +383,11 @@ final class WakePipeline {
                                 matchedWord = keyWord;
                                 matchedKey = key;
                                 matchMs = elapsed;
+                                matchBoundaryAbs = boundaryAbs;
                                 templateFallback = false;
                                 break;
                             }
-                            kws.reset(stream);
+                            kws.reset(stream); kwsResetFedSamples = streamFedSamples;
                             break;
                         }
                         if (matchedWord != null) break;
@@ -387,13 +410,17 @@ final class WakePipeline {
                                 matchedWord = word;
                                 matchedKey = templateKey;
                                 matchMs = null;
+                                matchBoundaryAbs = -1;
                                 templateFallback = true;
                             }
                         }
                     }
-                    if (batch.reset && matchedWord == null) kws.reset(stream);
+                    if (batch.reset && matchedWord == null) { kws.reset(stream); kwsResetFedSamples = streamFedSamples; }
                 }
-                if (matchedWord != null && consumed < n) history.append(pcm, consumed, n - consumed);
+                if (matchedWord != null && consumed < n) {
+                    history.append(pcm, consumed, n - consumed);
+                    audioSamples += n - consumed;
+                }
             }
             result.healthy = healthy;
             if (cancelled) { result.cancelled = true; return result; }
@@ -447,9 +474,10 @@ final class WakePipeline {
             }
 
             short[] buffered = history.snapshot();
+            int commandStart = SpeakerSegments.commandStart(buffered, audioSamples, matchBoundaryAbs);
             short[] commandAudio = new short[AudioFeatures.SAMPLE_RATE * (WakeHandover.HARD_CAP_MS + 2500) / 1000];
-            int initialLen = Math.min(buffered.length, commandAudio.length);
-            if (initialLen > 0) System.arraycopy(buffered, 0, commandAudio, 0, initialLen);
+            int initialLen = Math.min(buffered.length - commandStart, commandAudio.length);
+            if (initialLen > 0) System.arraycopy(buffered, commandStart, commandAudio, 0, initialLen);
             int commandLen = initialLen;
             session.feed(buffered, 0, buffered.length);
 

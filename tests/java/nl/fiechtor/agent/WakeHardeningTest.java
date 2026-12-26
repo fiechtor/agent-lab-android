@@ -100,6 +100,41 @@ public class WakeHardeningTest {
         equal(0, SpeakerSegments.segments(silence).size(), "silence has no segments");
         check(!SpeakerSegments.allMatch(silence, (pcm, start, end) -> true), "silence never verifies");
         check(!SpeakerSegments.allMatch(two, null), "null matcher fails closed");
+
+        short[] quiet = new short[AudioFeatures.SAMPLE_RATE];
+        for (int i = 0; i < quiet.length; i++) quiet[i] = 100;
+        List<SpeakerSegments.Segment> quietSegments = SpeakerSegments.segments(quiet);
+        equal(1, quietSegments.size(), "quiet speech above the absolute floor is segmented");
+        equal(1000, quietSegments.get(0).speechMs, "quiet segment speech duration");
+        check(SpeakerSegments.enoughCommandSpeech(quiet), "1000 ms quiet command has enough speech");
+        short[] tooShort = Arrays.copyOf(quiet, AudioFeatures.SAMPLE_RATE * 400 / 1000);
+        check(!SpeakerSegments.enoughCommandSpeech(tooShort), "400 ms command is too little speech");
+
+        short[] loudThenQuiet = new short[AudioFeatures.SAMPLE_RATE];
+        for (int i = 0; i < 1600; i++) loudThenQuiet[i] = 16000;
+        for (int i = 1600; i < loudThenQuiet.length; i++) loudThenQuiet[i] = 100;
+        List<SpeakerSegments.Segment> both = SpeakerSegments.segments(loudThenQuiet);
+        equal(1, both.size(), "the quiet run is still included after a loud peak");
+        equal(1000, both.get(0).speechMs, "loud peak does not hide the quiet run");
+
+        check(Float.isNaN(SpeakerSegments.lastTimestamp(null)), "missing timestamps are invalid");
+        check(Float.isNaN(SpeakerSegments.lastTimestamp(new float[0])), "empty timestamps are invalid");
+        equal(1.25f, SpeakerSegments.lastTimestamp(new float[]{0.5f, 1.25f}), "last token timestamp");
+        long sr = AudioFeatures.SAMPLE_RATE;
+        long fed = 5 * sr, historyEnd = 8 * sr;
+        equal(3 * sr + Math.round((1.0f + SpeakerSegments.KEYWORD_FRAME_SECONDS) * sr),
+            SpeakerSegments.keywordEndSample(historyEnd, fed, 0, 1.0f),
+            "keyword end maps through the stream start offset");
+        equal(3 * sr + Math.round((1.0f + SpeakerSegments.KEYWORD_FRAME_SECONDS) * sr),
+            SpeakerSegments.keywordEndSample(fed, fed, 3 * sr, 1.0f),
+            "keyword end maps after a decoder reset");
+        check(SpeakerSegments.keywordEndSample(historyEnd, fed, 0, Float.NaN) < 0, "NaN timestamp fails closed");
+        check(SpeakerSegments.keywordEndSample(historyEnd, fed, 0, 7.0f) < 0, "timestamp past fed audio fails closed");
+        short[] buffered = new short[10];
+        equal(5, SpeakerSegments.commandStart(buffered, 100L, 95L), "command starts at the computed boundary");
+        equal(0, SpeakerSegments.commandStart(buffered, 100L, 90L), "boundary at buffer start");
+        equal(10, SpeakerSegments.commandStart(buffered, 100L, 100L), "boundary at buffer end");
+        equal(10, SpeakerSegments.commandStart(buffered, 100L, -1L), "unknown boundary fails closed");
     }
 
     static void historyRemainder() {

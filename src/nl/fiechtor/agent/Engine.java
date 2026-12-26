@@ -28,6 +28,7 @@ final class Engine {
         final List<String> tools;
         final String sessionDir, resumeSession;
         final boolean continueLast;
+        boolean noSession;
         McpServers.Setup mcp=new McpServers.Setup();
         final ArrayList<String> skills=new ArrayList<>();
         final ArrayList<String> skillIds=new ArrayList<>();
@@ -611,7 +612,7 @@ final class Engine {
                 File builderExt=new File(agent,"builder.js");
                 if(builder)copy("builder.js",builderExt);
                 // The todo extension keeps state and injects reminders, so it is not even loaded without its grant.
-                boolean todoGranted=cfg.tools.contains("todo");
+                boolean todoGranted=cfg.tools.contains("todo")&&!cfg.noSession;
                 File todo=new File(agent,"extensions/todo");
                 if(todoGranted)copyTree("todo",todo);
                 // The bridge is only loaded for a profile with a phone tool.
@@ -666,9 +667,12 @@ final class Engine {
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
                 cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules());
-                if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
-                if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
-                else if(cfg.continueLast)cmd.add("--continue");
+                if(cfg.noSession)cmd.add("--no-session");
+                else{
+                    if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
+                    if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
+                    else if(cfg.continueLast)cmd.add("--continue");
+                }
                 // Sessions keep Pi's startup offline mode (offlineMode is fixed before extensions load)
                 // but auth.js clears PI_OFFLINE on session_start so grep/find can fetch missing rg/fd.
                 cfg.extraEnv.put("AGENT_LAB_SESSION","1");
@@ -688,7 +692,7 @@ final class Engine {
                     }catch(IOException ignored){}
                 },"pi-stderr").start();
                 send(object("id","boot","type","get_state"));
-                send(object("id","history","type","get_entries"));
+                if(!cfg.noSession)send(object("id","history","type","get_entries"));
                 // The engine drops a skill it cannot parse without saying so; ask it what it loaded.
                 if(!skills.paths.isEmpty())send(object("id","skills","type","get_commands"));
                 try(BufferedReader r=new BufferedReader(new InputStreamReader(p.getInputStream(),StandardCharsets.UTF_8))) {

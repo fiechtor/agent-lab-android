@@ -37,7 +37,9 @@
   refused without a finished voice profile; for Anyone wake words, without a
   finished profile restricted wake commands can run for any voice, while with a
   finished profile the voice must match the enrolled voice. Speaker matching is
-  a convenience filter, not authentication.
+  a convenience filter, not authentication: overlapping or whispered voices may
+  still pass it, so restricted wake commands remain limited to Allow grants and
+  Ask tools are refused while the phone is locked.
 
 ## Diagnostics
 
