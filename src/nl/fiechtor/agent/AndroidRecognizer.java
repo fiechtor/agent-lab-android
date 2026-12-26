@@ -16,6 +16,7 @@ final class AndroidRecognizer implements VoiceIO.Input {
     private SpeechRecognizer recognizer;
     private Listener listener;
     private int generation;
+    private boolean markedRecording;
 
     AndroidRecognizer(Context context) { app = context.getApplicationContext(); }
 
@@ -81,8 +82,10 @@ final class AndroidRecognizer implements VoiceIO.Input {
                 if (l != null) l.onError(error, errorText(error));
             }
         });
-        try { recognizer.startListening(recognitionIntent(language)); }
-        catch (RuntimeException e) {
+        try {
+            recognizer.startListening(recognitionIntent(language));
+            markRecording(true);
+        } catch (RuntimeException e) {
             cleanupRecognizer();
             if (callback != null) callback.onError(9, "Speech recognition could not start.");
         }
@@ -125,7 +128,14 @@ final class AndroidRecognizer implements VoiceIO.Input {
         });
     }
 
+    private void markRecording(boolean on) {
+        if (markedRecording == on) return;
+        markedRecording = on;
+        AppAudio.recording(on);
+    }
+
     private void cleanupRecognizer() {
+        markRecording(false);
         listener = null;
         if (recognizer != null) {
             try { recognizer.cancel(); } catch (RuntimeException ignored) {}

@@ -2553,6 +2553,7 @@ public class MainActivity extends Activity {
         super.onResume();
         if(isLocked())return;
         onUnlocked();
+        WakeControl.resumeIfEnabled(this);
         if(awaitingExactAlarm||!TimedAlarm.canScheduleExact(this)){
             boolean wasAwaiting=awaitingExactAlarm;
             awaitingExactAlarm=false;
