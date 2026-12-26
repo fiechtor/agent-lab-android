@@ -366,12 +366,100 @@ public class RoutingTest {
             "success plus unknown is partly carried out with unknown outcome");
     }
 
+    static void fallbackNoteAndCommand() {
+        String note = Routing.FALLBACK_NOTE;
+        check(note.contains("cannot delay a tool call") && note.contains("undo it later"),
+            "fallback note says routing cannot delay or undo");
+        check(note.contains("later time") && note.contains("limited duration") && note.contains("do not switch anything")
+            && note.contains("not scheduled"), "fallback note blocks delayed/duration switches and says not scheduled");
+        check(note.contains("only to this request") && note.contains("later requests are handled as before"),
+            "fallback note scopes itself to this request");
+        String spoken = Routing.fallbackRouteCommand("turn on the light in 10 minutes", true);
+        check(spoken.startsWith("/agentlab-route "), "fallback command uses route extension command");
+        Map<String,Object> payload = Json.object(spoken.substring("/agentlab-route ".length()));
+        check(payload != null && Boolean.TRUE.equals(payload.get("fallback")), "fallback payload marked fallback");
+        equal(Routing.FALLBACK_NOTE, payload.get("context"), "fallback payload carries hidden note");
+        equal("[spoken] turn on the light in 10 minutes", payload.get("prompt"), "spoken marker keeps voice mode");
+        check(!((String) payload.get("context")).contains("turn on the light"), "note does not repeat the owner's words");
+        Map<String,Object> typed = Json.object(Routing.fallbackRouteCommand("typed home command", false)
+            .substring("/agentlab-route ".length()));
+        equal("typed home command", typed.get("prompt"), "non-spoken fallback prompt has no spoken marker");
+    }
+
+    static void liveContextRetry() {
+        String goodYaml = "Live Context:\n- areas: Kitchen\n  domain: light\n  names: Kitchen light\n  state: 'on'\n";
+        String goodJson = Grants.canonical(map("result", goodYaml));
+        int[] calls = {0};
+        Routing.LiveContextRead retried = Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            if (calls[0] == 1) throw new java.net.SocketTimeoutException("first read timed out");
+            return new McpClient.CallResult(goodJson, false);
+        }, Collections.<String>emptyList(), System.currentTimeMillis() + 5000, 1000);
+        check(retried.ok() && retried.attempts == 2 && retried.home.devices.size() == 1,
+            "GetLiveContext read retries once on timeout");
+        check(calls[0] == 2, "two GetLiveContext attempts on first failure");
+
+        calls[0] = 0;
+        Routing.LiveContextRead errorThenGood = Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            if (calls[0] == 1) return new McpClient.CallResult("error", true);
+            return new McpClient.CallResult(goodJson, false);
+        }, Collections.<String>emptyList(), System.currentTimeMillis() + 5000, 1000);
+        check(errorThenGood.ok() && errorThenGood.attempts == 2 && calls[0] == 2,
+            "GetLiveContext read retries once on tool error");
+
+        calls[0] = 0;
+        Routing.LiveContextRead unreadableThenGood = Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            if (calls[0] == 1) return new McpClient.CallResult("not yaml", false);
+            return new McpClient.CallResult(goodJson, false);
+        }, Collections.<String>emptyList(), System.currentTimeMillis() + 5000, 1000);
+        check(unreadableThenGood.ok() && unreadableThenGood.attempts == 2,
+            "GetLiveContext read retries once on unreadable answer");
+
+        calls[0] = 0;
+        Routing.LiveContextRead failed = Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            throw new java.io.IOException("secret-token at https://ha.local?token=secret-token");
+        }, Collections.singletonList("secret-token"), System.currentTimeMillis() + 5000, 1000);
+        check(!failed.ok() && failed.attempts == 2 && calls[0] == 2, "GetLiveContext read fails after two attempts");
+        equal("live_context_failed", failed.failure, "fixed safe failure reason for logging");
+        check(!failed.failure.contains("secret-token") && !failed.failure.contains("http"),
+            "failure reason carries no exception text, URL or token");
+
+        calls[0] = 0;
+        Routing.LiveContextRead expired = Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            return new McpClient.CallResult(goodJson, false);
+        }, Collections.<String>emptyList(), System.currentTimeMillis() - 1, 1000);
+        check(!expired.ok() && expired.attempts == 0 && calls[0] == 0 && "routing_deadline".equals(expired.failure),
+            "no GetLiveContext attempt after the routing deadline");
+
+        // A succeeded retry passes its timeout to the fetcher inside the remaining budget.
+        final long[] seen = new long[2];
+        calls[0] = 0;
+        long deadline = System.currentTimeMillis() + 5000;
+        Routing.readLiveContext((timeout, total) -> {
+            calls[0]++;
+            if (calls[0] == 1) {
+                seen[0] = timeout;
+                seen[1] = total;
+                throw new java.net.SocketTimeoutException();
+            }
+            return new McpClient.CallResult(goodJson, false);
+        }, Collections.<String>emptyList(), deadline, 1000);
+        check(seen[0] <= 1000 && seen[0] > 0 && seen[1] <= 5000 && seen[1] > 0,
+            "fetcher timeout and total are inside the existing deadline");
+    }
+
     public static void main(String[] args) {
         liveContext();
         prepare();
         results();
         context();
         failures();
+        fallbackNoteAndCommand();
+        liveContextRetry();
         System.out.println("RoutingTest: " + checks + " checks passed.");
     }
 }

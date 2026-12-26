@@ -28,7 +28,7 @@ final class SessionRuntime {
     long startMs;
     int runNumber;
     String queuedPrompt;
-    boolean queuedSpoken, lastRunSpoken;
+    boolean queuedSpoken, lastRunSpoken, queuedRouteFallback;
     boolean lastRunFailed;
     boolean configStale;
     private Engine.Config config;
@@ -205,22 +205,27 @@ final class SessionRuntime {
         }, 60000);
     }
 
-    void queuePrompt(String text) { queuePrompt(text, false); }
+    void queuePrompt(String text) { queuePrompt(text, false, false); }
 
-    void queuePrompt(String text, boolean spoken) {
+    void queuePrompt(String text, boolean spoken) { queuePrompt(text, spoken, false); }
+
+    void queuePrompt(String text, boolean spoken, boolean routeFallback) {
         invalidateRouteContext();
         chat.owner(text);
         manager.recordTitle(this, text);
         queued = true;
         queuedPrompt = text;
         queuedSpoken = spoken;
+        queuedRouteFallback = routeFallback;
         status = SessionNotices.STATUS_QUEUED;
         manager.notifyRuntime(this);
     }
 
-    void startPrompt(String text, boolean append) { startPrompt(text, append, false); }
+    void startPrompt(String text, boolean append) { startPrompt(text, append, false, false); }
 
-    void startPrompt(String text, boolean append, boolean spoken) {
+    void startPrompt(String text, boolean append, boolean spoken) { startPrompt(text, append, spoken, false); }
+
+    void startPrompt(String text, boolean append, boolean spoken, boolean routeFallback) {
         invalidateRouteContext();
         if (append) {
             chat.owner(text);
@@ -229,6 +234,7 @@ final class SessionRuntime {
         queued = false;
         queuedPrompt = null;
         queuedSpoken = false;
+        queuedRouteFallback = false;
         lastRunSpoken = spoken;
         running = true;
         runNumber++;
@@ -236,18 +242,19 @@ final class SessionRuntime {
         lastRunFailed = false;
         startMs = System.currentTimeMillis();
         status = SessionNotices.STATUS_WORKING;
-        sendPromptToEngine(text);
+        sendPromptToEngine(text, routeFallback);
         manager.notifyRuntime(this);
     }
 
 
     private void invalidateRouteContext() { routeGeneration++; previousRoutedCommand = null; }
-    private void sendPromptToEngine(String text) {
+    private void sendPromptToEngine(String text, boolean routeFallback) {
         if (engine == null || closed) {
             fail("Engine not started");
             return;
         }
-        engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
+        if (routeFallback) engine.prompt(Routing.fallbackRouteCommand(text, lastRunSpoken));
+        else engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
     }
 
     // Explicit Stop (chat button or ongoing-notification action): stops the LLM reply and
@@ -343,6 +350,7 @@ final class SessionRuntime {
         queued = false;
         queuedPrompt = null;
         queuedSpoken = false;
+        queuedRouteFallback = false;
         status = "Engine error";
         chat.notice(reason);
     }
@@ -370,20 +378,27 @@ final class SessionRuntime {
         final RoutedRequest req = routeQueue.poll();
         if (req == null) { chat.clearRouteNotice(); manager.notifyRuntime(this); return; }
         activeRoute = req;
-        if (!ready) { fallbackOnMain(req); return; }
+        if (!ready) { fallbackOnMain(req, "engine_not_ready"); return; }
         final Store store = manager.store;
         final Store.Profile profile = store == null ? null : store.findProfile(profileId);
         final McpServers.Server server = store == null ? null : store.homeAssistantServer();
         if (profile == null || server == null || server.keyError
                 || !Routing.usesServer(store, profile, server)) {
-            fallbackOnMain(req);
+            fallbackOnMain(req, profile == null ? "profile_missing"
+                : server == null ? "home_assistant_server_missing"
+                : server.keyError ? "home_assistant_server_key_error"
+                : "home_assistant_server_not_selected");
             return;
         }
         final Store.Provider decisionProvider = store.decisionProvider();
         final String decisionModel = store.decisionModel;
         if (decisionProvider == null || decisionProvider.keyError || decisionProvider.base == null
-                || decisionProvider.key == null || decisionModel == null || decisionModel.trim().isEmpty()) {
-            fallbackOnMain(req);
+                || decisionProvider.key == null) {
+            fallbackOnMain(req, "decision_provider_unavailable");
+            return;
+        }
+        if (decisionModel == null || decisionModel.trim().isEmpty()) {
+            fallbackOnMain(req, "decision_model_unset");
             return;
         }
         final Store.Provider extractionProvider = store.extractionProvider();
@@ -405,22 +420,17 @@ final class SessionRuntime {
             String extBase, String extKey, String extModel) {
         try {
             final long routeDeadline = System.currentTimeMillis() + ROUTE_TOTAL_BUDGET_MS;
-            McpClient.CallResult live;
-            try {
-                long remaining = routeDeadline - System.currentTimeMillis();
-                if (remaining <= 0) { fallbackFromWorker(req); return; }
-                live = McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
-                    Collections.<String,Object>emptyMap(), ROUTE_METADATA_TIMEOUT_MS, remaining);
-            } catch (Exception e) { fallbackFromWorker(req); return; }
-            if (live.isError) { fallbackFromWorker(req); return; }
-            String liveText = McpServers.redact(live.text, headers.values());
-            Routing.Home home = Routing.parseLiveContext(liveText);
-            if (home == null) { fallbackFromWorker(req); return; }
+            Routing.LiveContextRead read = Routing.readLiveContext(
+                (timeoutMs, totalMs) -> McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
+                    Collections.<String,Object>emptyMap(), timeoutMs, totalMs),
+                headers.values(), routeDeadline, ROUTE_METADATA_TIMEOUT_MS);
+            if (!read.ok()) { fallbackFromWorker(req, read.failure); return; }
+            Routing.Home home = read.home;
             Router router = new Router(home.areas, home.devices, req.previous, req.utterance);
             final Map<String,Object> decisionQuestions = router.decisionQuestions();
             final Map<String,Object> extractionQuestions = Router.extractionQuestions();
             long remaining = routeDeadline - System.currentTimeMillis();
-            if (remaining <= 0) { fallbackFromWorker(req); return; }
+            if (remaining <= 0) { fallbackFromWorker(req, "routing_deadline"); return; }
             final int modelTimeout = (int) Math.min((long) ROUTE_MODEL_TIMEOUT_MS, Math.max(1L, remaining));
             final DecisionBox decision = new DecisionBox();
             Thread decisionThread = new Thread(() -> decision.done(
@@ -437,22 +447,25 @@ final class SessionRuntime {
                 extractionThread.start();
             }
             DecisionsClient.Reply decided = await(decision, routeDeadline);
-            if (decided == null || !decided.ok()) { fallbackFromWorker(req); return; }
+            if (decided == null) { fallbackFromWorker(req, "decision_model_timed_out"); return; }
+            if (!decided.ok()) { fallbackFromWorker(req, "decision_model_failed"); return; }
             Router.Outcome outcome = router.sort(decided.answers);
             if (outcome.kind == Router.Outcome.Kind.VALUES) {
-                if (extBase == null) { fallbackFromWorker(req); return; }
+                if (extBase == null) { fallbackFromWorker(req, "extraction_provider_unavailable"); return; }
                 DecisionsClient.Reply values = await(extraction, routeDeadline);
-                if (values == null || !values.ok()) { fallbackFromWorker(req); return; }
+                if (values == null) { fallbackFromWorker(req, "extraction_model_timed_out"); return; }
+                if (!values.ok()) { fallbackFromWorker(req, "extraction_model_failed"); return; }
                 outcome = router.finish(decided.answers, values.answers, ZonedDateTime.now());
             }
             if (outcome.kind != Router.Outcome.Kind.ACT || outcome.calls.isEmpty()) {
-                fallbackFromWorker(req);
+                fallbackFromWorker(req, outcome.kind == Router.Outcome.Kind.LLM
+                    ? "router_handed_to_llm" : "router_no_action");
                 return;
             }
             final List<Router.Call> calls = outcome.calls;
             manager.main.post(() -> deliverRouteCalls(req, calls));
         } catch (Throwable e) {
-            fallbackFromWorker(req);
+            fallbackFromWorker(req, "router_error_" + e.getClass().getSimpleName());
         }
     }
 
@@ -487,12 +500,16 @@ final class SessionRuntime {
         McpServers.Server server = store == null ? null : store.homeAssistantServer();
         if (profile == null || server == null || server.keyError || !profile.routeSimpleCommands
                 || !Routing.usesServer(store, profile, server)) {
-            fallbackOnMain(req);
+            fallbackOnMain(req, profile == null ? "profile_missing"
+                : server == null ? "home_assistant_server_missing"
+                : server.keyError ? "home_assistant_server_key_error"
+                : !profile.routeSimpleCommands ? "routing_disabled"
+                : "home_assistant_server_not_selected");
             return;
         }
         List<Routing.Prepared> prepared = Routing.prepare(profile, server, calls);
         if (prepared == null) {
-            fallbackOnMain(req);
+            fallbackOnMain(req, "tools_not_granted");
             return;
         }
         boolean anyTimed = false;
@@ -516,7 +533,7 @@ final class SessionRuntime {
     private void startRouted(RoutedRequest req, List<Routing.Prepared> prepared, McpServers.Server server,
             LinkedHashMap<String,String> serverHeaders) {
         Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
-        if (profile == null) { fallbackOnMain(req); return; }
+        if (profile == null) { fallbackOnMain(req, "profile_missing"); return; }
         int n = prepared.size();
         Routing.Prepared[] inverse = new Routing.Prepared[n];
         long[] dueAt = new long[n], inverseDueAt = new long[n];
@@ -1066,19 +1083,25 @@ final class SessionRuntime {
         catch (RuntimeException ignored) {}
     }
 
-    private void fallbackFromWorker(final RoutedRequest req) {
+    private void fallbackFromWorker(final RoutedRequest req, final String reason) {
         manager.main.post(() -> {
-            if (!closed && activeRoute == req) fallbackOnMain(req);
+            if (!closed && activeRoute == req) fallbackOnMain(req, reason);
         });
     }
 
-    private void fallbackOnMain(RoutedRequest req) {
+    private void logRouteFallback(String reason) {
+        String safe = reason == null || reason.isEmpty() ? "unknown" : reason;
+        android.util.Log.i("AgentLabRouting", "Routing fell back to the LLM: " + safe);
+    }
+
+    private void fallbackOnMain(RoutedRequest req, String reason) {
         if (closed || activeRoute != req) return;
+        logRouteFallback(reason);
         endActiveRoute(req);
         previousRoutedCommand = null;
         String utterance = req.utterance;
         if (ready && !running && !queued) {
-            manager.submitPrompt(this, utterance, req.spoken);
+            manager.submitRoutedFallback(this, utterance, req.spoken);
             continueRouteQueue();
             return;
         }
@@ -1851,6 +1874,8 @@ final class SessionRuntime {
         } else if (queued) {
             queued = false;
             queuedPrompt = null;
+            queuedSpoken = false;
+            queuedRouteFallback = false;
             manager.queuedFailed(this);
         } else {
             manager.confirmationChanged(this);
