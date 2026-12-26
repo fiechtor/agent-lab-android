@@ -821,7 +821,7 @@ final class Proposals {
     }
 
     private static String providerLabel(Store store, String providerId) {
-        Store.Provider p = store.findProvider(providerId);
+        Store.Provider p = store.findProvider(store.resolveProviderId(providerId));
         return p == null ? clean(providerId) : clean(p.label()) + " (" + clean(p.id) + ")";
     }
 
@@ -890,7 +890,7 @@ final class Proposals {
             if (CREATE_PROFILE.equals(c.type)) {
                 String conflict = existingProfileName(store, c.name, null);
                 if (conflict != null) throw new IllegalArgumentException("There is already a profile called " + conflict + ".");
-                if (store.findProvider(c.provider) == null) throw new IllegalArgumentException("Provider no longer exists.");
+                if (store.findProvider(store.resolveProviderId(c.provider)) == null) throw new IllegalArgumentException("Provider no longer exists.");
                 Store.checkModel(c.model);
                 createKeys.add(c.profile);
             }
@@ -901,7 +901,7 @@ final class Proposals {
                 case CREATE_PROFILE: break;
                 case EDIT_PROFILE: {
                     Store.Profile profile = requireProfile(store, c.profile);
-                    if (c.has("provider") && store.findProvider(c.provider) == null)
+                    if (c.has("provider") && store.findProvider(store.resolveProviderId(c.provider)) == null)
                         throw new IllegalArgumentException("Provider no longer exists.");
                     if (c.has("model")) Store.checkModel(c.model);
                     if (c.has("name")) {
@@ -1059,7 +1059,7 @@ final class Proposals {
             try {
             switch (c.type) {
                 case CREATE_PROFILE: {
-                    Store.Profile profile = store.addProfile(c.name, c.systemPrompt, c.provider, c.model, c.thinking, Grants.defaultGrants());
+                    Store.Profile profile = store.addProfile(c.name, c.systemPrompt, store.resolveProviderId(c.provider), c.model, c.thinking, Grants.defaultGrants());
                     created.put(c.profile, profile.id);
                     result.createdProfiles.add(profile.id);
                     result.changedProfiles.add(profile.id);
@@ -1069,7 +1069,7 @@ final class Proposals {
                     Store.Profile profile = store.findProfile(c.profile);
                     String name = c.has("name") ? c.name : profile.name;
                     String prompt = c.has("systemPrompt") ? c.systemPrompt : profile.systemPrompt;
-                    String provider = c.has("provider") ? c.provider : profile.providerId;
+                    String provider = c.has("provider") ? store.resolveProviderId(c.provider) : profile.providerId;
                     String model = c.has("model") ? c.model : profile.model;
                     String thinking = c.has("thinking") ? c.thinking : profile.thinking;
                     store.updateProfile(profile.id, name, prompt, provider, model, thinking);

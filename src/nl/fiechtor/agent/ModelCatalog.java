@@ -219,6 +219,16 @@ final class ModelCatalog {
                 continue;
             }
             if (value.length() > 500) throw new IllegalArgumentException(field.label + " is too long.");
+            if ("azure".equals(providerId) && "endpoint".equals(field.key)) {
+                String lower = value.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("http://"))
+                    throw new IllegalArgumentException("Enter an HTTPS URL or a resource name.");
+                if (lower.startsWith("https://") || value.contains("://")) {
+                    value = Store.normalizeBase(value);
+                    if (value.regionMatches(true, 0, "https://", 0, 8))
+                        value = "https://" + value.substring(8);
+                }
+            }
             out.put(field.key, value);
         }
         return out;
@@ -273,8 +283,10 @@ final class ModelCatalog {
     }
 
     // Providers whose decision models the app's /decisions client covers, plus Custom.
+    // OpenRouter, GitHub Copilot and OpenCode Go are known to answer /decisions; System One
+    // providers are not offered until that transport is supported.
     static final LinkedHashSet<String> DECISION_PROVIDERS = new LinkedHashSet<>(Arrays.asList(
-        "openrouter", "github-copilot", "opencode", "opencode-go", "vercel-ai-gateway", "baseten", "typesafe"));
+        "openrouter", "github-copilot", "opencode-go"));
 
     static boolean decisionProviderAllowed(String engineId, boolean custom) {
         return custom || (engineId != null && DECISION_PROVIDERS.contains(engineId));
@@ -283,11 +295,7 @@ final class ModelCatalog {
     static String decisionBase(String engineId) {
         if ("openrouter".equals(engineId)) return "https://openrouter.ai/api/v1";
         if ("github-copilot".equals(engineId)) return "https://api.individual.githubcopilot.com/v1";
-        if ("opencode".equals(engineId)) return "https://opencode.ai/inference/systemone/v1";
-        if ("opencode-go".equals(engineId)) return "https://opencode.ai/inference/go/systemone/v1";
-        if ("vercel-ai-gateway".equals(engineId)) return "https://ai-gateway.vercel.sh/typesafe/v1";
-        if ("baseten".equals(engineId)) return "https://inference.baseten.co/v1";
-        if ("typesafe".equals(engineId)) return "https://api.typesafe.ai/v1";
+        if ("opencode-go".equals(engineId)) return "https://opencode.ai/inference/go/openai/v1";
         return "";
     }
 

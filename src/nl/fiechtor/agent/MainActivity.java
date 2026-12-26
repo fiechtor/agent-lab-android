@@ -1143,8 +1143,9 @@ public class MainActivity extends Activity {
     private String testModelForProvider(String providerId,String engineId,boolean custom){
         if(providerId!=null){
             Store.Profile active=store.activeProfile();
-            if(active!=null&&providerId.equals(active.providerId))return active.model;
-            for(Store.Profile p:store.profiles)if(providerId.equals(p.providerId))return p.model;
+            if(active!=null&&providerId.equals(active.providerId)&&active.model!=null&&!active.model.isEmpty())return active.model;
+            for(Store.Profile p:store.profiles)
+                if(providerId.equals(p.providerId)&&p.model!=null&&!p.model.isEmpty())return p.model;
             List<ModelCatalog.Model> cached=modelCache.get(providerId);
             if(cached!=null&&!cached.isEmpty())return cached.get(0).id;
         }
@@ -1154,11 +1155,7 @@ public class MainActivity extends Activity {
                 List<ModelCatalog.Model> visible=ModelCatalog.visibleModels(info);
                 if(!visible.isEmpty())return visible.get(0).id;
             }
-        if(modelCache.containsKey(providerId)){
-            List<ModelCatalog.Model> cached=modelCache.get(providerId);
-            if(cached!=null&&!cached.isEmpty())return cached.get(0).id;
-        }
-        return "test-model";
+        return null;
     }
 
     private void showAddProvider(){
@@ -1331,9 +1328,20 @@ public class MainActivity extends Activity {
         EditText urlField=null;
         if(custom)urlField=field(form,"Base URL","https://api.example.com/v1",existing==null?"":existing.base,false);
         final EditText url=urlField;
-        EditText key=field(form,"API key",custom?"Leave blank for a keyless endpoint"
-            :(existing==null?(info!=null?info.apiKeyLabel:"Paste your provider key"):"Saved; leave blank to keep it"),"",true);
+        String keyHint=existing==null?(custom?"Leave blank for a keyless endpoint"
+            :(info!=null?info.apiKeyLabel:"Paste your provider key"))
+            :(existing.keyError?"Enter the key again":"Saved; leave blank to keep it (a changed endpoint needs the key again)");
+        final EditText key=field(form,"API key",keyHint,"",true);
         if(existing!=null&&existing.keyError){form.addView(text("Stored key is unavailable. Enter it again to repair the provider.",12,RED,false));space(form,10);}
+        final CheckBox removeKeyBox;
+        if(existing!=null&&custom){
+            removeKeyBox=new CheckBox(this);
+            removeKeyBox.setText("Remove saved key (keyless endpoint)");
+            removeKeyBox.setTextColor(MUTED);
+            removeKeyBox.setTextSize(13);
+            removeKeyBox.setOnCheckedChangeListener((v,on)->{if(on)key.setText("");key.setEnabled(!on);key.setAlpha(on?.5f:1f);});
+            form.addView(removeKeyBox);
+        }else removeKeyBox=null;
         final LinkedHashMap<String,EditText> extraInputs=new LinkedHashMap<>();
         for(ModelCatalog.Field extra:ModelCatalog.fieldsFor(engineId)){
             EditText e=field(form,extra.label,extra.hint,existing==null?"":(existing.fields.containsKey(extra.key)?existing.fields.get(extra.key):""),false);
@@ -1342,17 +1350,17 @@ public class MainActivity extends Activity {
         form.addView(text("Extra fields and keys are encrypted with the Android Keystore.",12,MUTED,false));space(form,18);
         form.addView(button("Save provider",true,()->{
             try{
-                String k=key.getText().toString().trim();
-                if(existing!=null&&k.isEmpty())k=existing.key;
+                Map<String,String> input=new LinkedHashMap<>();
+                for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
+                Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
+                String base=custom?Store.normalizeBase(url.getText().toString()):"";
+                boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
                 Store.Provider saved;
                 if(custom){
-                    String base=Store.normalizeBase(url.getText().toString());
                     if(existing==null)saved=store.addCustomProvider(base,k);
                     else{store.updateProvider(existing.id,"Custom",base,k,Collections.<String,String>emptyMap());saved=existing;}
                 }else{
-                    Map<String,String> input=new LinkedHashMap<>();
-                    for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
-                    Map<String,String> fields=ModelCatalog.normalizeFields(engineId,input);
                     if(existing==null)saved=store.addBuiltInProvider(engineId,info==null?engineId:info.name,k,fields);
                     else{store.updateProvider(existing.id,existing.name,existing.base,k,fields);saved=existing;}
                 }
@@ -1367,20 +1375,33 @@ public class MainActivity extends Activity {
         space(form,12);
         TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
         TextView[] testButton=new TextView[1];
-        testButton[0]=button("Test authentication",false,()->{
-            if(authTesting){toast("Authentication test already running");return;}
+        final Runnable resetTest=()->{
+            authTesting=false;
+            testButton[0].setEnabled(true);testButton[0].setText("Test authentication");testButton[0].setAlpha(1f);
+        };
+        final Runnable[] startTest=new Runnable[1];
+        startTest[0]=()->{
             try{
-                String k=key.getText().toString().trim();
-                if(existing!=null&&k.isEmpty())k=existing.key;
                 Map<String,String> input=new LinkedHashMap<>();
                 for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
                 Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
                 String base=custom?Store.normalizeBase(url.getText().toString()):"";
+                boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
                 String model=testModelForProvider(existing==null?null:existing.id,custom?null:engineId,custom);
+                if(model==null&&!custom&&engineProviderList==null){
+                    authStatus.setTextColor(MUTED);authStatus.setText("Loading models…");
+                    catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+                        if(isDestroyed())return;
+                        if(error!=null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(error);return;}
+                        engineProviderList=providers;
+                        startTest[0].run();
+                    }));
+                    return;
+                }
+                if(model==null)throw new IllegalArgumentException("No chat models are listed for this provider.");
                 Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,model,k,"",Store.DEFAULT_THINKING);
                 if(!custom)draft.providerFields.putAll(fields);
-                authTesting=true;
-                testButton[0].setEnabled(false);testButton[0].setText("Testing…");testButton[0].setAlpha(.6f);
                 authStatus.setTextColor(MUTED);authStatus.setText("Checking "+displayName+" · "+model+"…");
                 Engine test=new Engine(this,new Engine.Listener(){
                     public void event(JSONObject e){}
@@ -1390,16 +1411,26 @@ public class MainActivity extends Activity {
                     public void extensions(ExtensionCopies copies){}
                 });
                 test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
-                    if(finished)authTesting=false;
+                    if(finished)resetTest.run();
                     if(isDestroyed())return;
                     authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
                     authStatus.setText(displayName+" · "+model+"\n"+message);
-                    if(finished){testButton[0].setEnabled(true);testButton[0].setText("Test authentication");testButton[0].setAlpha(1f);}
                 }));
-            }catch(Exception e){authStatus.setTextColor(RED);authStatus.setText(e.getMessage());}
+            }catch(Exception e){
+                resetTest.run();
+                authStatus.setTextColor(RED);authStatus.setText(e.getMessage());
+            }
+        };
+        testButton[0]=button("Test authentication",false,()->{
+            if(authTesting){toast("Authentication test already running");return;}
+            authTesting=true;
+            testButton[0].setEnabled(false);testButton[0].setText("Testing…");testButton[0].setAlpha(.6f);
+            authStatus.setTextColor(MUTED);authStatus.setText("Checking…");
+            startTest[0].run();
         });
         form.addView(testButton[0]);space(form,9);form.addView(authStatus);
     }
+
     private String levelLabel(String level){
         if(level.equals("xhigh"))return "X-High";
         return Character.toUpperCase(level.charAt(0))+level.substring(1);
@@ -1796,7 +1827,7 @@ public class MainActivity extends Activity {
         if(error!=null)alert("Command guard","Running sessions do not protect this profile yet. Stop them. "+error);
     }
     private void restoreProfile(Quarantine.Item item){
-        String id=item.extra("profileId"), provider=item.extra("provider");
+        String id=item.extra("profileId"), provider=store.resolveProviderId(item.extra("provider"));
         if(store.findProfile(id)!=null){alert("Restore error","That profile record still exists.");return;}
         if(store.findProvider(provider)==null){alert("Restore error","Its provider no longer exists. Add the provider first.");return;}
         try{

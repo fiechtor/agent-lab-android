@@ -204,6 +204,8 @@ final class Store {
     String extractionProviderId = "", extractionModel = "";
     // App-wide MCP server that is Home Assistant, and a profile's routed-result voice.
     String homeAssistantServerId = "";
+    // Old provider id -> current id after schema 6 migration, for quarantined profiles and proposals.
+    final LinkedHashMap<String,String> providerAliases = new LinkedHashMap<>();
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -417,6 +419,7 @@ final class Store {
             }
             providers.add(p);
         }
+        decodeFields(bytes.get("provider_aliases", ""), providerAliases);
         decodeProfileFolders(bytes.get("profile_folders", ""), profileFolders);
         String fids = bytes.get("profile_ids", "");
         if (!fids.isEmpty()) for (String id : fids.split(",")) {
@@ -541,7 +544,7 @@ final class Store {
 
     private String legacyProviderId(Legacy legacy) {
         String engineId = legacy == null ? null : ModelCatalog.legacyEngineId(legacy.preset);
-        return engineId != null ? engineId : "legacy-p";
+        return engineId != null && defaultBuiltInBase(engineId, legacy.base) ? engineId : "legacy-p";
     }
 
     private static String legacyDefaultModel(String preset) {
@@ -549,12 +552,42 @@ final class Store {
         return "openai/gpt-4.1-mini";
     }
 
+    // A built-in id is only safe when the saved base is empty or the provider's own base; an
+    // edited base means the user pointed that key at another host, so it stays Custom.
+    private static boolean defaultBuiltInBase(String engineId, String base) {
+        if (base == null || base.trim().isEmpty()) return true;
+        String legacy = ModelCatalog.legacyBase(engineId);
+        if (legacy.isEmpty()) return false;
+        String b = base.trim().replaceAll("/+$", "");
+        String l = legacy.trim().replaceAll("/+$", "");
+        return b.equalsIgnoreCase(l);
+    }
+
+    private void remapProposals(Write w, Map<String,String> mapping) {
+        if (mapping.isEmpty()) return;
+        for (Proposals.Proposal p : proposals) {
+            boolean changed = false;
+            for (Proposals.Change c : p.changes) {
+                if (c.provider == null) continue;
+                String mapped = mapping.get(c.provider);
+                if (mapped == null) mapped = resolveProviderId(c.provider);
+                if (mapped != null && !mapped.equals(c.provider)) {
+                    c.provider = mapped;
+                    changed = true;
+                }
+            }
+            if (changed) w.put(proposalKey(p.id, "data"), Proposals.encode(p));
+        }
+    }
+
     private void migrate(Legacy legacy) {
-        String engineId = ModelCatalog.legacyEngineId(legacy.preset);
-        String engineName = ModelCatalog.legacyName(legacy.preset);
+        String legacyEngine = ModelCatalog.legacyEngineId(legacy.preset);
+        boolean builtIn = legacyEngine != null && defaultBuiltInBase(legacyEngine, legacy.base);
+        String engineId = builtIn ? legacyEngine : null;
+        String engineName = builtIn ? ModelCatalog.legacyName(legacy.preset) : null;
         String legacyPreset = engineId != null ? engineId : Provider.CUSTOM;
         String base = legacy.base == null || legacy.base.trim().isEmpty()
-            ? (engineId != null ? ModelCatalog.legacyBase(engineId) : "")
+            ? (legacyEngine != null ? ModelCatalog.legacyBase(legacyEngine) : "")
             : legacy.base.trim();
         String model = legacy.model == null || legacy.model.trim().isEmpty()
             ? legacyDefaultModel(legacy.preset) : legacy.model.trim();
@@ -598,6 +631,9 @@ final class Store {
         w.put("profile_folders", encodeProfileFolders(profileFolders));
         putLists(w);
         w.put("active_profile", profile.id);
+        if (!"legacy-p".equals(provider.id)) providerAliases.put("legacy-p", provider.id);
+        if (!providerAliases.isEmpty()) w.put("provider_aliases", encodeFields(providerAliases));
+        remapProposals(w, providerAliases);
         w.put("schema", SCHEMA);
         w.commit(bytes);
         activeProfileId = profile.id;
@@ -607,7 +643,8 @@ final class Store {
     private void retryLegacyKey(Legacy legacy) {
         if (legacy == null || !legacy.configured) return;
         if (legacy.keyUnavailable || legacy.key == null || legacy.key.isEmpty()) return;
-        Provider provider = findProvider(legacyProviderId(legacy));
+        Provider provider = findProvider(resolveProviderId("legacy-p"));
+        if (provider == null) provider = findProvider(legacyProviderId(legacy));
         if (provider == null || !provider.keyError || !provider.key.isEmpty()) return;
         if (!bytes.get(keyData(provider.id), "").isEmpty()) return;
         Provider staged = new Provider(provider.id, provider.preset, provider.base, legacy.key);
@@ -710,12 +747,15 @@ final class Store {
         }
         for (Provider old : providers) {
             String engineId = old.custom() ? null : old.preset;
-            boolean builtIn = engineId != null && !engineId.isEmpty() && !used.contains(engineId);
+            boolean builtIn = engineId != null && !engineId.isEmpty() && !used.contains(engineId)
+                && defaultBuiltInBase(engineId, old.base);
             Provider np;
             String newId;
             if (builtIn) {
                 newId = engineId;
-                np = new Provider(newId, engineId, old.base == null ? "" : old.base, old.key);
+                String base = old.base == null || old.base.trim().isEmpty()
+                    ? ModelCatalog.legacyBase(engineId) : old.base.trim();
+                np = new Provider(newId, engineId, base, old.key);
                 String display = old.name == null || old.name.isEmpty() || old.name.equals(old.preset)
                     ? (ModelCatalog.legacyName(engineId) != null ? ModelCatalog.legacyName(engineId) : engineId)
                     : old.name;
@@ -724,7 +764,7 @@ final class Store {
                 newId = old.id;
                 while (used.contains(newId) || newId.equals("Custom") || ModelCatalog.legacyEngineId(newId) != null)
                     newId = "custom-" + UUID.randomUUID();
-                String base = old.base == null ? "" : old.base;
+                String base = old.base == null ? "" : old.base.trim();
                 if (base.isEmpty() && engineId != null) base = ModelCatalog.legacyBase(engineId);
                 np = new Provider(newId, Provider.CUSTOM, base, old.key);
                 np.name = Provider.CUSTOM;
@@ -738,6 +778,7 @@ final class Store {
             }
             used.add(newId);
             mapping.put(old.id, newId);
+            if (!old.id.equals(newId)) providerAliases.put(old.id, newId);
             next.add(np);
         }
         for (Provider old : providers) removeProviderFields(w, old.id);
@@ -774,6 +815,8 @@ final class Store {
         if (x != null && !x.equals(extractionProviderId)) {
             extractionProviderId = x; w.put("extraction_provider", x);
         }
+        if (!providerAliases.isEmpty()) w.put("provider_aliases", encodeFields(providerAliases));
+        remapProposals(w, providerAliases);
         clearMissingRouting(w);
     }
     private void putProfile(Write w, Profile p) {
@@ -808,6 +851,17 @@ final class Store {
     Provider findProvider(String id) {
         for (Provider p : providers) if (p.id.equals(id)) return p;
         return null;
+    }
+    // Follows schema 6 id aliases so old quarantined profiles and proposals still resolve.
+    String resolveProviderId(String id) {
+        String cur = id == null ? "" : id;
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        while (!cur.isEmpty() && seen.add(cur)) {
+            String next = providerAliases.get(cur);
+            if (next == null || next.isEmpty()) break;
+            cur = next;
+        }
+        return cur;
     }
     Profile findProfile(String id) {
         for (Profile p : profiles) if (p.id.equals(id)) return p;
@@ -1275,6 +1329,7 @@ final class Store {
             String routeVoice) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be restored.");
+        providerId = resolveProviderId(providerId);
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         String n = checkName(name);
         if (Builder.NAME.equalsIgnoreCase(n)) throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
@@ -2256,6 +2311,36 @@ final class Store {
             || u.getQuery() != null || u.getFragment() != null)
             throw new IllegalArgumentException("Enter an HTTPS base URL without query parameters.");
         return b;
+    }
+
+    // True when the edited endpoint would send a request to a different URL than the saved one.
+    static boolean providerEndpointChanged(Provider existing, boolean custom, String base, Map<String,String> fields) {
+        if (existing == null) return false;
+        if (custom) return !existing.base.equals(base);
+        if ("azure".equals(existing.engineId())) {
+            String oldEndpoint = existing.fields.get("endpoint");
+            String newEndpoint = fields == null ? null : fields.get("endpoint");
+            if (oldEndpoint == null) oldEndpoint = "";
+            if (newEndpoint == null) newEndpoint = "";
+            return !oldEndpoint.equals(newEndpoint);
+        }
+        return false;
+    }
+
+    // Reuses a saved key only for the same endpoint; a changed URL must not receive the old key.
+    static String keyForEdit(Provider existing, boolean custom, String typed, String base,
+            Map<String,String> fields, boolean removeKey) {
+        String k = typed == null ? "" : typed.trim();
+        if (existing == null) return k;
+        if (removeKey) return "";
+        if (!k.isEmpty()) return k;
+        if (existing.keyError)
+            throw new IllegalArgumentException("The stored key is unavailable. Enter it again or remove the saved key.");
+        if (providerEndpointChanged(existing, custom, base, fields)) {
+            if (!custom) throw new IllegalArgumentException("Enter the API key again when the endpoint changes.");
+            return "";
+        }
+        return existing.key;
     }
     static String checkModel(String value) {
         String m = value == null ? "" : value.trim();

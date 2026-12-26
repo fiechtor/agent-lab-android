@@ -69,7 +69,10 @@ public class StoreTest {
         engineToolFlags();
         catalogAndGate();
         providerFieldsAndCredentialRecords();
+        keyEditSafety();
         upgradeSchema5DuplicatesAndRouting();
+        upgradeEditedBaseStaysCustom();
+        upgradeAliasesRestoreProposalsAndLegacyRetry();
         removeProviderClearsRouting();
         System.out.println("PASS: " + checks + " checks");
     }
@@ -246,10 +249,10 @@ public class StoreTest {
         check(models.contains("\"off\": \"none\""), "custom thinking off sends none");
         String custom = EngineFiles.modelsJson("Custom", "https://example.com/v1", "weird\"model\nline", null, "off");
         check(custom.contains("weird\\\"model\\nline"), "models.json JSON escapes the model id");
-        String go = EngineFiles.modelsJson("OpenCode Go", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "ses_abc", "off");
-        check(go.contains("\"x-opencode-session\": \"ses_abc\""), "OpenCode Go session header");
-        String headers = EngineFiles.providerHeadersJson("opencode-go", "x-opencode-session", "ses_abc");
-        check(headers.contains("\"opencode-go\"") && headers.contains("\"x-opencode-session\": \"ses_abc\""), "built-in provider header");
+        String go = EngineFiles.modelsJson("Custom", "https://opencode.ai/inference/go/openai/v1", "kimi-k3", "ses_abc", "off");
+        check(go.contains("\"x-opencode-session\": \"ses_abc\""), "Custom opencode.ai endpoint keeps the OpenCode session header");
+        String plain = EngineFiles.modelsJson("Custom", "https://example.com/v1", "m", null, "off");
+        check(!plain.contains("x-opencode-session"), "other Custom endpoints get no OpenCode session header");
         String settings = EngineFiles.settingsJson("m\"x", "high");
         check(settings.contains("\"defaultProvider\": \"lab\""), "settings.json provider");
         check(settings.contains("\"defaultModel\": \"m\\\"x\""), "settings.json escaped model");
@@ -746,6 +749,43 @@ public class StoreTest {
         check(custom.label().contains("example.com"), "custom label carries its URL");
     }
 
+    static void keyEditSafety() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        Store.Provider custom = store.addCustomProvider("https://example.com/v1", "sk-old");
+        Map<String,String> none = Collections.emptyMap();
+        equal("sk-old", Store.keyForEdit(custom, true, "", custom.base, none, false), "same Custom URL keeps saved key");
+        equal("", Store.keyForEdit(custom, true, "", "https://new.example.com/v1", none, false),
+            "changed Custom URL does not reuse the old key");
+        equal("sk-new", Store.keyForEdit(custom, true, "sk-new", "https://new.example.com/v1", none, false),
+            "changed Custom URL accepts a new key");
+        equal("", Store.keyForEdit(custom, true, "", custom.base, none, true), "explicit removal clears the key");
+        check(Store.providerEndpointChanged(custom, true, "https://new.example.com/v1", none), "Custom URL change detected");
+        check(!Store.providerEndpointChanged(custom, true, custom.base, none), "same Custom URL not detected as change");
+
+        LinkedHashMap<String,String> fields = new LinkedHashMap<>();
+        fields.put("endpoint", "https://a.openai.azure.com");
+        Store.Provider azure = store.addBuiltInProvider("azure", "Azure", "sk-az", fields);
+        equal("sk-az", Store.keyForEdit(azure, false, "", "", fields, false), "same Azure endpoint keeps saved key");
+        LinkedHashMap<String,String> changed = new LinkedHashMap<>();
+        changed.put("endpoint", "https://b.openai.azure.com");
+        check(Store.providerEndpointChanged(azure, false, "", changed), "Azure endpoint change detected");
+        boolean rejected = false;
+        try { Store.keyForEdit(azure, false, "", "", changed, false); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "changed Azure endpoint requires the key again");
+        equal("sk-new", Store.keyForEdit(azure, false, "sk-new", "", changed, false), "changed Azure endpoint accepts new key");
+
+        Store.Provider broken = new Store.Provider("broken", Store.Provider.CUSTOM, "https://broken.example.com/v1", "");
+        broken.keyError = true;
+        rejected = false;
+        try { Store.keyForEdit(broken, true, "", broken.base, none, false); }
+        catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "unreadable saved key is not replaced by blank save");
+        equal("", Store.keyForEdit(broken, true, "", broken.base, none, true), "explicit removal can clear an unreadable key");
+    }
+
     static void upgradeSchema5DuplicatesAndRouting() {
         MapBytes bytes = new MapBytes();
         FakeSecrets secrets = new FakeSecrets();
@@ -795,6 +835,122 @@ public class StoreTest {
         equal("sk-one", again.findProvider("openrouter").key, "built-in key survives reload");
         equal("sk-two", again.findProvider("p2").key, "converted custom key survives reload");
         equal("p2", again.extractionProviderId, "routing reference survives reload");
+        equal("openrouter", store.resolveProviderId("p1"), "old first provider id resolves to built-in id");
+        equal("p2", store.resolveProviderId("p2"), "unchanged custom id resolves to itself");
+    }
+
+    static void upgradeEditedBaseStaysCustom() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        String k1 = secrets.encrypt("sk-proxy")[1];
+        String k2 = secrets.encrypt("sk-real")[1];
+        String k3 = secrets.encrypt("sk-go-proxy")[1];
+        bytes.map.put("schema", "5");
+        bytes.map.put("provider_ids", "p1,p2,p3");
+        bytes.map.put("provider.p1.preset", "OpenRouter");
+        bytes.map.put("provider.p1.base", "https://proxy.example.com/v1");
+        bytes.map.put("provider.p1.key_iv", "iv1"); bytes.map.put("provider.p1.key_data", k1);
+        bytes.map.put("provider.p2.preset", "OpenRouter");
+        bytes.map.put("provider.p2.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("provider.p2.key_iv", "iv2"); bytes.map.put("provider.p2.key_data", k2);
+        bytes.map.put("provider.p3.preset", "OpenCode Go");
+        bytes.map.put("provider.p3.base", "https://go-proxy.example.com/v1");
+        bytes.map.put("provider.p3.key_iv", "iv3"); bytes.map.put("provider.p3.key_data", k3);
+        bytes.map.put("profile_ids", "f1,f2,f3");
+        bytes.map.put("profile.f1.name", "One"); bytes.map.put("profile.f1.provider", "p1"); bytes.map.put("profile.f1.model", "m1");
+        bytes.map.put("profile.f2.name", "Two"); bytes.map.put("profile.f2.provider", "p2"); bytes.map.put("profile.f2.model", "m2");
+        bytes.map.put("profile.f3.name", "Three"); bytes.map.put("profile.f3.provider", "p3"); bytes.map.put("profile.f3.model", "m3");
+        bytes.map.put("active_profile", "f1");
+        bytes.map.put("decision_provider", "p3"); bytes.map.put("decision_model", "d3");
+        bytes.map.put("extraction_provider", "p2"); bytes.map.put("extraction_model", "d2");
+        Store store = Store.load(bytes, secrets, null);
+        equal(1, bytes.commits, "schema 5 upgrade with edited bases is one commit");
+        Store.Provider edited = store.findProvider("p1");
+        check(edited != null && edited.custom(), "edited OpenRouter base stays Custom");
+        equal("https://proxy.example.com/v1", edited.base, "Custom keeps the edited proxy base");
+        equal("sk-proxy", edited.key, "Custom keeps the proxy key");
+        equal("https://proxy.example.com/v1", edited.decisionBase(), "decision requests stay on the edited host");
+        check(store.findProvider("openrouter") != null, "first entry with the default base takes the built-in id");
+        Store.Provider real = store.findProvider("openrouter");
+        equal("sk-real", real.key, "default-base entry keeps its own key");
+        equal("https://openrouter.ai/api/v1", real.decisionBase(), "built-in entry uses OpenRouter host");
+        Store.Provider goEdited = store.findProvider("p3");
+        check(goEdited != null && goEdited.custom(), "edited OpenCode Go base stays Custom");
+        equal("https://go-proxy.example.com/v1", goEdited.base, "edited OpenCode Go keeps its proxy base");
+        equal("sk-go-proxy", goEdited.key, "edited OpenCode Go key stays with it");
+        equal("p1", store.findProfile("f1").providerId, "profile on edited OpenRouter stays on p1");
+        equal("openrouter", store.findProfile("f2").providerId, "profile on default OpenRouter points to built-in id");
+        equal("p3", store.findProfile("f3").providerId, "profile on edited OpenCode Go stays on p3");
+        equal("p3", store.decisionProviderId, "routing keeps edited provider");
+        equal("openrouter", store.extractionProviderId, "routing remaps default-base provider");
+
+        MapBytes legacyBytes = new MapBytes();
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://legacy-proxy.example.com/v1",
+            "openai/gpt-4.1-mini", "sk-legacy-proxy", false);
+        Store legacyStore = Store.load(legacyBytes, secrets, legacy);
+        Store.Provider legacyProvider = legacyStore.providers.get(0);
+        equal("legacy-p", legacyProvider.id, "legacy edited OpenRouter becomes Custom legacy-p");
+        check(legacyProvider.custom(), "legacy edited OpenRouter is Custom");
+        equal("https://legacy-proxy.example.com/v1", legacyProvider.base, "legacy edited base kept");
+        equal("sk-legacy-proxy", legacyProvider.key, "legacy edited base key kept");
+        check(legacyStore.findProvider("openrouter") == null, "no built-in provider is created for an edited base");
+        equal("legacy-p", legacyStore.findProfile("legacy-f").providerId, "legacy profile points at the Custom provider");
+    }
+
+    static void upgradeAliasesRestoreProposalsAndLegacyRetry() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        String key = secrets.encrypt("sk-one")[1];
+        bytes.map.put("schema", "5");
+        bytes.map.put("provider_ids", "p1");
+        bytes.map.put("provider.p1.preset", "OpenRouter");
+        bytes.map.put("provider.p1.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("provider.p1.key_iv", "iv"); bytes.map.put("provider.p1.key_data", key);
+        bytes.map.put("profile_ids", "f1");
+        bytes.map.put("profile.f1.name", "One"); bytes.map.put("profile.f1.provider", "p1"); bytes.map.put("profile.f1.model", "m1");
+        bytes.map.put("active_profile", "f1");
+        Proposals.Proposal proposal = new Proposals.Proposal();
+        proposal.id = "prop1"; proposal.reason = "Test"; proposal.time = 1;
+        Proposals.Change change = new Proposals.Change();
+        change.type = Proposals.CREATE_PROFILE;
+        change.name = "New"; change.profile = Proposals.NEW_PREFIX + "New";
+        change.systemPrompt = ""; change.provider = "p1"; change.model = "m"; change.thinking = "off";
+        change.fields.addAll(Arrays.asList("name", "systemPrompt", "provider", "model", "thinking"));
+        proposal.changes.add(change);
+        bytes.map.put("proposal_ids", "prop1");
+        bytes.map.put("proposal.prop1.data", Proposals.encode(proposal));
+        Store store = Store.load(bytes, secrets, null);
+        equal("openrouter", store.resolveProviderId("p1"), "old provider id alias resolves after upgrade");
+        check(bytes.map.containsKey("provider_aliases"), "alias map persisted");
+        Proposals.Proposal loaded = store.findProposal("prop1");
+        check(loaded != null && "openrouter".equals(loaded.changes.get(0).provider), "pending proposal provider rewritten");
+        check(bytes.map.get("proposal.prop1.data").contains("openrouter")
+            && !bytes.map.get("proposal.prop1.data").contains("\"p1\""), "rewritten proposal persisted");
+        Proposals.validateApply(store, loaded, new LinkedHashSet<>(Collections.singletonList(0)));
+        Store.Profile restored = store.restoreProfile("restored-old", "Old", "", "p1", "m", "off");
+        equal("openrouter", restored.providerId, "quarantined profile old provider id resolves on restore");
+
+        MapBytes duplicate = new MapBytes();
+        String k1 = secrets.encrypt("sk-real")[1];
+        duplicate.map.put("schema", "5");
+        duplicate.map.put("provider_ids", "p1,legacy-p");
+        duplicate.map.put("provider.p1.preset", "OpenRouter");
+        duplicate.map.put("provider.p1.base", "https://openrouter.ai/api/v1");
+        duplicate.map.put("provider.p1.key_iv", "iv1"); duplicate.map.put("provider.p1.key_data", k1);
+        duplicate.map.put("provider.legacy-p.preset", "OpenRouter");
+        duplicate.map.put("provider.legacy-p.base", "https://openrouter.ai/api/v1");
+        duplicate.map.put("provider.legacy-p.key_error", "1");
+        duplicate.map.put("profile_ids", "f1");
+        duplicate.map.put("profile.f1.name", "One"); duplicate.map.put("profile.f1.provider", "p1"); duplicate.map.put("profile.f1.model", "m1");
+        duplicate.map.put("active_profile", "f1");
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "sk-legacy", false);
+        Store recovered = Store.load(duplicate, secrets, legacy);
+        Store.Provider customDuplicate = recovered.findProvider("legacy-p");
+        check(customDuplicate != null && customDuplicate.custom(), "legacy-p stays the Custom duplicate");
+        equal("sk-legacy", customDuplicate.key, "legacy key retried into the duplicate provider");
+        check(!customDuplicate.keyError, "legacy retry clears the duplicate provider error");
+        equal("sk-real", recovered.findProvider("openrouter").key, "built-in provider keeps its own key");
     }
 
     static void removeProviderClearsRouting() throws Exception {

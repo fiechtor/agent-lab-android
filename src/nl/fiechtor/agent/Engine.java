@@ -160,15 +160,21 @@ final class Engine {
     }
     private static boolean customProvider(Config cfg){return providerId(cfg).isEmpty();}
     private static String providerArg(Config cfg){String p=providerId(cfg);return p.isEmpty()?"lab":p;}
+    private static boolean isOpenCodeBase(String base){
+        try{
+            java.net.URI u=new java.net.URI(base==null?"":base.trim());
+            return "https".equalsIgnoreCase(u.getScheme())&&"opencode.ai".equalsIgnoreCase(u.getHost());
+        }catch(Exception e){return false;}
+    }
     static void configure(File agent,Config cfg) throws Exception {
         String provider=providerId(cfg);
         File models=new File(agent,"models.json");
         if(provider.isEmpty()){
-            put(models,EngineFiles.modelsJson("Custom",cfg.base,cfg.model,null,cfg.thinking));
+            String session=isOpenCodeBase(cfg.base)?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
+            put(models,EngineFiles.modelsJson("Custom",cfg.base,cfg.model,session,cfg.thinking));
         }else{
-            String session="opencode-go".equals(provider)?"ses_"+UUID.randomUUID().toString().replace("-",""):null;
-            if(session!=null)put(models,EngineFiles.providerHeadersJson(provider,"x-opencode-session",session));
-            else models.delete();
+            // Built-in providers use Pi's own catalog and auth; Pi adds OpenCode's session header itself.
+            models.delete();
         }
         put(new File(agent,"settings.json"),EngineFiles.settingsJson(cfg.model,cfg.thinking));
     }
@@ -406,7 +412,7 @@ final class Engine {
                     }
                     local=cfg.key.isEmpty()?"Local check passed (no key configured; keyless mode).":"Local check passed: Pi resolved the entered key exactly.";
                 }else{
-                    local="Local credential check passed: the provider key is supplied in memory.";
+                    local="Built-in provider: the key is supplied in memory, so the inference request below is the check.";
                 }
                 callback.update(local+"\nTesting the configured model with a tiny inference request…",false,false);
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(),"--mode","json","--print","--no-session","--provider",providerArg(cfg),"--model",cfg.model,

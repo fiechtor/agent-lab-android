@@ -73,7 +73,17 @@ public class ModelCatalogTest {
         check(rejected, "required extra field enforced");
         LinkedHashMap<String,String> in = new LinkedHashMap<>();
         in.put("endpoint", "  https://res.openai.azure.com/  ");
-        equal("https://res.openai.azure.com/", ModelCatalog.normalizeFields("azure", in).get("endpoint"), "extra field trimmed");
+        equal("https://res.openai.azure.com", ModelCatalog.normalizeFields("azure", in).get("endpoint"), "extra field trimmed and https URL normalized");
+        in.put("endpoint", "http://res.openai.azure.com");
+        rejected = false;
+        try { ModelCatalog.normalizeFields("azure", in); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "Azure endpoint rejects plain http");
+        in.put("endpoint", "HTTPS://res.openai.azure.com/");
+        equal("https://res.openai.azure.com", ModelCatalog.normalizeFields("azure", in).get("endpoint"), "Azure https scheme canonicalized");
+        in.put("endpoint", "ftp://res.openai.azure.com");
+        rejected = false;
+        try { ModelCatalog.normalizeFields("azure", in); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "Azure endpoint rejects other schemes");
         in.put("endpoint", "bad\nvalue");
         rejected = false;
         try { ModelCatalog.normalizeFields("azure", in); } catch (IllegalArgumentException expected) { rejected = true; }
@@ -101,8 +111,14 @@ public class ModelCatalogTest {
         check(!ModelCatalog.decisionProviderAllowed("openai", false), "OpenAI not allowed for routing");
         check(!ModelCatalog.decisionProviderAllowed("cloudflare-workers-ai", false), "Cloudflare not allowed for routing");
         check(!ModelCatalog.decisionProviderAllowed("radius", false), "Radius not allowed for routing");
+        check(!ModelCatalog.decisionProviderAllowed("opencode", false), "OpenCode Zen not offered without System One");
+        check(!ModelCatalog.decisionProviderAllowed("vercel-ai-gateway", false), "Vercel not offered without System One");
+        check(!ModelCatalog.decisionProviderAllowed("baseten", false), "Baseten not offered without System One");
+        check(!ModelCatalog.decisionProviderAllowed("typesafe", false), "TypeSafe not offered without System One");
         equal("https://openrouter.ai/api/v1", ModelCatalog.decisionBase("openrouter"), "OpenRouter decisions base");
         equal("https://api.individual.githubcopilot.com/v1", ModelCatalog.decisionBase("github-copilot"), "Copilot decisions base");
+        equal("https://opencode.ai/inference/go/openai/v1", ModelCatalog.decisionBase("opencode-go"), "OpenCode Go decisions base stays v0.10.0");
+        equal("", ModelCatalog.decisionBase("opencode"), "dropped provider has no decisions base");
         equal("openrouter", ModelCatalog.legacyEngineId("OpenRouter"), "legacy OpenRouter id");
         equal("opencode-go", ModelCatalog.legacyEngineId("OpenCode Go"), "legacy OpenCode Go id");
         equal(null, ModelCatalog.legacyEngineId("Custom"), "legacy Custom stays custom");
