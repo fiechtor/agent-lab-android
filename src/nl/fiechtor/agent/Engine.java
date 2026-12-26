@@ -38,7 +38,8 @@ final class Engine {
         // Extra provider fields (Azure endpoint, Bedrock region, Cloudflare ids) kept with the key.
         final LinkedHashMap<String,String> providerFields=new LinkedHashMap<>();
         boolean refreshCatalog;
-        boolean offlineCatalog;
+        // Normal sessions never contact pi.dev; only the owner's Refresh turns this off.
+        boolean offlineCatalog=true;
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
             this(id,name,p,b,m,k,s,t,null);
         }
@@ -206,7 +207,7 @@ final class Engine {
         env.put("PI_PACKAGE_DIR",new File(prefix,"share/pi-bolt").getPath());
         env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
-        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("PI_OFFLINE");
+        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("PI_OFFLINE");
         for(String name:new String[]{"AZURE_OPENAI_BASE_URL","AZURE_OPENAI_RESOURCE_NAME","AWS_REGION","AWS_DEFAULT_REGION",
                 "CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_GATEWAY_ID","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_LOCATION"})
             env.remove(name);
@@ -217,6 +218,7 @@ final class Engine {
             env.put("AGENT_LAB_PROVIDER",provider);
             env.putAll(ModelCatalog.extraEnv(provider,cfg.providerFields));
         }
+        env.put("AGENT_LAB_THINKING",Store.normalizeThinking(cfg.thinking));
         if(cfg.refreshCatalog)env.put("AGENT_LAB_REFRESH","1");
         if(cfg.offlineCatalog)env.put("PI_OFFLINE","1");
         File files=prefix.getParentFile();
@@ -491,7 +493,7 @@ final class Engine {
             outReader.setDaemon(true);outReader.start();
             synchronized(w){w.write(object("id","boot","type","get_state").toString()+"\n");w.flush();}
             long deadline=System.currentTimeMillis()+(waitRefresh?18000:12000);
-            boolean booted=false,refreshed=!waitRefresh,sent=false,gotProviders=false,gotModels=!wantAvailable;
+            boolean booted=false,refreshed=!waitRefresh,refreshFailed=false,sent=false,gotProviders=false,gotModels=!wantAvailable;
             while(System.currentTimeMillis()<deadline&&(!gotProviders||!gotModels)){
                 String line=lines.poll(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);
                 if(line==null){if(!proc.isAlive())break;continue;}
@@ -500,7 +502,8 @@ final class Engine {
                     JSONObject event=new JSONObject(line);
                     if("extension_ui_request".equals(event.optString("type"))&&"notify".equals(event.optString("method"))){
                         String message=event.optString("message","");
-                        if("agentlab-models:refreshed".equals(message)||"agentlab-models:failed".equals(message))refreshed=true;
+                        if("agentlab-models:refreshed".equals(message))refreshed=true;
+                        else if("agentlab-models:failed".equals(message)){refreshed=true;refreshFailed=true;}
                     }
                     if("response".equals(event.optString("type"))){
                         String id=event.optString("id","");
@@ -518,7 +521,10 @@ final class Engine {
                     }
                 }
             }
-            if(!gotProviders)result.error="The engine did not answer the provider list.";
+            if(refreshFailed)result.error="Could not refresh models. Check the connection and try again.";
+            else if(!gotProviders)result.error=waitRefresh&&!refreshed
+                ?"Refreshing models timed out. Check the connection and try again."
+                :"The engine did not answer the provider list.";
         }catch(Throwable e){
             result.error="Could not load provider lists ("+e.getClass().getSimpleName()+").";
         }finally{

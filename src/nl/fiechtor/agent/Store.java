@@ -2342,6 +2342,16 @@ final class Store {
         }
         return existing.key;
     }
+
+    // True when saving this edit removes the stored key, so the UI can ask first.
+    static boolean dropsSavedKey(Provider existing, boolean custom, String base, Map<String,String> fields,
+            String nextKey, boolean removeKey) {
+        if (existing == null) return false;
+        if (!existing.keyError && (existing.key == null || existing.key.isEmpty())) return false;
+        String k = nextKey == null ? "" : nextKey.trim();
+        if (!k.isEmpty()) return false;
+        return removeKey || (custom && providerEndpointChanged(existing, true, base, fields));
+    }
     static String checkModel(String value) {
         String m = value == null ? "" : value.trim();
         if (m.isEmpty() || m.length() > 180)

@@ -160,7 +160,7 @@ final class RoutingUi {
         app.space(card, 8);
         modelButton[0] = app.button("", false, () -> {
             Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            app.showModelSelector(title + " model", p, modelChoice[0], true, (picked, levels) -> {
+            app.showModelSelector(title, p, modelChoice[0], true, (picked, levels) -> {
                 modelChoice[0] = picked == null ? "" : picked;
                 updateModel.run();
             });

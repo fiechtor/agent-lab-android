@@ -47,14 +47,26 @@ public class ModelCatalogTest {
             + "{\"type\":\"classifier\",\"id\":\"c\",\"provider\":\"openrouter\"},"
             + "{\"type\":\"chat\",\"id\":\"no-reason\",\"provider\":\"openrouter\",\"reasoning\":false,\"input\":[\"text\"],\"contextWindow\":1},"
             + "{\"type\":\"chat\",\"id\":\"off-none\",\"provider\":\"openrouter\",\"reasoning\":true,"
-            + "\"thinkingLevelMap\":{\"off\":\"none\",\"xhigh\":\"xhigh\"},\"input\":[\"text\"],\"contextWindow\":1}]}}";
+            + "\"thinkingLevelMap\":{\"off\":\"none\",\"xhigh\":\"xhigh\"},\"input\":[\"text\"],\"contextWindow\":1},"
+            + "{\"type\":\"chat\",\"id\":\"no-off-value\",\"provider\":\"openrouter\",\"reasoning\":true,"
+            + "\"thinkingLevelMap\":{\"low\":\"low\",\"high\":\"high\"},\"input\":[\"text\"],\"contextWindow\":1}]}}";
         Map<String,Map<String,ModelCatalog.Model>> details = ModelCatalog.parseAvailableModels(modelsJson);
-        check(details != null && details.get("openrouter").size() == 3, "classifier omitted from chat details");
+        check(details != null && details.get("openrouter").size() == 4, "classifier omitted from chat details");
         check(!details.get("openrouter").get("m1").thinkingLevels.contains("off"), "model without off hides off");
         equal(Collections.singletonList("off"), details.get("openrouter").get("no-reason").thinkingLevels, "non-reasoning model only off");
         check(details.get("openrouter").get("off-none").thinkingLevels.contains("off"), "explicit off value keeps off");
         check(details.get("openrouter").get("off-none").thinkingLevels.contains("xhigh"), "explicit xhigh kept");
         check(!details.get("openrouter").get("off-none").thinkingLevels.contains("max"), "unmapped max hidden");
+        check(!details.get("openrouter").get("no-off-value").thinkingLevels.contains("off"),
+            "reasoning model without an explicit off value hides off");
+        check(details.get("openrouter").get("no-off-value").thinkingLevels.contains("low")
+            && details.get("openrouter").get("no-off-value").thinkingLevels.contains("high"),
+            "other mapped levels stay offered without off");
+        check(ModelCatalog.offersOff(details.get("openrouter").get("off-none")), "real off value offers off");
+        check(!ModelCatalog.offersOff(details.get("openrouter").get("no-off-value")), "missing off value does not offer off");
+        check(ModelCatalog.offersOff(details.get("openrouter").get("no-reason")), "non-reasoning model offers off");
+        check(!ModelCatalog.levelsWithoutOff().contains("off") && ModelCatalog.levelsWithoutOff().contains("high"),
+            "unknown model levels exclude off");
         ModelCatalog.Model merged = ModelCatalog.mergeDetail(or.models.get(0), details.get("openrouter").get("m1"));
         equal(details.get("openrouter").get("m1").thinkingLevels, merged.thinkingLevels, "detail merges thinking levels");
 

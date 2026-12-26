@@ -761,6 +761,17 @@ public class StoreTest {
         equal("sk-new", Store.keyForEdit(custom, true, "sk-new", "https://new.example.com/v1", none, false),
             "changed Custom URL accepts a new key");
         equal("", Store.keyForEdit(custom, true, "", custom.base, none, true), "explicit removal clears the key");
+        check(Store.dropsSavedKey(custom, true, "https://new.example.com/v1", none, "", false),
+            "changed Custom URL with blank key asks before dropping the saved key");
+        check(!Store.dropsSavedKey(custom, true, custom.base, none, "", false),
+            "same Custom URL with blank key keeps the saved key without asking");
+        check(Store.dropsSavedKey(custom, true, custom.base, none, "", true),
+            "explicit removal asks before dropping the key");
+        check(!Store.dropsSavedKey(custom, true, "https://new.example.com/v1", none, "sk-new", false),
+            "new key replacing the old one does not ask");
+        Store.Provider keyless = store.addCustomProvider("https://keyless.example.com/v1", "");
+        check(!Store.dropsSavedKey(keyless, true, "https://other.example.com/v1", none, "", false),
+            "keyless endpoint dropping nothing does not ask");
         check(Store.providerEndpointChanged(custom, true, "https://new.example.com/v1", none), "Custom URL change detected");
         check(!Store.providerEndpointChanged(custom, true, custom.base, none), "same Custom URL not detected as change");
 

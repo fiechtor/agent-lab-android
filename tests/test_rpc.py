@@ -923,7 +923,8 @@ export default function (pi) {
         calls.clear()
         run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model","--thinking",level,
             "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
-            "--system-prompt","Reply OK.",*extra,"Reply OK."],cwd=tmp,env=env,text=True,capture_output=True,timeout=60)
+            "-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.",*extra,"Reply OK."],
+            cwd=tmp,env=dict(env,AGENT_LAB_THINKING=level),text=True,capture_output=True,timeout=60)
         assert run.returncode==0 and len(calls)==1,(level,run.stdout,run.stderr)
         sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking")}
         want={"reasoning":{"effort":"none" if level=="off" else level}} if openrouter else {"reasoning_effort":"none" if level=="off" else level}
@@ -938,4 +939,28 @@ export default function (pi) {
         thinking_request(first,True,saved_at)
         thinking_request(then,True,saved_at+["--continue"])
     print("PASS: thinking off sends the provider's off value (none) and the chosen level otherwise, also in a resumed session.")
+    # Saved off on a model with no real off value (or an unlisted model) sends no reasoning setting.
+    def off_no_reasoning(provider,model_id):
+        provider_config={"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True}
+        if provider=="lab":
+            provider_config={"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions",
+                "apiKey":"$AGENT_LAB_KEY","authHeader":True,"models":[{"id":"test-model","reasoning":True,
+                "thinkingLevelMap":{"off":None,"minimal":None,"low":None,"medium":None,"high":None,"max":"max"}}]}
+        (path/"models.json").write_text(json.dumps({"providers":{provider:provider_config}}))
+        calls.clear()
+        run=subprocess.run([str(executable),"--mode","json","--print","--provider",provider,"--model",model_id,
+            "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+            "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+            cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+        assert run.returncode==0 and len(calls)==1,(provider,model_id,run.stdout,run.stderr,calls)
+        sent={k:v for k,v in calls[0].items() if k in ("reasoning","reasoning_effort","thinking","enable_thinking","output_config")}
+        assert not sent,(provider,model_id,sent,calls[0])
+        assert calls[0].get("model")==model_id,calls[0].get("model")
+    off_no_reasoning("lab","test-model")
+    (path/"models.json").write_text(json.dumps({"providers":{
+        "opencode-go":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True},
+        "openrouter":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1","apiKey":"$AGENT_LAB_KEY","authHeader":True}}}))
+    for provider,model_id in (("opencode-go","kimi-k3"),("openrouter","not-a-listed-model"),("opencode-go","not-a-listed-model")):
+        off_no_reasoning(provider,model_id)
+    print("PASS: saved off with no real off value or an unlisted model sends no reasoning setting.")
 server.shutdown()

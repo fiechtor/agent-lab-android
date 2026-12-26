@@ -817,10 +817,20 @@ public class MainActivity extends Activity {
         send.setVisibility(active?View.GONE:View.VISIBLE);stop.setVisibility(active?View.VISIBLE:View.GONE);
         send.setAlpha(runtime!=null&&runtime.ready?1f:.5f);
     }
+    private String profileNotReadyReason(Store.Profile p){
+        if(p==null)return "Add a profile first.";
+        Store.Provider provider=store.providerFor(p);
+        if(provider==null)return "Choose a provider for "+p.name+".";
+        if(provider.keyError)return "The key for "+provider.label()+" is unavailable. Update the provider in Settings.";
+        if(p.model==null||p.model.isEmpty())return "Choose a model for "+p.name+".";
+        return "This profile is not ready. Check its provider and model in Settings.";
+    }
     private void sendPrompt(){
         Store.Profile active=store.activeProfile();
         if(runtime==null||runtime.closed){
-            if(!sessions.canConfigure(active==null?"":active.id)){showSettings();return;}
+            if(!sessions.canConfigure(active==null?"":active.id)){
+                toast(profileNotReadyReason(active));showSettings();return;
+            }
             openCurrentSelection();
             if(runtime==null){showSettings();return;}
             showChat();
@@ -1178,6 +1188,7 @@ public class MainActivity extends Activity {
             int count=0;
             for(ModelCatalog.Provider info:engineProviderList){
                 if(!info.canSignInWithKey())continue;
+                if(store.findProvider(info.id)!=null)continue;
                 if(!ModelCatalog.matches(info.name+" "+info.id,q))continue;
                 count++;
                 LinearLayout row=column();pad(row,14,11);row.setBackground(shape(PANEL,LINE,10));row.setClickable(true);
@@ -1226,7 +1237,8 @@ public class MainActivity extends Activity {
             holder[0].getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try{
                     String model=Store.checkModel(input.getText().toString());
-                    holder[0].dismiss();callback.picked(model,null);
+                    holder[0].dismiss();
+                    callback.picked(model,provider.custom()&&!typedOnly?new ArrayList<>(Arrays.asList(Store.THINKING)):null);
                 }catch(Exception ex){input.setError(ex.getMessage()==null?"Enter a valid model ID.":ex.getMessage());}
             });
             return;
@@ -1236,12 +1248,14 @@ public class MainActivity extends Activity {
         search.setHintTextColor(MUTED);search.setHint("Search models or type an ID");
         search.setBackground(shape(PANEL,LINE,10));pad(search,12,10);box.addView(search);space(box,8);
         final TextView status=text("",12,MUTED,false);box.addView(status);space(box,6);
+        final TextView refresh=button("Refresh models",false,()->{});
+        box.addView(refresh);space(box,6);
         final LinearLayout list=column();
         ScrollView scroll=new ScrollView(this);scroll.addView(list);
-        box.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
-        final TextView refresh=button("Refresh models",false,()->{});
-        box.addView(refresh);space(box,4);
+        int maxHeight=Math.max(dp(110),Math.min(dp(280),(int)(getResources().getDisplayMetrics().heightPixels*0.35f)));
+        box.addView(scroll,new LinearLayout.LayoutParams(-1,maxHeight));
         final List<ModelCatalog.Model>[] models=new List[]{modelCache.get(provider.id)};
+        final String[] listError={null};
         final AlertDialog[] holder=new AlertDialog[1];
         final boolean[] active={true};
         final Runnable[] render={null};
@@ -1249,7 +1263,6 @@ public class MainActivity extends Activity {
             if(isDestroyed()||!active[0])return;
             list.removeAllViews();
             final List<ModelCatalog.Model> all=models[0];
-            if(all==null)return;
             final String q=search.getText().toString().trim();
             if(!q.isEmpty()){
                 TextView use=button("Use model ID · "+q,false,()->{
@@ -1259,6 +1272,11 @@ public class MainActivity extends Activity {
                     }catch(Exception ex){search.setError(ex.getMessage()==null?"Enter a valid model ID.":ex.getMessage());}
                 });
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(use,lp);
+            }
+            if(all==null){
+                if(listError[0]!=null){status.setTextColor(RED);status.setText(listError[0]);}
+                else if(status.getText().length()==0){status.setTextColor(MUTED);status.setText("Loading models…");}
+                return;
             }
             List<ModelCatalog.Model> filtered=ModelCatalog.searchModels(all,q);
             if(filtered.isEmpty()){
@@ -1289,12 +1307,16 @@ public class MainActivity extends Activity {
         });
         refresh.setOnClickListener(v->{
             if(provider.keyError){status.setTextColor(RED);status.setText("Stored key unavailable. Update the provider first.");return;}
-            refresh.setEnabled(false);status.setTextColor(MUTED);status.setText("Refreshing models…");
+            refresh.setEnabled(false);refresh.setText("Refreshing…");status.setTextColor(MUTED);status.setText("Refreshing models…");
             loadModels(provider,true,currentModel,(loaded,error)->{
-                refresh.setEnabled(true);
+                refresh.setEnabled(true);refresh.setText("Refresh models");
                 if(isDestroyed()||!active[0])return;
-                if(error!=null){status.setTextColor(RED);status.setText(error);return;}
-                models[0]=loaded;render[0].run();
+                if(error!=null){
+                    listError[0]=error;
+                    status.setTextColor(RED);status.setText("Refresh failed: "+error);
+                    return;
+                }
+                models[0]=loaded;listError[0]=null;render[0].run();
             });
         });
         holder[0]=new AlertDialog.Builder(this).setTitle(title).setView(box)
@@ -1302,13 +1324,21 @@ public class MainActivity extends Activity {
         holder[0].setOnDismissListener(d->active[0]=false);
         holder[0].show();
         if(models[0]==null){
-            if(provider.keyError){status.setTextColor(RED);status.setText("Stored key unavailable. Type an ID above or update the provider.");}
-            else{
-                status.setText("Loading models…");
+            if(provider.keyError){
+                listError[0]="Stored key unavailable. Type an ID above or update the provider.";
+                status.setTextColor(RED);status.setText(listError[0]);
+                render[0].run();
+            }else{
+                status.setTextColor(MUTED);status.setText("Loading models…");
                 loadModels(provider,false,currentModel,(loaded,error)->{
                     if(isDestroyed()||!active[0])return;
-                    if(error!=null){status.setTextColor(RED);status.setText(error);return;}
-                    models[0]=loaded;render[0].run();
+                    if(error!=null){
+                        listError[0]=error;
+                        status.setTextColor(RED);status.setText(error);
+                        render[0].run();
+                        return;
+                    }
+                    models[0]=loaded;listError[0]=null;render[0].run();
                 });
             }
         }else render[0].run();
@@ -1352,27 +1382,65 @@ public class MainActivity extends Activity {
             try{
                 Map<String,String> input=new LinkedHashMap<>();
                 for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
-                Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
-                String base=custom?Store.normalizeBase(url.getText().toString()):"";
-                boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
-                String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
-                Store.Provider saved;
-                if(custom){
-                    if(existing==null)saved=store.addCustomProvider(base,k);
-                    else{store.updateProvider(existing.id,"Custom",base,k,Collections.<String,String>emptyMap());saved=existing;}
-                }else{
-                    if(existing==null)saved=store.addBuiltInProvider(engineId,info==null?engineId:info.name,k,fields);
-                    else{store.updateProvider(existing.id,existing.name,existing.base,k,fields);saved=existing;}
-                }
-                modelCache.remove(saved.id);
-                hideKeyboardIfAny();
-                Store.Profile active=store.activeProfile();
-                boolean affects=active!=null&&saved.id.equals(active.providerId);
-                if(affects)applyProfileChange(active.id,false,this::showSettings);
-                else showSettings();
+                final Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
+                final String base=custom?Store.normalizeBase(url.getText().toString()):"";
+                final boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                final String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
+                final boolean dropping=Store.dropsSavedKey(existing,custom,base,fields,k,removeKey);
+                final Runnable saveNow=()->{
+                    try{
+                        Store.Provider saved;
+                        if(custom){
+                            if(existing==null)saved=store.addCustomProvider(base,k);
+                            else{store.updateProvider(existing.id,"Custom",base,k,Collections.<String,String>emptyMap());saved=existing;}
+                        }else{
+                            if(existing==null)saved=store.addBuiltInProvider(engineId,info==null?engineId:info.name,k,fields);
+                            else{store.updateProvider(existing.id,existing.name,existing.base,k,fields);saved=existing;}
+                        }
+                        modelCache.remove(saved.id);
+                        hideKeyboardIfAny();
+                        Store.Profile active=store.activeProfile();
+                        boolean affects=active!=null&&saved.id.equals(active.providerId);
+                        if(affects)applyProfileChange(active.id,false,this::showSettings);
+                        else showSettings();
+                    }catch(Exception ex){alert("Provider error",ex.getMessage());}
+                };
+                if(dropping){
+                    String msg=custom&&!removeKey
+                        ?"Saving the changed URL with no key removes the old key from the Android Keystore."
+                        :"Removing the saved key makes this a keyless Custom endpoint.";
+                    new AlertDialog.Builder(this).setTitle("Remove saved key?").setMessage(msg)
+                        .setNegativeButton("Cancel",null)
+                        .setPositiveButton("Remove key",(d,w)->saveNow.run()).show();
+                }else saveNow.run();
             }catch(Exception ex){alert("Provider error",ex.getMessage());}
         }));
         space(form,12);
+        final String[] testModelChoice={null};
+        final TextView[] testModelButton={null};
+        final Runnable updateTestModelLabel=()->{
+            if(testModelButton[0]!=null)testModelButton[0].setText("Test model · "
+                +(testModelChoice[0]==null?"Auto (tap to choose)":testModelChoice[0]));
+        };
+        testModelButton[0]=button("",false,()->{
+            Store.Provider p=existing;
+            if(p==null){
+                String draftBase="";
+                if(custom)try{draftBase=Store.normalizeBase(url.getText().toString());}catch(Exception ignored){}
+                p=new Store.Provider(custom?"_custom_test":engineId,custom?"Custom":engineId,draftBase,key.getText().toString().trim());
+                if(!custom){
+                    Map<String,String> input=new LinkedHashMap<>();
+                    for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
+                    try{p.fields.putAll(ModelCatalog.normalizeFields(engineId,input));}catch(Exception ignored){}
+                }
+            }
+            showModelSelector("Test model",p,testModelChoice[0]==null?"":testModelChoice[0],custom,(picked,levels)->{
+                if(picked==null||picked.isEmpty())return;
+                testModelChoice[0]=picked;updateTestModelLabel.run();
+            });
+        });
+        updateTestModelLabel.run();
+        form.addView(testModelButton[0]);space(form,6);
         TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
         TextView[] testButton=new TextView[1];
         final Runnable resetTest=()->{
@@ -1388,21 +1456,28 @@ public class MainActivity extends Activity {
                 String base=custom?Store.normalizeBase(url.getText().toString()):"";
                 boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
                 String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
-                String model=testModelForProvider(existing==null?null:existing.id,custom?null:engineId,custom);
-                if(model==null&&!custom&&engineProviderList==null){
-                    authStatus.setTextColor(MUTED);authStatus.setText("Loading models…");
-                    catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
-                        if(isDestroyed())return;
-                        if(error!=null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(error);return;}
-                        engineProviderList=providers;
-                        startTest[0].run();
-                    }));
-                    return;
+                String model=testModelChoice[0];
+                if(model==null||model.isEmpty()){
+                    model=testModelForProvider(existing==null?null:existing.id,custom?null:engineId,custom);
+                    if(model==null&&!custom&&engineProviderList==null){
+                        authStatus.setTextColor(MUTED);authStatus.setText("Loading models…");
+                        catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+                            if(isDestroyed())return;
+                            if(error!=null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(error);return;}
+                            engineProviderList=providers;
+                            startTest[0].run();
+                        }));
+                        return;
+                    }
+                    if(model==null)throw new IllegalArgumentException("No chat models are listed for this provider.");
+                    testModelChoice[0]=model;updateTestModelLabel.run();
                 }
-                if(model==null)throw new IllegalArgumentException("No chat models are listed for this provider.");
-                Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,model,k,"",Store.DEFAULT_THINKING);
+                final String testedName=custom?"Custom · "+base
+                    :(("azure".equals(engineId)&&fields.containsKey("endpoint"))?displayName+" · "+fields.get("endpoint"):displayName);
+                final String testModel=model;
+                Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
                 if(!custom)draft.providerFields.putAll(fields);
-                authStatus.setTextColor(MUTED);authStatus.setText("Checking "+displayName+" · "+model+"…");
+                authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+"…");
                 Engine test=new Engine(this,new Engine.Listener(){
                     public void event(JSONObject e){}
                     public void status(String msg){}
@@ -1414,7 +1489,7 @@ public class MainActivity extends Activity {
                     if(finished)resetTest.run();
                     if(isDestroyed())return;
                     authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
-                    authStatus.setText(displayName+" · "+model+"\n"+message);
+                    authStatus.setText(testedName+" · "+testModel+"\n"+message);
                 }));
             }catch(Exception e){
                 resetTest.run();
@@ -1467,11 +1542,19 @@ public class MainActivity extends Activity {
         final ArrayList<ArrayList<String>> allowedLevels=new ArrayList<>();
         allowedLevels.add(new ArrayList<>(Arrays.asList(Store.THINKING)));
         final TextView[] thinkingChips=new TextView[levels.length];
+        final TextView[] thinkingNote={text("",12,AMBER,false)};
         final TextView[] modelButton=new TextView[1];
         final Runnable updateModelLabel=()->modelButton[0].setText("Model · "+(modelChoice[0]==null||modelChoice[0].isEmpty()?"Choose":modelChoice[0]));
         final Runnable updateThinking=()->{
-            if(!allowedLevels.get(0).contains(thinking[0]))
-                thinking[0]=allowedLevels.get(0).isEmpty()?Store.DEFAULT_THINKING:allowedLevels.get(0).get(0);
+            boolean offUnsupported="off".equals(thinking[0])&&!allowedLevels.get(0).contains("off");
+            if(offUnsupported){
+                thinkingNote[0].setText("Off not supported: provider default.");
+                thinkingNote[0].setVisibility(View.VISIBLE);
+            }else{
+                if(!allowedLevels.get(0).contains(thinking[0]))
+                    thinking[0]=allowedLevels.get(0).isEmpty()?Store.DEFAULT_THINKING:allowedLevels.get(0).get(0);
+                thinkingNote[0].setVisibility(View.GONE);
+            }
             for(int j=0;j<thinkingChips.length;j++){
                 boolean allowed=allowedLevels.get(0).contains(levels[j]);
                 thinkingChips[j].setVisibility(allowed?View.VISIBLE:View.GONE);
@@ -1503,7 +1586,7 @@ public class MainActivity extends Activity {
             showModelSelector("Profile model",p,modelChoice[0],false,(picked,pickedLevels)->{
                 modelChoice[0]=picked;updateModelLabel.run();
                 if(pickedLevels!=null&&!pickedLevels.isEmpty())allowedLevels.set(0,new ArrayList<>(pickedLevels));
-                else allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                else allowedLevels.set(0,new ArrayList<>(ModelCatalog.levelsWithoutOff()));
                 updateThinking.run();
             });
         });
@@ -1521,18 +1604,24 @@ public class MainActivity extends Activity {
             int pos=i<4?i:i-4;if(pos>0)lp.leftMargin=dp(6);
             target.addView(chip,lp);
         }
+        thinkingNote[0].setVisibility(View.GONE);
+        form.addView(thinkingNote[0]);
         updateThinking.run();space(form,22);
         if(existing!=null&&providerChoice[0]!=null&&!providerChoice[0].isEmpty()&&!modelChoice[0].isEmpty()){
             Store.Provider initialProvider=store.findProvider(providerChoice[0]);
             if(initialProvider!=null&&!initialProvider.custom()){
                 loadModels(initialProvider,false,modelChoice[0],(models,error)->{
-                    if(isDestroyed()||error!=null||models==null)return;
-                    for(ModelCatalog.Model m:models)if(m.id.equals(modelChoice[0])){
+                    if(isDestroyed())return;
+                    boolean applied=false;
+                    if(error==null&&models!=null)for(ModelCatalog.Model m:models)if(m.id.equals(modelChoice[0])){
                         if(m.thinkingLevels!=null&&!m.thinkingLevels.isEmpty()){
-                            allowedLevels.set(0,new ArrayList<>(m.thinkingLevels));updateThinking.run();
+                            allowedLevels.set(0,new ArrayList<>(m.thinkingLevels));
+                            applied=true;
                         }
                         break;
                     }
+                    if(!applied)allowedLevels.set(0,new ArrayList<>(ModelCatalog.levelsWithoutOff()));
+                    updateThinking.run();
                 });
             }
         }
@@ -1628,6 +1717,7 @@ public class MainActivity extends Activity {
                 String pr=prompt.getText().toString().trim();
                 String pid=providerChoice[0];
                 if(pid==null||store.findProvider(pid)==null)throw new IllegalArgumentException("Choose a provider.");
+                if(modelChoice[0]==null||modelChoice[0].trim().isEmpty())throw new IllegalArgumentException("Choose a model.");
                 String md=Store.checkModel(modelChoice[0]);
                 String th=Store.normalizeThinking(thinking[0]);
                 Store.Profile saved;
