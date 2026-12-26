@@ -319,7 +319,7 @@ public class MainActivity extends Activity {
         if(pendingWakePrompt==null||pendingWakeRuntime==null)return;
         SessionRuntime r=pendingWakeRuntime;
         WakeGuard.Session pendingGuard=pendingWakeGuard;
-        boolean restricted=pendingGuard==null||pendingGuard.restricted()||!sessions.phoneLockedNow();
+        boolean restricted=Launch.pendingWakeRestricted(pendingGuard,sessions.phoneLockedNow());
         Launch.WakeDelivery delivery=Launch.wakeDelivery(r.closed,r.starting,r.ready,r.historyLoaded,restricted);
         if(delivery==Launch.WakeDelivery.WAIT)return;
         String prompt=pendingWakePrompt;
@@ -366,7 +366,7 @@ public class MainActivity extends Activity {
         return tokenOk&&intent.getBooleanExtra(Launch.EXTRA_INTERNAL_WAKE,false);
     }
     private WakeGuard.Facts wakeFacts(Intent intent,boolean lockedDetection){
-        boolean locked=lockedDetection||!sessions.phoneLockedNow();
+        boolean locked=lockedDetection||sessions.phoneLockedNow();
         boolean extraLocked=intent!=null&&intent.getBooleanExtra(Launch.EXTRA_WAKE_LOCKED_AT_DETECTION,false);
         WakeGuard.Speaker speaker=Launch.wakeSpeaker(intent==null?null:intent.getStringExtra(Launch.EXTRA_WAKE_SPEAKER));
         return new WakeGuard.Facts(Launch.wakeLockedAtDetection(extraLocked,locked),speaker,()->sessions.phoneLockedNow());
@@ -2589,7 +2589,7 @@ public class MainActivity extends Activity {
         String action=intent==null?null:intent.getAction();
         boolean launchAction=Launch.ACTION_LAUNCH.equals(action)||(Intent.ACTION_VIEW.equals(action)&&intent.hasExtra(Launch.EXTRA_PROFILE_NAME));
         Launch.Source source=Launch.classify(intent!=null&&intent.hasExtra(Launch.EXTRA_TOKEN),tokenOk,internalWake,internalShortcut,launchAction);
-        Launch.Intake intake=Launch.intake(source,!sessions.phoneLockedNow(),history);
+        Launch.Intake intake=Launch.intake(source,sessions.phoneLockedNow(),history);
         if(intake==Launch.Intake.REFUSE){setIntent(cleanIntent());return;}
         if(intake==Launch.Intake.QUEUE){
             if(intent!=null)pendingLaunches.add(new PendingIntentItem(new Intent(intent),false));

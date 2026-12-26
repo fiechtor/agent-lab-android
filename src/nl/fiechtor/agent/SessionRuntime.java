@@ -420,8 +420,20 @@ final class SessionRuntime {
         RoutedRequest req = new RoutedRequest(said, null, true, routeGeneration, guard);
         routeWasRestricted = true;
         routeQueue.add(req);
+        armRestrictedDeadline();
         manager.notifyRuntime(this);
         startNextRoute();
+    }
+
+    // A restricted engine that never becomes ready must refuse its command, not wait forever.
+    private void armRestrictedDeadline() {
+        manager.main.postDelayed(() -> {
+            if (closed) return;
+            if (!WakeGuard.restrictedDeadlineExpired(hasRestrictedWork(), ready)) return;
+            refuseDroppedRestricted("engine_not_ready");
+            continueRouteQueue();
+            manager.notifyRuntime(this);
+        }, WakeGuard.RESTRICTED_START_DEADLINE_MS);
     }
 
     // Runs one routed request at a time; later spoken commands wait instead of racing the

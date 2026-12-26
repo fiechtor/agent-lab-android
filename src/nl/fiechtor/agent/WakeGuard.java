@@ -29,6 +29,9 @@ final class WakeGuard {
     static final String ENGINE_MESSAGE = "That command was not run: the agent is not ready while the phone is locked.";
     static final String PROFILE_MESSAGE = "That command was not run: this profile is no longer available.";
     static final String STOPPED_MESSAGE = "That command was stopped before it ran.";
+    static final String BUSY_MESSAGE = "That command was not run: another wake command is still in progress.";
+    // A restricted command waits at most this long for its engine to become ready.
+    static final long RESTRICTED_START_DEADLINE_MS = 15000L;
 
     // Every reason SessionRuntime may hand to the LLM on an unrestricted route. While restricted
     // none of them may reach the LLM, enter a session or be journaled.
@@ -165,6 +168,20 @@ final class WakeGuard {
 
     static Decision stopped(Session session) {
         return refused(session, "stopped", STOPPED_MESSAGE);
+    }
+
+    static Decision busy(Session session) {
+        return refused(session, "busy", BUSY_MESSAGE);
+    }
+
+    // At most one restricted command may own a restricted runtime at a time.
+    static boolean canStartRestricted(boolean otherRestrictedActive) {
+        return !otherRestrictedActive;
+    }
+
+    // A restricted command whose engine never becomes ready is refused at its deadline.
+    static boolean restrictedDeadlineExpired(boolean hasRestrictedWork, boolean ready) {
+        return hasRestrictedWork && !ready;
     }
 
     static Decision profileMissing(Session session) {

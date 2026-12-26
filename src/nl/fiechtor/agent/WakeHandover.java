@@ -146,12 +146,13 @@ final class WakeHandover {
         List<Token> tokens = tokens(transcript);
         if (tokens.isEmpty()) return null;
         List<String[]> patterns = patterns(word);
-        int pos = firstMatch(tokens, patterns, false);
-        if (pos < 0) pos = firstMatch(tokens, patterns, true);
-        if (pos < 0) {
+        if (patterns.isEmpty()) {
             String text = transcript == null ? "" : transcript.trim();
             return text.isEmpty() ? null : text;
         }
+        int pos = firstMatch(tokens, patterns, false);
+        if (pos < 0) pos = firstMatch(tokens, patterns, true);
+        if (pos < 0) return null;
         while (pos < tokens.size()) {
             int len = matchLength(tokens, pos, patterns, false);
             if (len < 0) len = matchLength(tokens, pos, patterns, true);

@@ -172,7 +172,26 @@ public class WakeHardeningTest {
         equal(5, SpeakerSegments.commandStart(buffered, 100L, 95L), "command starts at the computed boundary");
         equal(0, SpeakerSegments.commandStart(buffered, 100L, 90L), "boundary at buffer start");
         equal(10, SpeakerSegments.commandStart(buffered, 100L, 100L), "boundary at buffer end");
-        equal(10, SpeakerSegments.commandStart(buffered, 100L, -1L), "unknown boundary fails closed");
+        equal(0, SpeakerSegments.commandStart(buffered, 100L, -1L),
+            "unknown boundary starts the command span at 0 to verify everything");
+        check(Float.isNaN(SpeakerSegments.firstTimestamp(null)), "missing first timestamp is invalid");
+        check(Float.isNaN(SpeakerSegments.firstTimestamp(new float[0])), "empty first timestamp is invalid");
+        check(Float.isNaN(SpeakerSegments.firstTimestamp(new float[]{Float.NaN, 1.0f})), "NaN first timestamp is invalid");
+        equal(0.5f, SpeakerSegments.firstTimestamp(new float[]{0.5f, 1.25f}), "first token timestamp");
+        equal(3 * sr + Math.round(0.5f * sr),
+            SpeakerSegments.keywordStartSample(historyEnd, fed, 0, 0.5f),
+            "keyword start maps through the stream start offset");
+        equal(3 * sr + Math.round(0.5f * sr),
+            SpeakerSegments.keywordStartSample(fed, fed, 3 * sr, 0.5f),
+            "keyword start maps after a decoder reset");
+        check(SpeakerSegments.keywordStartSample(historyEnd, fed, 0, Float.NaN) < 0,
+            "NaN keyword start fails closed");
+        check(SpeakerSegments.keywordStartSample(historyEnd, fed, 0, 7.0f) < 0,
+            "keyword start past fed audio fails closed");
+        equal(8, SpeakerSegments.captureFeed(10, 10, 2), "capture feed is capped to buffer room");
+        equal(0, SpeakerSegments.captureFeed(10, 10, 10), "full capture buffer feeds nothing more");
+        equal(10, SpeakerSegments.captureFeed(10, 10, 0), "empty capture buffer accepts the whole read");
+        equal(0, SpeakerSegments.captureFeed(10, 0, 0), "invalid capture capacity feeds nothing");
     }
 
     static void personalizedOneBreath() {
@@ -190,6 +209,16 @@ public class WakeHardeningTest {
             "wake-phrase-only audio passes the personalized template verifier");
         equal(oneBreath.length, SpeakerSegments.wakeAudio(oneBreath, oneBreath.length, -1).length,
             "unknown boundary does not slice wake audio");
+
+        short[] preRoll = pcm(700, 200, 700, 80, 1000);
+        int wakeEnd = (700 + 200 + 700) * AudioFeatures.SAMPLE_RATE / 1000;
+        short[] wakeSide = SpeakerSegments.wakeAudio(preRoll, preRoll.length, wakeEnd);
+        equal(wakeEnd, wakeSide.length, "wake-side audio covers pre-roll plus wake phrase");
+        equal(2, SpeakerSegments.segments(wakeSide).size(), "wake-side check includes pre-roll and wake phrase segments");
+        equal(1, SpeakerSegments.segments(Arrays.copyOfRange(preRoll, wakeEnd, preRoll.length)).size(),
+            "command-side check covers the command segment separately");
+        check(!SpeakerSegments.allMatch(wakeSide, (pcm, start, end) -> start > 5000),
+            "a mismatching pre-roll segment rejects the wake-side speaker fact");
     }
 
     static void historyRemainder() {

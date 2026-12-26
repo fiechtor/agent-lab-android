@@ -168,6 +168,19 @@ public class LaunchTest {
         check(Launch.wakeLockedAtDetection(true, false), "locked-at-detection extra keeps detection lock");
         check(Launch.wakeLockedAtDetection(false, true), "locked receipt counts as locked at detection");
         check(!Launch.wakeLockedAtDetection(false, false), "unlocked stays unlocked");
+
+        WakeGuard.Session unlockedGuard = WakeGuard.begin(new WakeGuard.Facts(false,
+            WakeGuard.Speaker.MATCH, () -> false)).session();
+        check(!Launch.pendingWakeRestricted(unlockedGuard, false),
+            "unlocked pending wake guard with unlocked phone is not restricted");
+        check(Launch.pendingWakeRestricted(unlockedGuard, true),
+            "locked phone makes a pending wake prompt restricted");
+        WakeGuard.Session restrictedGuard = WakeGuard.begin(new WakeGuard.Facts(true,
+            WakeGuard.Speaker.MATCH, () -> false)).session();
+        check(Launch.pendingWakeRestricted(restrictedGuard, false),
+            "a restricted pending wake guard stays restricted");
+        check(Launch.pendingWakeRestricted(null, false),
+            "a missing pending wake guard fails closed");
     }
 
     static void profileNames() throws Exception {

@@ -557,6 +557,13 @@ final class SessionManager {
         return openNew(profileId);
     }
 
+    // At most one restricted command may own a fresh restricted runtime at a time.
+    private boolean hasActiveRestrictedWork() {
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && (r.unattached || r.hasRestrictedWork())) return true;
+        return false;
+    }
+
     // A restricted wake command gets a fresh engine with no saved session: no resume path,
     // no history request, no todo restore and no session file or last-session update.
     SessionRuntime openRestricted(String profileId) {
@@ -734,6 +741,10 @@ final class SessionManager {
         }
         if (app == null) {
             wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
+            return;
+        }
+        if (!WakeGuard.canStartRestricted(hasActiveRestrictedWork())) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.busy(guard));
             return;
         }
         SessionRuntime runtime = openRestricted(profileId);

@@ -93,6 +93,29 @@ final class SpeakerSegments {
     }
 
 
+    static float firstTimestamp(float[] timestamps) {
+        if (timestamps == null || timestamps.length == 0) return Float.NaN;
+        float first = timestamps[0];
+        return Float.isFinite(first) && first >= 0 ? first : Float.NaN;
+    }
+
+    static long keywordStartSample(long historyEndSample, long streamFedSamples, long resetFedSamples,
+            float firstTimestampSeconds) {
+        if (streamFedSamples <= 0 || resetFedSamples < 0 || resetFedSamples > streamFedSamples) return -1;
+        if (!Float.isFinite(firstTimestampSeconds) || firstTimestampSeconds < 0) return -1;
+        long sinceReset = streamFedSamples - resetFedSamples;
+        long tokenSamples = Math.round(firstTimestampSeconds * AudioFeatures.SAMPLE_RATE);
+        if (tokenSamples < 0 || tokenSamples > sinceReset) return -1;
+        long streamStart = historyEndSample - streamFedSamples;
+        return streamStart + resetFedSamples + tokenSamples;
+    }
+
+    static int captureFeed(int requested, int capacity, int used) {
+        if (requested <= 0 || capacity <= 0 || used >= capacity) return 0;
+        int room = capacity - Math.max(0, used);
+        return Math.min(requested, room);
+    }
+
     static float lastTimestamp(float[] timestamps) {
         if (timestamps == null || timestamps.length == 0) return Float.NaN;
         float last = timestamps[timestamps.length - 1];
@@ -102,7 +125,7 @@ final class SpeakerSegments {
     // Maps the last keyword-token timestamp (seconds since the KWS decoder reset) to a raw
     // sample position after the wake phrase. Stream audio is the contiguous suffix of the raw
     // history that was fed to the spotter. Returns -1 when the timestamp cannot be trusted;
-    // callers then fail closed rather than scoring wake audio as command audio.
+    // callers treat the boundary as unknown and verify the whole buffer from 0.
     static long keywordEndSample(long historyEndSample, long streamFedSamples, long resetFedSamples,
             float lastTimestampSeconds) {
         if (streamFedSamples <= 0 || resetFedSamples < 0 || resetFedSamples > streamFedSamples) return -1;
@@ -116,7 +139,7 @@ final class SpeakerSegments {
 
     static int commandStart(short[] buffered, long historyEndSample, long boundaryAbs) {
         if (buffered == null || buffered.length == 0) return 0;
-        if (boundaryAbs < 0) return buffered.length;
+        if (boundaryAbs < 0) return 0;
         long start = historyEndSample - buffered.length;
         long offset = boundaryAbs - start;
         if (offset <= 0) return 0;
@@ -126,9 +149,10 @@ final class SpeakerSegments {
 
     // Wake-phrase audio is only the prefix before the KWS keyword end boundary, so a
     // command spoken in the same breath cannot enter personalization templates. An unknown
-    // boundary leaves the snapshot intact; commandFact still rejects insufficient command speech.
+    // boundary leaves the snapshot intact; the command side then verifies everything from 0.
     static short[] wakeAudio(short[] recent, long historyEndSample, long boundaryAbs) {
         if (recent == null) return null;
+        if (boundaryAbs < 0) return Arrays.copyOf(recent, recent.length);
         return Arrays.copyOf(recent, commandStart(recent, historyEndSample, boundaryAbs));
     }
 

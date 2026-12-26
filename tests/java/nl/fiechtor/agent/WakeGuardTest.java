@@ -376,6 +376,19 @@ public class WakeGuardTest {
         check(after.session().restricted(), "explicit latch restricts the session");
     }
 
+    static void restrictedRuntimeBounds() {
+        check(WakeGuard.canStartRestricted(false), "no other restricted command allows a new one");
+        check(!WakeGuard.canStartRestricted(true), "an active restricted command refuses another");
+        check(WakeGuard.restrictedDeadlineExpired(true, false), "an unready restricted command expires at its deadline");
+        check(!WakeGuard.restrictedDeadlineExpired(true, true), "a ready runtime has not expired");
+        check(!WakeGuard.restrictedDeadlineExpired(false, false), "no restricted work does not expire");
+        WakeGuard.Decision busy = WakeGuard.busy(restricted(WakeGuard.Speaker.MATCH));
+        check(busy.refused() && "busy".equals(busy.code) && !busy.allowsLlm && !busy.recordsHistory && !busy.recordsJournal,
+            "busy refusal runs nothing and records nothing");
+        check(WakeGuard.BUSY_MESSAGE.equals(busy.message), "busy refusal has its short message");
+        check(WakeGuard.RESTRICTED_START_DEADLINE_MS > 0, "restricted startup deadline is positive");
+    }
+
     public static void main(String[] args) throws Exception {
         lockStates();
         speakers();
@@ -385,6 +398,7 @@ public class WakeGuardTest {
         timedPersistence();
         feedback();
         screenOffLatch();
+        restrictedRuntimeBounds();
         System.out.println("WakeGuardTest: " + checks + " checks passed.");
     }
 }

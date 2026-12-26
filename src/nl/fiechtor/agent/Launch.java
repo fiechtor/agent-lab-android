@@ -160,6 +160,12 @@ final class Launch {
         return closed || (!starting && !ready) ? WakeDelivery.FILL : WakeDelivery.SEND;
     }
 
+    // A pending wake prompt is restricted if its guard was restricted/latching or the phone
+    // is locked now; a missing guard fails closed. An unlocked pending wake stays unrestricted.
+    static boolean pendingWakeRestricted(WakeGuard.Session guard, boolean lockedNow) {
+        return guard == null || lockedNow || guard.restricted();
+    }
+
     static WakeGuard.Speaker wakeSpeaker(String raw) {
         if (WAKE_SPEAKER_MATCH.equals(raw)) return WakeGuard.Speaker.MATCH;
         if (WAKE_SPEAKER_NOT_TRAINED.equals(raw)) return WakeGuard.Speaker.NOT_TRAINED;
