@@ -193,6 +193,9 @@ public class DecisionsTest {
                 answer = "{\"error\":{\"code\":401,\"message\":\"bad key sk-secret-123\"}}";
             } else if (path.equals("/garbage/decisions")) {
                 answer = "not json";
+            } else if (path.equals("/html/decisions")) {
+                status = 502;
+                answer = "<html><body><h1>502 Bad Gateway</h1><p>" + "x".repeat(500) + "</p></body></html>";
             } else if (path.equals("/noanswers/decisions")) {
                 answer = "{\"model\":\"m\"}";
             } else if (path.equals("/badanswer/decisions")) {
@@ -242,6 +245,12 @@ public class DecisionsTest {
             check(!garbage.ok(), "non-JSON is an error");
             equal(200, garbage.status, "malformed body keeps status");
             check(garbage.error.contains("did not answer with JSON"), "says the body is not JSON: " + garbage.error);
+
+            DecisionsClient.Reply html = new DecisionsClient(base + "/html", "k").ask("m", "s", questions());
+            check(!html.ok(), "HTTP 502 HTML page is an error");
+            check(html.error.contains("502") && html.error.contains("Bad Gateway"), "HTML error keeps readable text: " + html.error);
+            check(!html.error.contains("<") && !html.error.contains(">"), "HTML tags are stripped from error: " + html.error);
+            check(html.error.length() < 260, "cleaned HTML error stays short: " + html.error.length());
 
             DecisionsClient.Reply noAnswers = new DecisionsClient(base + "/noanswers", "k").ask("m", "s", questions());
             check(!noAnswers.ok() && noAnswers.error.contains("no answers"), "missing answers is an error: " + noAnswers.error);

@@ -119,6 +119,10 @@ final class DecisionsClient {
             return failure("Timed out.", 0);
         } catch (IOException e) {
             String message = e.getMessage();
+            String lower = (e.getClass().getName() + " " + (message == null ? "" : message)).toLowerCase(Locale.ROOT);
+            if (lower.contains("certificate") || lower.contains("certpath") || lower.contains("sslhandshake")
+                || lower.contains("trust anchor") || lower.contains("pkix"))
+                return failure("The provider could not be reached: TLS/certificate error.", 0);
             return failure(message == null || message.trim().isEmpty()
                 ? "The provider could not be reached." : "The provider could not be reached: " + clean(message), 0);
         } catch (RuntimeException e) {
@@ -135,10 +139,24 @@ final class DecisionsClient {
     private String httpError(int status, String text) {
         Map<String,Object> body = Json.object(text);
         String detail = body == null ? null : errorInBody(body);
-        if (detail == null) detail = text;
+        if (detail == null) detail = stripHtml(text);
         detail = clean(detail);
-        if (detail.length() > 300) detail = detail.substring(0, 300) + "…";
+        if (detail.length() > 200) detail = detail.substring(0, 200) + "…";
         return detail.isEmpty() ? "HTTP " + status + "." : "HTTP " + status + ": " + detail;
+    }
+
+    // Server error pages should not reach the status line as raw markup.
+    private static String stripHtml(String text) {
+        if (text == null) return "";
+        String s = text;
+        if (s.contains("<")) {
+            s = s.replaceAll("(?is)<(script|style)[^>]*>.*?</\\1>", " ");
+            s = s.replaceAll("(?s)<!--.*?-->", " ");
+            s = s.replaceAll("(?s)<[^>]+>", " ");
+            s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
+                .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+        }
+        return s.replaceAll("\\s+", " ").trim();
     }
 
     private static String errorInBody(Map<String,Object> body) {

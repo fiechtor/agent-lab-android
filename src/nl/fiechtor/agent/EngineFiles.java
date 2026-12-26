@@ -4,6 +4,7 @@ import java.util.*;
 
 // Pure-Java generator for the engine's per-start config files.
 final class EngineFiles {
+    // Custom (OpenAI-compatible) providers only. A built-in provider uses the engine's own catalog.
     static String modelsJson(String preset, String base, String model, String openCodeSession, String thinking) {
         StringBuilder b = new StringBuilder();
         b.append("{\n  \"providers\": {\n    \"lab\": {\n");
@@ -11,13 +12,12 @@ final class EngineFiles {
         b.append("      \"api\": \"openai-completions\",\n");
         b.append("      \"apiKey\": \"$AGENT_LAB_KEY\",\n");
         b.append("      \"authHeader\": true,\n");
-        if ("OpenCode Go".equals(preset) && openCodeSession != null && !openCodeSession.isEmpty())
+        if (openCodeSession != null && !openCodeSession.isEmpty())
             b.append("      \"headers\": {\"x-opencode-session\": ").append(quote(openCodeSession)).append("},\n");
         b.append("      \"models\": [{\"id\": ").append(quote(model)).append(", \"name\": ").append(quote(model));
-        // Only a reasoning model gets a reasoning field, so "off" leaves it unmarked: marked, OpenRouter
-        // is sent effort "none". The map stops the engine from clamping xhigh and max to high.
-        if (!"off".equals(Store.normalizeThinking(thinking)))
-            b.append(", \"reasoning\": true, \"thinkingLevelMap\": {\"xhigh\": \"xhigh\", \"max\": \"max\"}");
+        // Thinking off sends the provider's off value explicitly ("none"), including on Custom
+        // endpoints; the map keeps xhigh and max from being clamped to high.
+        b.append(", \"reasoning\": true, \"thinkingLevelMap\": {\"off\": \"none\", \"xhigh\": \"xhigh\", \"max\": \"max\"}");
         b.append("}]\n");
         b.append("    }\n  }\n}");
         return b.toString();
