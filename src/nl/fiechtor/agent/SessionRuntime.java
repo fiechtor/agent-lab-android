@@ -745,6 +745,7 @@ final class SessionRuntime {
         e.id = "timed-" + UUID.randomUUID().toString();
         e.profileId = profile.id; e.profileName = profile.name == null ? "" : profile.name;
         e.sessionPath = sessionPath == null ? "" : sessionPath;
+        e.sessionId = sessionId == null ? "" : sessionId;
         e.utterance = utterance == null ? "" : utterance;
         e.serverId = server.id; e.serverRevision = server.urlRevision;
         e.tool = prepared.call.tool; e.engineTool = prepared.engineTool;

@@ -90,6 +90,13 @@ public class TimedCommandsTest {
         List<TimedCommands.Result> taken = reloaded.takeResults("p2", "/sessions/b");
         equal(1, taken.size(), "result taken for matching session");
         check(new TimedCommands(file).results().isEmpty(), "taken result persisted away");
+
+        TimedCommands.Entry byId = entry("e3", "p2", "/sessions/other", 6000);
+        byId.sessionId = "session-7";
+        reloaded.add(byId);
+        reloaded.complete("e3", TimedCommands.result(byId, ChatModel.State.DONE.name(), "ok", 7000));
+        equal(1, reloaded.takeResults("p2", "/different", "session-7").size(), "result matches by session id");
+        check(new TimedCommands(file).results().isEmpty(), "session-id match persisted away");
         Files.delete(dir);
     }
 

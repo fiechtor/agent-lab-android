@@ -21,7 +21,7 @@ final class TimedCommands {
     static final class Entry {
         String id = "";
         String profileId = "", profileName = "";
-        String sessionPath = "";
+        String sessionPath = "", sessionId = "";
         String utterance = "";
         String serverId = "";
         int serverRevision;
@@ -37,7 +37,7 @@ final class TimedCommands {
         Entry copy() {
             Entry e = new Entry();
             e.id = id; e.profileId = profileId; e.profileName = profileName; e.sessionPath = sessionPath;
-            e.utterance = utterance; e.serverId = serverId; e.serverRevision = serverRevision;
+            e.sessionId = sessionId; e.utterance = utterance; e.serverId = serverId; e.serverRevision = serverRevision;
             e.tool = tool; e.engineTool = engineTool;
             e.args = copyMap(args);
             e.canonical = new LinkedHashMap<>(canonical);
@@ -50,7 +50,7 @@ final class TimedCommands {
     static final class Result {
         String id = "";
         String profileId = "", profileName = "";
-        String sessionPath = "";
+        String sessionPath = "", sessionId = "";
         String utterance = "";
         String tool = "", engineTool = "";
         Map<String,Object> args = new LinkedHashMap<>();
@@ -63,7 +63,7 @@ final class TimedCommands {
         Result copy() {
             Result r = new Result();
             r.id = id; r.profileId = profileId; r.profileName = profileName; r.sessionPath = sessionPath;
-            r.utterance = utterance; r.tool = tool; r.engineTool = engineTool;
+            r.sessionId = sessionId; r.utterance = utterance; r.tool = tool; r.engineTool = engineTool;
             r.args = copyMap(args);
             r.canonical = new LinkedHashMap<>(canonical);
             r.display = new LinkedHashMap<>(display);
@@ -209,13 +209,19 @@ final class TimedCommands {
     }
 
     synchronized List<Result> takeResults(String profileId, String sessionPath) throws IOException {
+        return takeResults(profileId, sessionPath, "");
+    }
+
+    synchronized List<Result> takeResults(String profileId, String sessionPath, String sessionId) throws IOException {
         String path = sessionPath == null ? "" : sessionPath;
+        String sid = sessionId == null ? "" : sessionId;
         ArrayList<Result> taken = new ArrayList<>();
         Iterator<Result> it = results.iterator();
         while (it.hasNext()) {
             Result r = it.next();
             String rp = r.sessionPath == null ? "" : r.sessionPath;
-            if (Objects.equals(profileId, r.profileId) && path.equals(rp)) {
+            boolean sameSession = !sid.isEmpty() && sid.equals(r.sessionId);
+            if (Objects.equals(profileId, r.profileId) && (path.equals(rp) || sameSession)) {
                 taken.add(r.copy());
                 it.remove();
             }
@@ -257,6 +263,7 @@ final class TimedCommands {
         Result r = new Result();
         r.id = e.id == null || e.id.isEmpty() ? UUID.randomUUID().toString() : e.id;
         r.profileId = e.profileId; r.profileName = e.profileName; r.sessionPath = e.sessionPath;
+        r.sessionId = e.sessionId;
         r.utterance = e.utterance; r.tool = e.tool; r.engineTool = e.engineTool;
         r.args = copyMap(e.args);
         r.canonical = new LinkedHashMap<>(e.canonical);
@@ -316,6 +323,7 @@ final class TimedCommands {
         m.put("profileId", e.profileId);
         m.put("profileName", e.profileName);
         m.put("sessionPath", e.sessionPath);
+        m.put("sessionId", e.sessionId);
         m.put("utterance", e.utterance);
         m.put("serverId", e.serverId);
         m.put("serverRevision", e.serverRevision);
@@ -336,6 +344,7 @@ final class TimedCommands {
         m.put("profileId", r.profileId);
         m.put("profileName", r.profileName);
         m.put("sessionPath", r.sessionPath);
+        m.put("sessionId", r.sessionId);
         m.put("utterance", r.utterance);
         m.put("tool", r.tool);
         m.put("engineTool", r.engineTool);
@@ -358,6 +367,7 @@ final class TimedCommands {
         e.profileId = str(m.get("profileId"));
         e.profileName = str(m.get("profileName"));
         e.sessionPath = str(m.get("sessionPath"));
+        e.sessionId = str(m.get("sessionId"));
         e.utterance = str(m.get("utterance"));
         e.serverId = str(m.get("serverId"));
         e.serverRevision = (int) num(m.get("serverRevision"), 0);
@@ -381,6 +391,7 @@ final class TimedCommands {
         r.profileId = str(m.get("profileId"));
         r.profileName = str(m.get("profileName"));
         r.sessionPath = str(m.get("sessionPath"));
+        r.sessionId = str(m.get("sessionId"));
         r.utterance = str(m.get("utterance"));
         r.tool = str(m.get("tool"));
         r.engineTool = str(m.get("engineTool"));

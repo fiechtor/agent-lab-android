@@ -216,7 +216,7 @@ final class SessionManager {
     void deliverTimedResults(SessionRuntime runtime) {
         if (runtime == null || runtime.closed || !runtime.ready || !runtime.historyLoaded || timed == null) return;
         List<TimedCommands.Result> results;
-        try { results = timed.takeResults(runtime.profileId, runtime.sessionPath); }
+        try { results = timed.takeResults(runtime.profileId, runtime.sessionPath, runtime.sessionId); }
         catch (IOException e) { return; }
         for (TimedCommands.Result result : results) runtime.appendTimedResult(result);
     }
