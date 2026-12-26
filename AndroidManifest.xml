@@ -40,7 +40,7 @@
     <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
   </queries>
   <application android:label="Agent Lab" android:icon="@drawable/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:extractNativeLibs="true" android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true">
-    <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize" android:launchMode="singleTask">
+    <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|uiMode|fontScale" android:windowSoftInputMode="adjustResize" android:launchMode="singleTask">
       <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
       <intent-filter>
         <action android:name="nl.fiechtor.agent.action.LAUNCH_PROFILE"/>

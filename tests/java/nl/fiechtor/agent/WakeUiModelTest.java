@@ -70,6 +70,14 @@ public class WakeUiModelTest {
         w.profileId = "gone";
         equal(WakeStore.PROFILE_MISSING, WakeUiModel.profileLabel(store, w), "missing profile label");
         check(WakeUiModel.wordSubtitle(store, w).contains(WakeStore.PROFILE_MISSING), "missing profile subtitle");
+        WakeStore.WakeWord blank = new WakeStore.WakeWord("blank");
+        blank.phrase = null;
+        equal("Unnamed wake word", WakeUiModel.wakePhraseLabel(blank), "null phrase label");
+        blank.phrase = "   ";
+        equal("Unnamed wake word", WakeUiModel.wakePhraseLabel(blank), "blank phrase label");
+        equal("hey computer", WakeUiModel.wakePhraseLabel(word()), "normal phrase label");
+        equal("Unnamed wake word", WakeUiModel.wakePhraseLabel(null), "null word label");
+        check(WakeUiModel.speakerDescription(WakeStore.SPEAKER_OWNER).contains("finished voice profile"), "owner description needs voice profile");
 
         check(WakeUiModel.personalizationSummary(null).contains("no examples"), "empty personalization summary");
         check(WakeUiModel.averageLatencyNote(null).contains("not measured yet"), "missing latency explained");
@@ -80,9 +88,21 @@ public class WakeUiModelTest {
         equal(WakeUiModel.VOICE_PROMPTS[2], WakeUiModel.voicePrompt(7), "last voice prompt clamped");
         equal("Record sample 2 of 3", WakeUiModel.voiceSampleButton(1), "voice sample button");
         equal("Record sample 3 of 3", WakeUiModel.voiceSampleButton(3), "voice sample button capped");
-        check(WakeUiModel.TRAINING_ADVICE.contains("advised") && WakeUiModel.TRAINING_ADVICE.contains("locked phone") && WakeUiModel.TRAINING_ADVICE.contains("must match"), "voice training advice explains locked phone risk");
+        check(WakeUiModel.TRAINING_ADVICE.contains("advised") && WakeUiModel.TRAINING_ADVICE.contains("locked phone")
+            && WakeUiModel.TRAINING_ADVICE.contains("Enrolled owner wake words are refused without a finished voice profile")
+            && WakeUiModel.TRAINING_ADVICE.contains("Anyone wake words") && WakeUiModel.TRAINING_ADVICE.contains("must match"), "voice training advice explains owner-only refusal and Anyone risk");
         check(WakeUiModel.LOCKED_PHONE_NOTE.contains("Route simple commands") && WakeUiModel.LOCKED_PHONE_NOTE.contains("Ask tools are refused"), "locked phone note");
         check(WakeUiModel.MIGRATION_NOTE.contains("cannot be imported") && WakeUiModel.MIGRATION_NOTE.contains("Uninstall or stop"), "migration note");
+        check(WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION.contains("approximate") && WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION.contains("Precise") && WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION.contains("settings"), "approximate location text links settings");
+        equal(WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION, WakeUiModel.wifiConditionNote(false, true, true, false), "wifi note approximate only");
+        equal(WakeUiModel.PRECISE_LOCATION_DENIED_EXPLANATION, WakeUiModel.wifiConditionNote(false, false, true, true), "wifi note precise denied");
+        check(WakeUiModel.wifiConditionNote(true, false, false, false).contains("location services are off"), "wifi note services off");
+        check(WakeUiModel.wifiConditionNote(true, false, true, false).contains("precise location permission"), "wifi note precise granted");
+        check(WakeUiModel.permanentDenialMessage(new String[]{"android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"})
+            .contains("Microphone, Notifications") && WakeUiModel.permanentDenialMessage(new String[]{"android.permission.RECORD_AUDIO"}).contains("app settings"), "permanent denial message");
+        check(WakeUiModel.permanentDenialMessage(new String[]{"android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"})
+            .contains("Precise location, Approximate location"), "permanent denial location labels deduplicated");
 
         String[] perms = {"android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS",
             "android.permission.BLUETOOTH_CONNECT", "android.permission.ACCESS_FINE_LOCATION"};

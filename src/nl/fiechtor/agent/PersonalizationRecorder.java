@@ -9,9 +9,11 @@ import java.util.Arrays;
 // discarded by the caller.
 final class PersonalizationRecorder {
     static final int MAX_MS = 5000, TRAILING_SILENCE_MS = 700;
-    volatile boolean active, speech;
+    volatile boolean active, speech, cancelled;
     volatile int elapsedMs;
     volatile float level;
+
+    void cancel() { cancelled = true; }
 
     short[] record() throws IOException {
         int rate = AudioFeatures.SAMPLE_RATE;
@@ -26,6 +28,7 @@ final class PersonalizationRecorder {
         active = true; speech = false; elapsedMs = 0; level = 0;
         boolean marked = false;
         try {
+            if (cancelled) return new short[0];
             AppAudio.recording(true);
             marked = true;
             audio = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, rate,
@@ -33,8 +36,9 @@ final class PersonalizationRecorder {
             if (audio.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("Cannot initialize microphone");
             audio.startRecording();
             if (audio.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) throw new IOException("Cannot start microphone");
-            while (read < maxSamples) {
+            while (read < maxSamples && !cancelled) {
                 int n = audio.read(buffer, read, Math.min(512, maxSamples - read));
+                if (cancelled) break;
                 if (n < 0) throw new IOException("Microphone read error: " + n);
                 if (n == 0) continue;
                 double sum = 0;

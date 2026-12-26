@@ -28,14 +28,16 @@
   more permissive keyword candidate threshold and DTW verifier; template-only
   fallback is measured in held-out evaluation. The eval result card shows
   baseline/candidate/verifier/template stages and the aggregate table compares
-  counts for same/different speaker; average latency is shown only if supplied
-  by the evaluation controller.
+  counts for same/different speaker; the result card shows measured
+  verify/template timings and the aggregate line shows average verify/template
+  latency once measured (otherwise it says not measured yet).
 - Voice training records three guided owner samples with a meter and status,
   can be reset/deleted, and tests similarity against the profile threshold with
-  accept/reject counts. It is advised because without a finished profile wake
-  commands run for any voice while restricted; with it owner-only wake words
-  must match the enrolled voice. Speaker matching is a convenience filter, not
-  authentication.
+  accept/reject counts. It is advised because Enrolled owner wake words are
+  refused without a finished voice profile; for Anyone wake words, without a
+  finished profile restricted wake commands can run for any voice, while with a
+  finished profile the voice must match the enrolled voice. Speaker matching is
+  a convenience filter, not authentication.
 
 ## Diagnostics
 

@@ -26,6 +26,11 @@ final class WakePersonalization {
     boolean speech() { PersonalizationRecorder r = recorder; return r != null && r.speech; }
     float level() { PersonalizationRecorder r = recorder; return r == null ? 0 : r.level; }
 
+    void cancel() {
+        PersonalizationRecorder active = recorder;
+        if (active != null) active.cancel();
+    }
+
     WakeEvalStats evalStats() { synchronized (lock) { return eval.copy(); } }
     String evalJson() { synchronized (lock) { return eval.json(); } }
     String lastResultJson() { synchronized (lock) { return lastResult == null ? "null" : Grants.canonical(lastResult); } }
@@ -48,11 +53,13 @@ final class WakePersonalization {
             String result;
             try {
                 short[] pcm = activeRecorder.record();
-                if (!activeRecorder.speech) result = "No speech detected — tap record and speak clearly.";
+                if (activeRecorder.cancelled) result = "Recording cancelled.";
+                else if (!activeRecorder.speech) result = "No speech detected — tap record and speak clearly.";
                 else {
                     WakeStore store = WakeControl.loadStore(app);
-                    String error = store.addPersonalization(wakeWordId, positive, pcm);
-                    if (error == null) {
+                    String error = activeRecorder.cancelled ? null : store.addPersonalization(wakeWordId, positive, pcm);
+                    if (activeRecorder.cancelled) result = "Recording cancelled.";
+                    else if (error == null) {
                         WakeStore.Personalization profile = store.personalization(wakeWordId);
                         int count = profile == null ? 0 : (positive ? profile.positives.size() : profile.negatives.size());
                         synchronized (lock) { eval.reset(); lastResult = null; }
@@ -62,7 +69,8 @@ final class WakePersonalization {
                 }
                 pcm = null;
             } catch (Throwable e) {
-                result = e.getMessage() == null ? "Recording failed" : e.getMessage();
+                result = activeRecorder.cancelled ? "Recording cancelled."
+                    : e.getMessage() == null ? "Recording failed" : e.getMessage();
             }
             synchronized (lock) { busy = false; recorder = null; message = result; }
         }, "wake-personalization-record").start();
@@ -78,11 +86,14 @@ final class WakePersonalization {
             String result;
             try {
                 short[] pcm = activeRecorder.record();
-                if (!activeRecorder.speech) result = "No speech detected — try again.";
+                if (activeRecorder.cancelled) result = "Recording cancelled.";
+                else if (!activeRecorder.speech) result = "No speech detected — try again.";
+                else if (activeRecorder.cancelled) result = "Recording cancelled.";
                 else result = evaluate(wakeWordId, actualPositive, speaker, pcm);
                 pcm = null;
             } catch (Throwable e) {
-                result = e.getMessage() == null ? "Evaluation failed" : e.getMessage();
+                result = activeRecorder.cancelled ? "Recording cancelled."
+                    : e.getMessage() == null ? "Evaluation failed" : e.getMessage();
             }
             synchronized (lock) { busy = false; recorder = null; message = result; }
         }, "wake-personalization-eval").start();

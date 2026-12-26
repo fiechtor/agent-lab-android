@@ -35,6 +35,9 @@ final class WakeUi {
     private int pollToken;
     private Runnable pollTask;
     private Runnable pendingPermissionAction;
+    private String[] pendingPermissions;
+    private final Set<String> permanentlyDeniedPermissions = new HashSet<>();
+    private Runnable refreshListeningUi;
     private String currentPage = "";
 
     // Main Wake words section status views.
@@ -102,18 +105,74 @@ final class WakeUi {
         pollTask = null;
     }
 
-    void onPause() { stopPolling(); }
+    void onPause() {
+        stopPolling();
+        if (personalization != null) personalization.cancel();
+        if (speaker != null) speaker.cancel();
+    }
 
     void onResume() {
-        if ("diagnostics".equals(currentPage)) refreshDiagnostics();
-        if ("voice".equals(currentPage)) { ensureControllers(); refreshVoice(); }
-        if ("editor".equals(currentPage)) { ensureControllers(); refreshPersonalization(); }
-        refreshWakeStatus();
+        if ("listening".equals(currentPage)) refreshListening();
+        if ("diagnostics".equals(currentPage)) { refreshDiagnostics(); startPolling(this::refreshDiagnostics); }
+        if ("voice".equals(currentPage)) { ensureControllers(); refreshVoice(); startPolling(this::refreshVoice); }
+        if ("editor".equals(currentPage)) { ensureControllers(); refreshPersonalization(); startPolling(this::refreshPersonalization); }
+        if ("settings".equals(currentPage)) { refreshWakeStatus(); startPolling(this::refreshWakeStatus); }
+        else refreshWakeStatus();
     }
 
     void destroy() {
         stopPolling();
-        if (speaker != null) try { speaker.close(); } catch (RuntimeException ignored) {}
+        refreshListeningUi = null;
+        pendingPermissionAction = null;
+        pendingPermissions = null;
+        if (personalization != null) personalization.cancel();
+        if (speaker != null) {
+            speaker.cancel();
+            try { speaker.close(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void refreshListening() {
+        if ("listening".equals(currentPage) && refreshListeningUi != null) refreshListeningUi.run();
+    }
+
+    private void refreshCurrentPage() {
+        if ("listening".equals(currentPage)) refreshListening();
+        else if ("voice".equals(currentPage)) { ensureControllers(); refreshVoice(); }
+        else if ("editor".equals(currentPage)) { ensureControllers(); refreshPersonalization(); }
+        else if ("diagnostics".equals(currentPage)) refreshDiagnostics();
+        else refreshWakeStatus();
+    }
+
+    private void openAppSettings() {
+        try {
+            app.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:" + app.getPackageName())));
+        } catch (RuntimeException e) { app.toast("Settings could not be opened."); }
+    }
+
+    private void openLocationSettings() {
+        try { app.startActivity(WakeControl.locationSettingsIntent()); }
+        catch (RuntimeException e) { app.toast("Settings could not be opened."); }
+    }
+
+    private void openOverlaySettings() {
+        try { app.startActivity(WakeControl.overlayIntent(app)); }
+        catch (RuntimeException e) { app.toast("Settings could not be opened."); }
+    }
+
+    private void showPreciseLocationSettingsDialog() {
+        new AlertDialog.Builder(app).setTitle("Precise location needed")
+            .setMessage(WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open settings", (d, w) -> openAppSettings()).show();
+    }
+
+    private void showPermanentDenialDialog(String[] permissions) {
+        new AlertDialog.Builder(app).setTitle("Permission needed")
+            .setMessage(WakeUiModel.permanentDenialMessage(permissions))
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open settings", (d, w) -> openAppSettings()).show();
     }
 
     boolean onBackPressed() {
@@ -218,6 +277,11 @@ final class WakeUi {
             return;
         }
         if (s.wifi && !has(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            if (has(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    || permanentlyDeniedPermissions.contains(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                showPreciseLocationSettingsDialog();
+                return;
+            }
             askPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
                 "Precise location", WakeUiModel.LOCATION_EXPLANATION, this::continueStart);
             return;
@@ -240,14 +304,23 @@ final class WakeUi {
     private void askPermissions(String[] permissions, String title, String explanation, Runnable after) {
         boolean granted = true;
         for (String p : permissions) if (!has(p)) granted = false;
-        if (granted) { after.run(); return; }
+        if (granted) {
+            pendingPermissionAction = null;
+            pendingPermissions = null;
+            after.run();
+            return;
+        }
         pendingPermissionAction = after;
+        pendingPermissions = permissions;
         new AlertDialog.Builder(app).setTitle(title)
             .setMessage(explanation)
-            .setNegativeButton("Not now", (d, w) -> pendingPermissionAction = null)
+            .setNegativeButton("Not now", (d, w) -> { pendingPermissionAction = null; pendingPermissions = null; })
             .setPositiveButton("Continue", (d, w) -> {
                 try { app.requestPermissions(permissions, REQ_PERMISSION); }
-                catch (RuntimeException e) { pendingPermissionAction = null; app.toast("Permission request failed."); }
+                catch (RuntimeException e) {
+                    pendingPermissionAction = null; pendingPermissions = null;
+                    app.toast("Permission request failed.");
+                }
             }).show();
     }
 
@@ -260,14 +333,41 @@ final class WakeUi {
     boolean onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode != REQ_PERMISSION) return false;
         Runnable next = pendingPermissionAction;
+        String[] pending = pendingPermissions;
         pendingPermissionAction = null;
-        if (allGranted(grantResults)) {
-            if (next != null) next.run();
-            else refreshWakeStatus();
-        } else {
-            app.toast("Permission is required for that wake feature.");
-            refreshWakeStatus();
+        pendingPermissions = null;
+        String[] requested = permissions != null && permissions.length > 0 ? permissions : pending;
+        if (requested == null || requested.length == 0 || grantResults == null || grantResults.length == 0) {
+            refreshCurrentPage();
+            return true;
         }
+        if (allGranted(grantResults)) {
+            for (String p : requested) permanentlyDeniedPermissions.remove(p);
+            if (next != null) next.run();
+            refreshCurrentPage();
+            return true;
+        }
+        boolean permanent = false;
+        for (int i = 0; i < requested.length; i++) {
+            String permission = requested[i];
+            if (permission == null) continue;
+            if (i < grantResults.length && grantResults[i] == PackageManager.PERMISSION_GRANTED) {
+                permanentlyDeniedPermissions.remove(permission);
+            } else if (!app.shouldShowRequestPermissionRationale(permission)) {
+                permanentlyDeniedPermissions.add(permission);
+                permanent = true;
+            } else {
+                permanentlyDeniedPermissions.remove(permission);
+            }
+        }
+        boolean requestedPrecise = false;
+        for (String permission : requested) if (Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)) requestedPrecise = true;
+        boolean approximateOnly = requestedPrecise
+            && has(Manifest.permission.ACCESS_COARSE_LOCATION) && !has(Manifest.permission.ACCESS_FINE_LOCATION);
+        refreshCurrentPage();
+        if (approximateOnly) showPreciseLocationSettingsDialog();
+        else if (permanent) showPermanentDenialDialog(requested);
+        else app.toast("Permission is required for that wake feature.");
         return true;
     }
 
@@ -706,11 +806,15 @@ final class WakeUi {
         form.addView(useCurrent[0]); app.space(form, 4);
         final Runnable refreshWifiUi = () -> {
             boolean on = wifi.isChecked();
-            ssid.setEnabled(editable && on);
-            useCurrent[0].setEnabled(editable && on && ContextMonitor.wifiAllowed(app) && ContextMonitor.locationOn(app));
+            boolean editableNow = !running();
+            boolean precise = has(Manifest.permission.ACCESS_FINE_LOCATION);
+            boolean approximate = !precise && has(Manifest.permission.ACCESS_COARSE_LOCATION);
+            boolean locationServicesOn = ContextMonitor.locationOn(app);
+            ssid.setEnabled(editableNow && on);
+            useCurrent[0].setEnabled(editableNow && on && precise && locationServicesOn);
             useCurrent[0].setAlpha(on ? 1f : .5f);
-            wifiNote.setText(on ? "Android treats Wi-Fi network names as location, so precise location permission and location services are required. The current network name can be used without scanning."
-                : "");
+            wifiNote.setText(on ? WakeUiModel.wifiConditionNote(precise, approximate, locationServicesOn,
+                permanentlyDeniedPermissions.contains(Manifest.permission.ACCESS_FINE_LOCATION)) : "");
             wifiNote.setVisibility(on ? View.VISIBLE : View.GONE);
         };
         wifi.setOnCheckedChangeListener((v, on) -> { draft.wifi = on; refreshWifiUi.run(); });
@@ -820,40 +924,103 @@ final class WakeUi {
         form.addView(app.text("Permissions & access", 18, app.WHITE, true)); app.space(form, 6);
         form.addView(app.text("Each permission is requested only after you read why Android needs it. Bluetooth and Wi-Fi permissions are needed only when those listening conditions are on.", 12, app.MUTED, false));
         app.space(form, 8);
-        permissionCard(form, "Microphone", WakeUiModel.MIC_EXPLANATION, has(Manifest.permission.RECORD_AUDIO), () ->
-            askPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, "Microphone", WakeUiModel.MIC_EXPLANATION, this::showListening));
-        permissionCard(form, "Notifications", WakeUiModel.NOTIFICATION_EXPLANATION,
-            Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS), () ->
-            askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, "Notifications",
-                WakeUiModel.NOTIFICATION_EXPLANATION, this::showListening));
-        if (Build.VERSION.SDK_INT >= 31) {
-            permissionCard(form, "Nearby devices", WakeUiModel.BLUETOOTH_EXPLANATION
-                    + " Needed only when the Bluetooth condition is on.",
-                has(Manifest.permission.BLUETOOTH_CONNECT), () ->
-                askPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, "Nearby devices",
-                    WakeUiModel.BLUETOOTH_EXPLANATION, this::showListening));
-        }
-        permissionCard(form, "Precise location", WakeUiModel.LOCATION_EXPLANATION
-                + " Needed only when the Wi-Fi condition is on.",
-            has(Manifest.permission.ACCESS_FINE_LOCATION), () ->
-            askPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION},
-                "Precise location", WakeUiModel.LOCATION_EXPLANATION, this::showListening));
-        permissionCard(form, "Location services", WakeUiModel.LOCATION_SERVICES_EXPLANATION
-                + " Needed only when the Wi-Fi condition is on.",
-            ContextMonitor.locationOn(app), () -> new AlertDialog.Builder(app)
-            .setTitle("Location services").setMessage(WakeUiModel.LOCATION_SERVICES_EXPLANATION)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open settings", (d, w) -> app.startActivity(WakeControl.locationSettingsIntent())).show());
-        permissionCard(form, "Display over other apps", WakeUiModel.OVERLAY_EXPLANATION,
-            !WakeControl.needsOverlay(app), () -> new AlertDialog.Builder(app)
-            .setTitle("Display over other apps").setMessage(WakeUiModel.OVERLAY_EXPLANATION)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open settings", (d, w) -> {
-                try { app.startActivity(WakeControl.overlayIntent(app)); }
-                catch (RuntimeException e) { app.toast("Settings could not be opened."); }
-            }).show());
+        final PermissionCard micCard = permissionCard(form, "Microphone", WakeUiModel.MIC_EXPLANATION);
+        final PermissionCard notificationsCard = permissionCard(form, "Notifications", WakeUiModel.NOTIFICATION_EXPLANATION);
+        final PermissionCard nearbyCard = Build.VERSION.SDK_INT >= 31
+            ? permissionCard(form, "Nearby devices", WakeUiModel.BLUETOOTH_EXPLANATION) : null;
+        final PermissionCard locationCard = permissionCard(form, "Precise location", WakeUiModel.LOCATION_EXPLANATION);
+        final PermissionCard locationServicesCard = permissionCard(form, "Location services", WakeUiModel.LOCATION_SERVICES_EXPLANATION);
+        final PermissionCard overlayCard = permissionCard(form, "Display over other apps", WakeUiModel.OVERLAY_EXPLANATION);
         app.space(form, 10);
         form.addView(app.text("Android can still block background launches. If a wake launch is blocked, the app shows a detection notification you can tap.", 12, app.MUTED, false));
+
+        refreshListeningUi = () -> {
+            if (app.isDestroyed()) return;
+            boolean editableNow = !running();
+            if (has(Manifest.permission.RECORD_AUDIO))
+                permanentlyDeniedPermissions.remove(Manifest.permission.RECORD_AUDIO);
+            if (Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS))
+                permanentlyDeniedPermissions.remove(Manifest.permission.POST_NOTIFICATIONS);
+            if (Build.VERSION.SDK_INT < 31 || has(Manifest.permission.BLUETOOTH_CONNECT))
+                permanentlyDeniedPermissions.remove(Manifest.permission.BLUETOOTH_CONNECT);
+            if (has(Manifest.permission.ACCESS_FINE_LOCATION))
+                permanentlyDeniedPermissions.remove(Manifest.permission.ACCESS_FINE_LOCATION);
+            refreshDeviceUi.run();
+            deviceButton[0].setEnabled(editableNow);
+            refreshWifiUi.run();
+
+            boolean micGranted = has(Manifest.permission.RECORD_AUDIO);
+            boolean micDenied = permanentlyDeniedPermissions.contains(Manifest.permission.RECORD_AUDIO);
+            Runnable micAction;
+            if (micGranted || micDenied) micAction = this::openAppSettings;
+            else micAction = () -> askPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, "Microphone",
+                WakeUiModel.MIC_EXPLANATION, this::refreshListening);
+            micCard.update(micGranted ? "Allowed" : micDenied ? "Denied" : "Needed",
+                micGranted ? app.GREEN : micDenied ? app.RED : app.AMBER,
+                WakeUiModel.MIC_EXPLANATION,
+                micGranted ? "Manage" : micDenied ? "Open settings" : "Allow", editableNow, micAction);
+
+            boolean notifGranted = Build.VERSION.SDK_INT < 33 || has(Manifest.permission.POST_NOTIFICATIONS);
+            boolean notifDenied = permanentlyDeniedPermissions.contains(Manifest.permission.POST_NOTIFICATIONS);
+            Runnable notifAction;
+            if (notifGranted || notifDenied) notifAction = this::openAppSettings;
+            else notifAction = () -> askPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, "Notifications",
+                WakeUiModel.NOTIFICATION_EXPLANATION, this::refreshListening);
+            notificationsCard.update(notifGranted ? "Allowed" : notifDenied ? "Denied" : "Needed",
+                notifGranted ? app.GREEN : notifDenied ? app.RED : app.AMBER,
+                WakeUiModel.NOTIFICATION_EXPLANATION,
+                notifGranted ? "Manage" : notifDenied ? "Open settings" : "Allow", editableNow, notifAction);
+
+            if (nearbyCard != null) {
+                boolean btGranted = ContextMonitor.bluetoothAllowed(app);
+                boolean btDenied = permanentlyDeniedPermissions.contains(Manifest.permission.BLUETOOTH_CONNECT);
+                Runnable btAction;
+                if (btGranted || btDenied) btAction = this::openAppSettings;
+                else btAction = () -> askPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, "Nearby devices",
+                    WakeUiModel.BLUETOOTH_EXPLANATION, this::refreshListening);
+                nearbyCard.update(btGranted ? "Allowed" : btDenied ? "Denied" : "Needed",
+                    btGranted ? app.GREEN : btDenied ? app.RED : app.AMBER,
+                    WakeUiModel.BLUETOOTH_EXPLANATION + " Needed only when the Bluetooth condition is on.",
+                    btGranted ? "Manage" : btDenied ? "Open settings" : "Allow", editableNow, btAction);
+            }
+
+            boolean precise = has(Manifest.permission.ACCESS_FINE_LOCATION);
+            boolean approximate = !precise && has(Manifest.permission.ACCESS_COARSE_LOCATION);
+            boolean fineDenied = permanentlyDeniedPermissions.contains(Manifest.permission.ACCESS_FINE_LOCATION);
+            boolean locationServicesOn = ContextMonitor.locationOn(app);
+            String locStatus, locDetail, locButton;
+            int locColor;
+            Runnable locAction;
+            if (precise) {
+                locStatus = "Allowed"; locColor = app.GREEN; locButton = "Manage";
+                locDetail = WakeUiModel.LOCATION_EXPLANATION + " Needed only when the Wi-Fi condition is on.";
+                locAction = this::openAppSettings;
+            } else if (approximate) {
+                locStatus = "Approximate only"; locColor = app.AMBER; locButton = "Open settings";
+                locDetail = WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION;
+                locAction = this::openAppSettings;
+            } else if (fineDenied) {
+                locStatus = "Denied"; locColor = app.RED; locButton = "Open settings";
+                locDetail = WakeUiModel.PRECISE_LOCATION_DENIED_EXPLANATION;
+                locAction = this::openAppSettings;
+            } else {
+                locStatus = "Needed"; locColor = app.AMBER; locButton = "Allow";
+                locDetail = WakeUiModel.LOCATION_EXPLANATION + " Needed only when the Wi-Fi condition is on.";
+                locAction = () -> askPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, "Precise location",
+                    WakeUiModel.LOCATION_EXPLANATION, this::refreshListening);
+            }
+            locationCard.update(locStatus, locColor, locDetail, locButton, editableNow, locAction);
+            locationServicesCard.update(locationServicesOn ? "Allowed" : "Off",
+                locationServicesOn ? app.GREEN : app.AMBER,
+                WakeUiModel.LOCATION_SERVICES_EXPLANATION + " Needed only when the Wi-Fi condition is on.",
+                locationServicesOn ? "Manage" : "Open settings", editableNow, this::openLocationSettings);
+            boolean overlayAllowed = !WakeControl.needsOverlay(app);
+            overlayCard.update(overlayAllowed ? "Allowed" : "Off",
+                overlayAllowed ? app.GREEN : app.AMBER, WakeUiModel.OVERLAY_EXPLANATION,
+                overlayAllowed ? "Manage" : "Open settings", editableNow, this::openOverlaySettings);
+        };
+        refreshListening();
     }
 
     private void pickBluetoothDeviceFor(final String[] address, final String[] name, final TextView button) {
@@ -899,20 +1066,37 @@ final class WakeUi {
         return out;
     }
 
-    private void permissionCard(LinearLayout form, String title, String explanation, boolean granted, Runnable action) {
+    private static final class PermissionCard {
+        final TextView status, detail, button;
+        PermissionCard(TextView status, TextView detail, TextView button) {
+            this.status = status; this.detail = detail; this.button = button;
+        }
+        void update(String statusText, int color, String detailText, String buttonText, boolean enabled, Runnable action) {
+            status.setText(statusText);
+            status.setTextColor(color);
+            detail.setText(detailText == null ? "" : detailText);
+            button.setText(buttonText);
+            button.setEnabled(enabled);
+            button.setAlpha(enabled ? 1f : .5f);
+            button.setOnClickListener(v -> { if (enabled && action != null) action.run(); });
+        }
+    }
+
+    private PermissionCard permissionCard(LinearLayout form, String title, String explanation) {
         LinearLayout card = app.card(); card.setClickable(false);
         LinearLayout head = app.row();
         head.addView(app.text(title, 15, app.WHITE, true));
         app.expand(head, new View(app));
-        head.addView(app.text(granted ? "Allowed" : "Needed", 12, granted ? app.GREEN : app.AMBER, true));
+        TextView status = app.text("", 12, app.AMBER, true);
+        head.addView(status);
         card.addView(head); app.space(card, 4);
-        card.addView(app.text(explanation, 12, app.MUTED, false)); app.space(card, 8);
-        TextView button = app.button(granted ? "Manage" : "Allow", false, action);
-        button.setEnabled(!running());
-        button.setAlpha(!running() ? 1f : .5f);
+        TextView detail = app.text(explanation, 12, app.MUTED, false);
+        card.addView(detail); app.space(card, 8);
+        TextView button = app.button("", false, () -> {});
         card.addView(button);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = app.dp(8);
         form.addView(card, lp);
+        return new PermissionCard(status, detail, button);
     }
 
     // ---- Voice training ----
@@ -1064,13 +1248,14 @@ final class WakeUi {
         diagnosticsSummary = app.text("", 13, app.GREEN, true); form.addView(diagnosticsSummary); app.space(form, 6);
         final List<WakeStore.WakeWord> words = store.wakeWords();
         if (!words.isEmpty()) {
-            if (missedPhrase == null || missedPhrase.isEmpty() || !containsPhrase(words, missedPhrase)) missedPhrase = words.get(0).phrase;
+            if (missedPhrase == null || missedPhrase.isEmpty() || !containsPhrase(words, missedPhrase))
+                missedPhrase = WakeUiModel.wakePhraseLabel(words.get(0));
             final TextView[] missedButton = new TextView[1];
             missedButton[0] = app.button("Missed trigger route · " + missedPhrase, false, () -> {
-                String[] labels = new String[words.size()];
+                final String[] labels = new String[words.size()];
                 int selected = 0;
                 for (int i = 0; i < words.size(); i++) {
-                    labels[i] = words.get(i).phrase;
+                    labels[i] = WakeUiModel.wakePhraseLabel(words.get(i));
                     if (labels[i].equals(missedPhrase)) selected = i;
                 }
                 new AlertDialog.Builder(app).setTitle("Missed trigger route")
@@ -1088,7 +1273,7 @@ final class WakeUi {
             if (!WakeControl.isRunning() || !s.testMode || live == null || !live.startsWith("Listening")) {
                 app.toast("Start test mode and wait until it is listening."); return;
             }
-            if (missedPhrase.isEmpty()) { app.toast("Add a wake word first."); return; }
+            if (missedPhrase == null || missedPhrase.isEmpty()) { app.toast("Add a wake word first."); return; }
             fresh.missed(missedPhrase);
             app.toast("Missed trigger recorded.");
             refreshDiagnostics();
@@ -1103,7 +1288,8 @@ final class WakeUi {
     }
 
     private static boolean containsPhrase(List<WakeStore.WakeWord> words, String phrase) {
-        for (WakeStore.WakeWord w : words) if (phrase.equals(w.phrase)) return true;
+        if (phrase == null) return false;
+        for (WakeStore.WakeWord w : words) if (phrase.equals(WakeUiModel.wakePhraseLabel(w))) return true;
         return false;
     }
 
@@ -1165,13 +1351,16 @@ final class WakeUi {
     boolean onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode != REQ_EXPORT) return false;
         if (resultCode != android.app.Activity.RESULT_OK || data == null || data.getData() == null) return true;
-        try (OutputStream out = app.getContentResolver().openOutputStream(data.getData())) {
-            if (out == null) throw new IOException("No output stream");
-            out.write(WakeControl.loadStore(app).diagnosticsJson().getBytes(StandardCharsets.UTF_8));
-            app.toast("Diagnostics exported.");
-        } catch (Exception e) {
-            app.toast("Export failed");
-        }
+        final android.net.Uri uri = data.getData();
+        new Thread(() -> {
+            try (OutputStream out = app.getContentResolver().openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("No output stream");
+                out.write(WakeControl.loadStore(app).diagnosticsJson().getBytes(StandardCharsets.UTF_8));
+                main.post(() -> app.toast("Diagnostics exported."));
+            } catch (Exception e) {
+                main.post(() -> app.toast("Export failed"));
+            }
+        }, "wake-diagnostics-export").start();
         return true;
     }
 }

@@ -2617,6 +2617,10 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if(hasFocus&&!isLocked()&&(!pendingLaunches.isEmpty()||pendingWakePrompt!=null))onUnlocked();
     }
+    @Override protected void onPause(){
+        super.onPause();
+        wakeUi.onPause();
+    }
     @Override protected void onResume(){
         super.onResume();
         if(isLocked())return;

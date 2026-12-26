@@ -18,7 +18,7 @@ final class WakeUiModel {
     static final String MIGRATION_NOTE =
         "Setup from the old Wake Router app cannot be imported. Uninstall or stop the old app so both do not listen for wake words.";
     static final String TRAINING_ADVICE =
-        "Voice training is advised because of the locked phone: without a voice profile, wake commands run for any voice while restricted; with a finished voice profile, they must match your enrolled voice.";
+        "Voice training is advised because of the locked phone: Enrolled owner wake words are refused without a finished voice profile. For Anyone wake words, without a voice profile restricted wake commands can run for any voice; with a finished profile the voice must match the enrolled owner.";
     static final String OVERLAY_EXPLANATION =
         "Display over other apps helps open Agent Lab reliably from the background. If Android restricts this setting, open Settings → Apps → Agent Lab → ⋮ → Allow restricted settings (if present), then enable Display over other apps under Special app access.";
     static final String MIC_EXPLANATION =
@@ -31,6 +31,10 @@ final class WakeUiModel {
         "Android treats Wi-Fi network names as location, so precise location permission is needed for the Wi-Fi condition. No coordinates, scans or network history are kept.";
     static final String LOCATION_SERVICES_EXPLANATION =
         "Enable Android location services so the app can recognize Wi-Fi network names.";
+    static final String APPROXIMATE_LOCATION_EXPLANATION =
+        "Android only granted approximate location. Precise location is needed for Wi-Fi listening; open Agent Lab's app settings and choose Precise under Location permissions.";
+    static final String PRECISE_LOCATION_DENIED_EXPLANATION =
+        "Precise location is denied. Open Agent Lab's app settings and allow Precise location for Wi-Fi listening.";
     static final String SELF_NOTE =
         "These wake words only open Agent Lab profiles, by voice or text, unlike the old Wake Router app. Other apps are not launched.";
 
@@ -56,8 +60,13 @@ final class WakeUiModel {
 
     static String speakerDescription(String speaker) {
         return WakeStore.SPEAKER_OWNER.equals(speaker)
-            ? "Must match the enrolled voice; otherwise this wake word is refused while restricted."
+            ? "Needs a finished voice profile and must match the enrolled voice; otherwise this wake word is refused while restricted."
             : "Any voice may use this wake word.";
+    }
+
+    static String wakePhraseLabel(WakeStore.WakeWord word) {
+        return word == null || word.phrase == null || word.phrase.trim().isEmpty()
+            ? "Unnamed wake word" : word.phrase;
     }
 
     static boolean canEdit(boolean running) { return !running; }
@@ -151,7 +160,31 @@ final class WakeUiModel {
         if ("android.permission.POST_NOTIFICATIONS".equals(permission)) return "Notifications";
         if ("android.permission.BLUETOOTH_CONNECT".equals(permission)) return "Nearby devices";
         if ("android.permission.ACCESS_FINE_LOCATION".equals(permission)) return "Precise location";
+        if ("android.permission.ACCESS_COARSE_LOCATION".equals(permission)) return "Approximate location";
         return permission == null ? "" : permission;
+    }
+
+    static String wifiConditionNote(boolean precise, boolean approximate, boolean locationServicesOn, boolean permanentlyDenied) {
+        if (approximate) return APPROXIMATE_LOCATION_EXPLANATION;
+        if (permanentlyDenied) return PRECISE_LOCATION_DENIED_EXPLANATION;
+        if (precise && !locationServicesOn)
+            return "Precise location is allowed, but Android location services are off. Enable them for Wi-Fi listening.";
+        return "Android treats Wi-Fi network names as location, so precise location permission and location services are required. The current network name can be used without scanning.";
+    }
+
+    static String permanentDenialMessage(String[] permissions) {
+        LinkedHashSet<String> labels = new LinkedHashSet<>();
+        if (permissions != null) for (String permission : permissions) {
+            if (permission == null || permission.isEmpty()) continue;
+            labels.add(permissionLabel(permission));
+        }
+        StringBuilder names = new StringBuilder();
+        for (String label : labels) {
+            if (names.length() > 0) names.append(", ");
+            names.append(label);
+        }
+        return "Android will not ask again for " + (names.length() == 0 ? "this permission" : names.toString())
+            + ". Open Agent Lab's app settings to allow it.";
     }
 
     static String missingPermissionsSummary(String[] missing) {

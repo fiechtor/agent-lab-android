@@ -44,12 +44,18 @@ final class WakeSpeaker {
     boolean speech() { PersonalizationRecorder r = recorder; return r != null && r.speech; }
     float level() { PersonalizationRecorder r = recorder; return r == null ? 0 : r.level; }
     Result lastResult() { synchronized (lock) { return lastResult; } }
+    void cancel() {
+        PersonalizationRecorder active = recorder;
+        if (active != null) active.cancel();
+    }
+
     int ownerAccepted() { synchronized (lock) { return ownerAccepted; } }
     int ownerRejected() { synchronized (lock) { return ownerRejected; } }
     int otherAccepted() { synchronized (lock) { return otherAccepted; } }
     int otherRejected() { synchronized (lock) { return otherRejected; } }
 
     void recordEnrollSample() {
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
         synchronized (lock) {
             if (busy) return;
             WakeStore store = WakeControl.loadStore(app);
@@ -58,14 +64,15 @@ final class WakeSpeaker {
                 message = "Voice profile already enrolled. Reset the profile to re-enroll.";
                 return;
             }
-            busy = true; recorder = new PersonalizationRecorder(); lastResult = null;
+            busy = true; recorder = activeRecorder; lastResult = null;
             message = "Listening — speak the prompt…";
         }
         new Thread(() -> {
             String result;
             try {
-                short[] pcm = recorder.record();
-                if (!recorder.speech) result = "No speech detected — tap Record and speak the prompt.";
+                short[] pcm = activeRecorder.record();
+                if (activeRecorder.cancelled) result = "Recording cancelled.";
+                else if (!activeRecorder.speech) result = "No speech detected — tap Record and speak the prompt.";
                 else {
                     int ms = AudioFeatures.activeDurationMs(pcm);
                     if (ms < MIN_ENROLL_SPEECH_MS) result = "Speech too short (" + ms + " ms). Say the whole prompt and try again.";
@@ -73,6 +80,7 @@ final class WakeSpeaker {
                     else {
                         float[] embedding = embed(pcm);
                         if (embedding == null) result = "Could not extract a voice embedding. Try again.";
+                        else if (activeRecorder.cancelled) result = "Recording cancelled.";
                         else {
                             WakeStore store = WakeControl.loadStore(app);
                             SpeakerProfile before = store.speakerProfile();
@@ -95,25 +103,28 @@ final class WakeSpeaker {
                 }
                 pcm = null;
             } catch (Throwable e) {
-                result = e.getMessage() == null ? "Recording failed" : e.getMessage();
+                result = activeRecorder.cancelled ? "Recording cancelled."
+                    : e.getMessage() == null ? "Recording failed" : e.getMessage();
             }
             synchronized (lock) { busy = false; recorder = null; message = result; }
         }, "wake-speaker-enroll").start();
     }
 
     void recordTestSample(final boolean ownerLabel) {
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
         synchronized (lock) {
             if (busy) return;
             SpeakerProfile profile = WakeControl.loadStore(app).speakerProfile();
             if (profile == null || !profile.ready()) { message = "Enroll 3 voice samples first."; return; }
-            busy = true; recorder = new PersonalizationRecorder(); lastResult = null;
+            busy = true; recorder = activeRecorder; lastResult = null;
             message = "Listening — speak now…";
         }
         new Thread(() -> {
             String result;
             try {
-                short[] pcm = recorder.record();
-                if (!recorder.speech) result = "No speech detected — tap Record and speak.";
+                short[] pcm = activeRecorder.record();
+                if (activeRecorder.cancelled) result = "Recording cancelled.";
+                else if (!activeRecorder.speech) result = "No speech detected — tap Record and speak.";
                 else {
                     WakeStore store = WakeControl.loadStore(app);
                     SpeakerProfile profile = store.speakerProfile();
@@ -137,21 +148,25 @@ final class WakeSpeaker {
                                 }
                             }
                         }
-                        String text = (accepted ? "Accepted" : "Rejected") + " · "
-                            + (Float.isNaN(similarity) ? "similarity —" : "similarity " + fmt(similarity) + " / threshold " + fmt(profile.threshold))
-                            + " · speech " + ms + " ms";
-                        Result outcome = new Result(ownerLabel, accepted, ms, similarity, profile.threshold, reason, text);
-                        synchronized (lock) {
-                            if (ownerLabel) { if (accepted) ownerAccepted++; else ownerRejected++; }
-                            else { if (accepted) otherAccepted++; else otherRejected++; }
-                            lastResult = outcome;
+                        if (activeRecorder.cancelled) result = "Recording cancelled.";
+                        else {
+                            String text = (accepted ? "Accepted" : "Rejected") + " · "
+                                + (Float.isNaN(similarity) ? "similarity —" : "similarity " + fmt(similarity) + " / threshold " + fmt(profile.threshold))
+                                + " · speech " + ms + " ms";
+                            Result outcome = new Result(ownerLabel, accepted, ms, similarity, profile.threshold, reason, text);
+                            synchronized (lock) {
+                                if (ownerLabel) { if (accepted) ownerAccepted++; else ownerRejected++; }
+                                else { if (accepted) otherAccepted++; else otherRejected++; }
+                                lastResult = outcome;
+                            }
+                            result = text;
                         }
-                        result = text;
                     }
                 }
                 pcm = null;
             } catch (Throwable e) {
-                result = e.getMessage() == null ? "Verification failed" : e.getMessage();
+                result = activeRecorder.cancelled ? "Recording cancelled."
+                    : e.getMessage() == null ? "Verification failed" : e.getMessage();
             }
             synchronized (lock) { busy = false; recorder = null; message = result; }
         }, "wake-speaker-test").start();
