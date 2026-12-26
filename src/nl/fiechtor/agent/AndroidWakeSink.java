@@ -65,6 +65,10 @@ final class AndroidWakeSink implements WakeSink {
         }
     }
 
+    static Intent launchIntent(Context context, WakeStore.WakeWord word, String prompt) {
+        return launchIntent(context, word, prompt, SpeakerFacts.Fact.NOT_TRAINED, false);
+    }
+
     static Intent launchIntent(Context context, WakeStore.WakeWord word, String prompt,
             SpeakerFacts.Fact speaker, boolean lockedAtDetection) {
         Intent out = new Intent(context, MainActivity.class);

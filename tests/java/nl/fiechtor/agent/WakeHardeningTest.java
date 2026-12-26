@@ -181,6 +181,8 @@ public class WakeHardeningTest {
             WakeDeliveryPolicy.action(false, false, "turn off the lights"), "unlocked launches");
         equal(WakeDeliveryPolicy.Action.LAUNCH,
             WakeDeliveryPolicy.action(false, false, null), "unlocked no-command still opens voice view");
+        equal(WakeDeliveryPolicy.Action.LAUNCH,
+            WakeDeliveryPolicy.action(false, false, ""), "settings test launch is unlocked even without a prompt");
         equal(WakeDeliveryPolicy.Action.WAKE_COMMAND,
             WakeDeliveryPolicy.action(true, false, "turn off the lights"), "locked-at-detection command goes to wakeCommand");
         equal(WakeDeliveryPolicy.Action.WAKE_COMMAND,
