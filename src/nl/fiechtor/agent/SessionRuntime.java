@@ -263,6 +263,7 @@ final class SessionRuntime {
         if (queued) {
             manager.cancelQueued(this);
             chat.notice("Stopped before it ran.");
+            manager.notifyRuntime(this);
             return;
         }
         if (!running || stopping) return;
