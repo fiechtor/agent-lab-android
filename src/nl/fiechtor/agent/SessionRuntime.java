@@ -232,20 +232,50 @@ final class SessionRuntime {
     }
 
     void requestStop() {
-        if (queued) {
-            manager.cancelQueued(this);
-            return;
+        boolean stopQueued = queued;
+        if (stopQueued) manager.cancelQueued(this);
+        boolean stopRunning = running && !stopping;
+        if (!stopQueued && !stopRunning && !hasRoutedWork() && !confirmations.hasPending()) return;
+        String reason = stopRunning ? "The owner stopped this reply." : "The owner stopped this command.";
+        if (stopRunning) {
+            stopping = true;
+            status = SessionNotices.STATUS_STOPPING;
         }
-        if (!running || stopping) return;
-        stopping = true;
-        status = SessionNotices.STATUS_STOPPING;
-        if (confirmations.hasPending()) confirmations.denyAll("The owner stopped this reply.");
-        manager.phoneAccess.cancel(this);
-        if (asks.hasPending()) asks.cancel();
-        if (engine != null) engine.abort();
+        cancelRoutedWork(reason);
+        if (stopRunning) {
+            manager.phoneAccess.cancel(this);
+            if (asks.hasPending()) asks.cancel();
+            if (engine != null) engine.abort();
+        }
         manager.confirmationChanged(this);
         if (asks.hasPending()) manager.askChanged(this);
         manager.notifyRuntime(this);
+    }
+
+    // STOP on the ongoing notification cancels the active routed planning/confirmations and
+    // every queued route; pending routed confirmations become refused and nothing is sent.
+    private void cancelRoutedWork(String reason) {
+        boolean changed = false;
+        if (!routeQueue.isEmpty()) {
+            routeQueue.clear();
+            chat.notice("Stopped before it ran.");
+            changed = true;
+        }
+        if (activeRoute != null && routedCalls.isEmpty()) {
+            activeRoute = null;
+            chat.clearRouteNotice();
+            manager.routedFinished(this, "", false);
+            changed = true;
+        }
+        if (confirmations.hasPending()) {
+            confirmations.denyAll(reason);
+            changed = true;
+        }
+        if (closed) return;
+        if (changed) {
+            manager.confirmationChanged(this);
+            continueRouteQueue();
+        }
     }
 
     void tickConfirm() {
@@ -440,6 +470,7 @@ final class SessionRuntime {
             requests.add(request);
         }
         manager.notifyDelta(this);
+        journalRoutedSnapshot(job);
         String workspace = engine != null ? engine.workspaceFor(profileId) : null;
         String home = engine != null ? engine.homeFor(profileId) : null;
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
@@ -473,6 +504,7 @@ final class SessionRuntime {
             return;
         }
         routed.started = true;
+        journalRoutedSnapshot(job);
         final Routing.Prepared prepared = job.calls.get(routed.index);
         chat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
         manager.notifyDelta(this);
@@ -484,13 +516,14 @@ final class SessionRuntime {
                 String text = McpServers.redact(callResult.text, job.serverHeaders.values());
                 result = Routing.result(text, callResult.isError, prepared.call);
             } catch (Exception e) {
-                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                result = new Routing.Result(false, "", McpServers.clean(McpServers.redact(message, job.serverHeaders.values())));
+                result = Routing.callFailure(e, job.serverHeaders.values());
             }
             Routing.Result done = result;
+            ChatModel.State endState = done.ok ? ChatModel.State.DONE
+                : done.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED;
             manager.main.post(() -> {
                 if (closed) return;
-                finishRoutedCall(routed, done, done.ok ? ChatModel.State.DONE : ChatModel.State.FAILED);
+                finishRoutedCall(routed, done, endState);
             });
         }, "route-call").start();
     }
@@ -503,7 +536,10 @@ final class SessionRuntime {
         chat.routedCall(job.turn, routed.part, state, result.message,
             state == ChatModel.State.DONE ? "" : result.message);
         if (--job.remaining <= 0) completeRoutedJob(job);
-        else manager.notifyDelta(this);
+        else {
+            journalRoutedSnapshot(job);
+            manager.notifyDelta(this);
+        }
     }
 
     private void completeRoutedJob(RoutedJob job) {
@@ -528,6 +564,40 @@ final class SessionRuntime {
     }
 
     private LinkedHashMap<String,Object> routePayload(RoutedJob job, String answer) {
+        return buildRoutePayload(job, job.results, job.states, answer);
+    }
+
+    // A journal snapshot before asking/calling and on each state change: never sent calls show
+    // NOT_RUN, calls already sent show UNKNOWN until their real result replaces it.
+    private LinkedHashMap<String,Object> snapshotPayload(RoutedJob job) {
+        int n = job.calls.size();
+        Routing.Result[] results = new Routing.Result[n];
+        ChatModel.State[] states = new ChatModel.State[n];
+        for (int i = 0; i < n; i++) {
+            if (job.results[i] != null) {
+                results[i] = job.results[i];
+                states[i] = job.states[i] == null
+                    ? (results[i].ok ? ChatModel.State.DONE
+                        : results[i].maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED)
+                    : job.states[i];
+                continue;
+            }
+            RoutedCall active = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
+            if (active != null && active.started) {
+                results[i] = new Routing.Result(false, false, true, "", Routing.UNKNOWN_OUTCOME);
+                states[i] = ChatModel.State.UNKNOWN;
+            } else {
+                results[i] = new Routing.Result(false, false, false, "", Routing.NOT_RUN);
+                states[i] = ChatModel.State.NOT_RUN;
+            }
+        }
+        String answer = Routing.summary(Arrays.asList(results));
+        if (answer.isEmpty()) answer = Routing.NOT_RUN;
+        return buildRoutePayload(job, results, states, answer);
+    }
+
+    private LinkedHashMap<String,Object> buildRoutePayload(RoutedJob job, Routing.Result[] results,
+            ChatModel.State[] states, String answer) {
         LinkedHashMap<String,Object> details = new LinkedHashMap<>();
         details.put("routeId", job.routeId);
         details.put("utterance", job.request.utterance);
@@ -538,8 +608,8 @@ final class SessionRuntime {
             entry.put("callId", job.parts[i] == null ? "" : job.parts[i].callId);
             entry.put("tool", p.engineTool);
             entry.put("args", p.call.args);
-            ChatModel.State state = job.states[i] == null ? ChatModel.State.DONE : job.states[i];
-            Routing.Result result = job.results[i];
+            ChatModel.State state = states[i] == null ? ChatModel.State.DONE : states[i];
+            Routing.Result result = results[i];
             entry.put("state", state.name());
             entry.put("output", result == null ? "" : result.message);
             entry.put("reason", state == ChatModel.State.DONE || result == null ? "" : result.message);
@@ -548,9 +618,18 @@ final class SessionRuntime {
         details.put("calls", calls);
         details.put("answer", answer);
         LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
-        payload.put("context", Routing.contextText(job.request.utterance, job.calls, Arrays.asList(job.results)));
+        payload.put("context", Routing.contextText(job.request.utterance, job.calls, Arrays.asList(results)));
         payload.put("details", details);
         return payload;
+    }
+
+    private void journalRoutedSnapshot(RoutedJob job) {
+        if (closed) return;
+        LinkedHashMap<String,Object> payload = snapshotPayload(job);
+        @SuppressWarnings("unchecked")
+        Map<String,Object> details = (Map<String,Object>) payload.get("details");
+        manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
+            (String) payload.get("context"), details);
     }
 
     private void sendRouteContext(Map<String,Object> payload) {

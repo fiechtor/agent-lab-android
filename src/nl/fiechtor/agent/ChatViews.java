@@ -259,7 +259,7 @@ final class ChatViews {
             line.setText((part.expanded ? "▾ " : "▸ ") + state.symbol + " " + state.word + "  " + ChatModel.line(part)
                 + (why.isEmpty() ? "" : "\n" + why));
             line.setTextColor(state == ChatModel.State.FAILED || state == ChatModel.State.REFUSED ? host.RED
-                : state == ChatModel.State.WAITING ? host.AMBER : host.WHITE);
+                : state == ChatModel.State.WAITING || state == ChatModel.State.UNKNOWN ? host.AMBER : host.WHITE);
             detail.setVisibility(part.expanded ? View.VISIBLE : View.GONE);
             if (!part.expanded) return;
             StringBuilder all = new StringBuilder();

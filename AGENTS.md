@@ -22,10 +22,10 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Router.java`: pure-Java intent routing of one spoken command: the decision and extraction questions from the home's areas and devices, and from their answers the Home Assistant calls with their time, or the LLM.
   - `Routing.java`: pure-Java glue for routed commands: reading `GetLiveContext` (names, aliases, domains and areas only), mapping router calls to MCP engine tool names and grants, and turning MCP results into chat, spoken and context text.
-  - `RouteSessions.java`: pure-Java journal for completed routed records in a session Pi has not written yet and materialization into a valid Pi JSONL session on runtime close or app start.
+  - `RouteSessions.java`: pure-Java journal for in-flight/completed routed records (updated before asking/calling and on state changes) and materialization into a valid Pi JSONL session on runtime close or app start, appending only missing route records and showing interrupted calls as not run or outcome unknown.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
-  - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and calling one.
+  - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and calling one, with UnsentException/RejectedException separating definitely-not-run calls from unknown outcomes.
   - `DecisionsClient.java`: pure-Java one-request client for a provider's `POST /decisions` endpoint (choice and extraction questions, timeouts, errors, refusals; the key stays in the request header and out of errors).
   - `RoutingUi.java`: the Routing section in Settings for the Home Assistant server picker and the app-wide decision and extraction models, with a Test action.
   - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.

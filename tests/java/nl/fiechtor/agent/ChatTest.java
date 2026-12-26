@@ -171,6 +171,27 @@ public class ChatTest {
         equal("mcp__ha__light__HassLightSet:DONE", parts(restoredTurn.group()), "routed calls restored");
         equal("text:Set Bedroom light to 30%.", parts(restoredTurn.answer()), "routed result restored");
         equal("Bedroom light", restoredTurn.parts.get(0).args.get("name"), "arguments restored");
+
+        ChatModel stopped = model();
+        stopped.spokenOwner("turn on the fan");
+        ChatModel.Item stoppedTurn = stopped.routedTurn();
+        ChatModel.Part stoppedCall = stopped.routedCall(stoppedTurn, "r-stop", "mcp__ha__intent__HassTurnOn",
+            map("name", "Fan"));
+        stopped.routedCall(stoppedTurn, stoppedCall, ChatModel.State.NOT_RUN, Routing.NOT_RUN, Routing.NOT_RUN);
+        stopped.routedAnswer(stoppedTurn, Routing.NOT_RUN);
+        check(ChatModel.header(stoppedTurn, true).text.contains("1 not run"), "not-run restored call counted");
+        check(ChatModel.why(stoppedCall).contains("Not run"), "not-run reason shown");
+
+        ChatModel unknown = model();
+        unknown.spokenOwner("turn on the lights");
+        ChatModel.Item unknownTurn = unknown.routedTurn();
+        ChatModel.Part unknownCall = unknown.routedCall(unknownTurn, "r-unknown", "mcp__ha__intent__HassTurnOn",
+            map("name", "Kitchen light"));
+        unknown.routedCall(unknownTurn, unknownCall, ChatModel.State.UNKNOWN, Routing.UNKNOWN_OUTCOME, Routing.UNKNOWN_OUTCOME);
+        unknown.routedAnswer(unknownTurn, Routing.UNKNOWN_OUTCOME);
+        check(ChatModel.header(unknownTurn, true).text.contains("1 unknown"), "unknown outcome call counted");
+        check(ChatModel.header(unknownTurn, true).tone == ChatModel.Header.TROUBLE, "unknown outcome is trouble");
+        check(ChatModel.why(unknownCall).contains("check before repeating"), "unknown outcome reason shown");
     }
 
     static Map<String,Object> map(Object... pairs) {

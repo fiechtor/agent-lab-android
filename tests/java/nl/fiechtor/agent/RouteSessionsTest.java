@@ -31,9 +31,76 @@ public class RouteSessionsTest {
         return details;
     }
 
+
+    static Map<String,Object> snapshotDetails(String utterance, String routeId, String state, String output) {
+        LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", routeId);
+        details.put("utterance", utterance);
+        LinkedHashMap<String,Object> call = new LinkedHashMap<>();
+        call.put("callId", "call-" + routeId);
+        call.put("tool", "mcp__home_assistant__intent__HassTurnOn");
+        call.put("args", Collections.singletonMap("name", "Kitchen light"));
+        call.put("state", state);
+        call.put("output", output);
+        call.put("reason", output);
+        details.put("calls", Collections.singletonList(call));
+        details.put("answer", output);
+        return details;
+    }
+
+    static void forceStopSnapshots() throws Exception {
+        File root = Files.createTempDirectory("agentlab-route-sessions-snap-").toFile();
+        try {
+            File profile = new File(root, "profile");
+            File sessions = new File(profile, "sessions");
+            check(sessions.mkdirs(), "sessions dir created");
+            String unknownName = "2026-12-26T00-00-02-000Z_snap-unknown.jsonl";
+            File unknownFile = new File(sessions, unknownName);
+            String utterance = "turn on the kitchen light";
+            String unknownContext = "Spoken command outcome unknown; it may have been carried out, so check before repeating (context only).\n"
+                + "The owner said: \"" + utterance + "\"\n- intent__HassTurnOn {\"name\":\"Kitchen light\"} -> " + Routing.UNKNOWN_OUTCOME;
+            // Initially journaled before asking/calling: all calls not run. Then the call is sent;
+            // the journal entry for the same routeId is replaced with the unknown snapshot.
+            check(RouteSessions.record(profile, sessions, unknownFile.getAbsolutePath(), "snap-unknown", "/w",
+                utterance, "initial context", snapshotDetails(utterance, "route-snap", "NOT_RUN", Routing.NOT_RUN), 1000L),
+                "initial not-run snapshot journaled");
+            check(RouteSessions.record(profile, sessions, unknownFile.getAbsolutePath(), "snap-unknown", "/w",
+                utterance, unknownContext, snapshotDetails(utterance, "route-snap", "UNKNOWN", Routing.UNKNOWN_OUTCOME), 1100L),
+                "same route snapshot updated");
+            equal(1, RouteSessions.materializeAll(profile, sessions, new SessionIndex()).size(), "one force-stopped route materialized");
+            List<Map<String,Object>> entries = SessionReader.branch(unknownFile);
+            equal(1, entries.size(), "snapshot update replaced the same routeId, not duplicated");
+            equal("UNKNOWN", ((Map<?,?>) ((List<?>) ((Map<?,?>) entries.get(0).get("details")).get("calls")).get(0)).get("state"),
+                "sent unfinished call restored as UNKNOWN");
+            ChatModel reopened = new ChatModel(t -> t);
+            reopened.history(new ArrayList<Object>(entries), (String) entries.get(0).get("id"));
+            ChatModel.Item routedTurn = reopened.items.get(1);
+            check(ChatModel.header(routedTurn, true).text.contains("1 unknown"), "reopened snapshot shows unknown outcome");
+            check(ChatModel.why(routedTurn.parts.get(0)).contains("check before repeating"), "unknown reason shown on reopen");
+
+            String notRunName = "2026-12-26T00-00-03-000Z_snap-notrun.jsonl";
+            File notRunFile = new File(sessions, notRunName);
+            String notRunContext = "Spoken command was not carried out by Agent Lab routing (context only).\n"
+                + "The owner said: \"" + utterance + "\"\n- intent__HassTurnOn {\"name\":\"Kitchen light\"} -> " + Routing.NOT_RUN;
+            check(RouteSessions.record(profile, sessions, notRunFile.getAbsolutePath(), "snap-notrun", "/w",
+                utterance, notRunContext, snapshotDetails(utterance, "route-stop", "NOT_RUN", Routing.NOT_RUN), 1200L),
+                "force-stop during confirmation journaled as not run");
+            RouteSessions.materializeAll(profile, sessions, new SessionIndex());
+            List<Map<String,Object>> stoppedEntries = SessionReader.branch(notRunFile);
+            ChatModel stopped = new ChatModel(t -> t);
+            stopped.history(new ArrayList<Object>(stoppedEntries), (String) stoppedEntries.get(0).get("id"));
+            ChatModel.Item stoppedTurn = stopped.items.get(1);
+            check(ChatModel.header(stoppedTurn, true).text.contains("1 not run"), "reopened stopped snapshot shows not run");
+            check(ChatModel.why(stoppedTurn.parts.get(0)).contains("never sent"), "not-run reason says never sent");
+        } finally {
+            delete(root);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         journalMaterializes();
         existingSessionAppendsMissingRecord();
+        forceStopSnapshots();
         System.out.println("RouteSessionsTest: " + checks + " checks passed.");
     }
 

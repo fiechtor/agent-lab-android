@@ -9,6 +9,8 @@ final class Routing {
     static final String LIVE_CONTEXT = "homeassistant__GetLiveContext";
     static final String TURN_ON = "intent__HassTurnOn", TURN_OFF = "intent__HassTurnOff";
     static final String LIGHT_SET = "light__HassLightSet", CLIMATE_SET = "climate__HassClimateSetTemperature";
+    static final String UNKNOWN_OUTCOME = "Outcome unknown, may have been carried out; check before repeating.";
+    static final String NOT_RUN = "Not run: never sent before the app stopped.";
     private static final HashSet<String> DOMAINS = new HashSet<>(Arrays.asList(
         "light", "switch", "fan", "scene", "climate"));
 
@@ -162,14 +164,38 @@ final class Routing {
     }
 
     static final class Result {
-        final boolean ok, partial;
+        final boolean ok, partial, maybeHappened;
         final String speech, message;
-        Result(boolean ok, String speech, String message) { this(ok, false, speech, message); }
+        final List<String> succeeded, failed;
+        Result(boolean ok, String speech, String message) {
+            this(ok, false, false, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
         Result(boolean ok, boolean partial, String speech, String message) {
-            this.ok = ok; this.partial = partial;
+            this(ok, partial, false, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
+        Result(boolean ok, boolean partial, boolean maybeHappened, String speech, String message) {
+            this(ok, partial, maybeHappened, speech, message, Collections.<String>emptyList(), Collections.<String>emptyList());
+        }
+        Result(boolean ok, boolean partial, boolean maybeHappened, String speech, String message,
+                List<String> succeeded, List<String> failed) {
+            this.ok = ok; this.partial = partial; this.maybeHappened = maybeHappened;
             this.speech = speech == null ? "" : speech; this.message = message == null ? "" : message;
+            this.succeeded = succeeded == null ? Collections.<String>emptyList() : succeeded;
+            this.failed = failed == null ? Collections.<String>emptyList() : failed;
         }
         boolean progressed() { return ok || partial; }
+    }
+
+    // Classifies a call that threw after it was allowed/confirmed. Unsent and server-rejected
+    // actions definitely did not run; any other failure may have run and must not be retried blindly.
+    static Result callFailure(Throwable error, Collection<String> secrets) {
+        if (error instanceof McpClient.UnsentException || error instanceof McpClient.RejectedException) {
+            String message = error.getMessage() == null ? "The call was not sent." : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            if (message.isEmpty()) message = "The call was not sent.";
+            return new Result(false, false, false, "", message);
+        }
+        return new Result(false, false, true, "", UNKNOWN_OUTCOME);
     }
 
     // One Home Assistant tool response. Speech is the intent's plain speech when it gave
@@ -197,40 +223,36 @@ final class Routing {
         }
         String fallback = appSpeech(call);
         String speech = spoken.isEmpty() ? fallback : McpServers.cleanResult(spoken);
-        List<String> failed = failedNames(body.get("data"));
+        List<String> failed = names(body.get("data"), "failed");
         if (!failed.isEmpty()) {
             String base = speech.isEmpty() ? "The command partially failed." : speech;
             String message = base + " Failed: " + join(failed) + ".";
-            boolean someSucceeded = succeeded(body.get("data"));
-            return new Result(false, someSucceeded, message, message);
+            List<String> succeeded = names(body.get("data"), "success");
+            boolean someSucceeded = !succeeded.isEmpty();
+            return new Result(false, someSucceeded, false, message, message, succeeded, failed);
         }
         if (speech.isEmpty()) speech = "Done.";
         return new Result(true, speech, speech);
     }
 
-    // Home Assistant's IntentResponse data.failed lists targets whose service call failed,
-    // even when response_type is action_done and some other targets succeeded.
-    private static List<String> failedNames(Object dataValue) {
+    // Home Assistant's IntentResponse data.success/data.failed lists targets.
+    private static List<String> names(Object dataValue, String key) {
         if (!(dataValue instanceof Map)) return Collections.emptyList();
-        Object failed = ((Map<?,?>) dataValue).get("failed");
-        if (!(failed instanceof List)) return Collections.emptyList();
+        Object list = ((Map<?,?>) dataValue).get(key);
+        if (!(list instanceof List)) return Collections.emptyList();
         LinkedHashSet<String> names = new LinkedHashSet<>();
-        for (Object raw : (List<?>) failed) {
-            if (!(raw instanceof Map)) continue;
-            Map<?,?> target = (Map<?,?>) raw;
-            Object name = target.get("name");
-            if (!(name instanceof String) || ((String) name).trim().isEmpty()) name = target.get("id");
+        for (Object raw : (List<?>) list) {
+            Object name = raw;
+            if (raw instanceof Map) {
+                Map<?,?> target = (Map<?,?>) raw;
+                name = target.get("name");
+                if (!(name instanceof String) || ((String) name).trim().isEmpty()) name = target.get("id");
+            }
             if (!(name instanceof String)) continue;
             String cleaned = McpServers.clean((String) name);
             if (!cleaned.isEmpty()) names.add(cleaned);
         }
         return new ArrayList<>(names);
-    }
-
-    private static boolean succeeded(Object dataValue) {
-        if (!(dataValue instanceof Map)) return false;
-        Object success = ((Map<?,?>) dataValue).get("success");
-        return success instanceof List && !((List<?>) success).isEmpty();
     }
 
     private static String join(List<String> names) {
@@ -332,16 +354,21 @@ final class Routing {
 
     // The record fed to the engine as a custom context message after a routed command.
     static String contextText(String utterance, List<Prepared> calls, List<Result> results) {
-        boolean anyProgress = false, allOk = calls != null && !calls.isEmpty();
+        boolean anyProgress = false, anyUnknown = false, allOk = calls != null && !calls.isEmpty();
         if (calls != null) {
             for (int i = 0; i < calls.size(); i++) {
                 Result r = results != null && i < results.size() ? results.get(i) : null;
                 if (r != null && r.progressed()) anyProgress = true;
+                if (r != null && r.maybeHappened) anyUnknown = true;
                 if (r == null || !r.ok) allOk = false;
             }
         } else allOk = false;
         StringBuilder out = new StringBuilder();
         if (allOk) out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
+        else if (anyUnknown && !anyProgress)
+            out.append("Spoken command outcome unknown; it may have been carried out, so check before repeating (context only).\n");
+        else if (anyUnknown)
+            out.append("Spoken command partly carried out by Agent Lab routing; some calls have unknown outcome, may have been carried out; check before repeating (context only; do not repeat calls that succeeded).\n");
         else if (anyProgress) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
         else out.append("Spoken command was not carried out by Agent Lab routing (context only).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
@@ -351,6 +378,9 @@ final class Routing {
             out.append("- ").append(p.call.tool).append(' ').append(Grants.canonical(p.call.args));
             if (r == null) out.append(" -> no result");
             else if (r.ok) out.append(" -> ").append(r.message);
+            else if (r.partial) out.append(" -> partly failed: ").append(r.message);
+            else if (r.maybeHappened) out.append(" -> ").append(r.message);
+            else if (r.message.startsWith("Not run")) out.append(" -> ").append(r.message);
             else out.append(" -> failed: ").append(r.message);
             out.append('\n');
         }

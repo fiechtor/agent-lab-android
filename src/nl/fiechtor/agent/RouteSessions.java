@@ -123,21 +123,21 @@ final class RouteSessions {
             entries = new ArrayList<>();
             journal.put("entries", entries);
         }
-        boolean already = false;
-        if (!rid.isEmpty()) for (Object raw : entries) {
+        LinkedHashMap<String,Object> entry = new LinkedHashMap<>();
+        entry.put("time", timeMs);
+        entry.put("utterance", utterance == null ? "" : utterance);
+        entry.put("context", context);
+        entry.put("details", details == null ? Collections.<String,Object>emptyMap() : details);
+        int replace = -1;
+        if (!rid.isEmpty()) for (int i = 0; i < entries.size(); i++) {
+            Object raw = entries.get(i);
             if (raw instanceof Map && rid.equals(routeId(((Map<?,?>) raw).get("details")))) {
-                already = true;
+                replace = i;
                 break;
             }
         }
-        if (!already) {
-            LinkedHashMap<String,Object> entry = new LinkedHashMap<>();
-            entry.put("time", timeMs);
-            entry.put("utterance", utterance == null ? "" : utterance);
-            entry.put("context", context);
-            entry.put("details", details == null ? Collections.<String,Object>emptyMap() : details);
-            entries.add(entry);
-        }
+        if (replace >= 0) entries.set(replace, entry);
+        else entries.add(entry);
         try {
             AtomicFiles.write(file, Grants.canonical(journal));
             return true;
