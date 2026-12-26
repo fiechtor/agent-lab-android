@@ -51,6 +51,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/SessionReader.java \
   src/nl/fiechtor/agent/McpServers.java \
   src/nl/fiechtor/agent/McpClient.java \
+  src/nl/fiechtor/agent/DecisionsClient.java \
   src/nl/fiechtor/agent/PhoneTools.java \
   src/nl/fiechtor/agent/PhoneTargets.java \
   src/nl/fiechtor/agent/AccessWait.java \
@@ -71,6 +72,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/AskTest.java \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
   tests/java/nl/fiechtor/agent/McpTest.java \
+  tests/java/nl/fiechtor/agent/DecisionsTest.java \
   tests/java/nl/fiechtor/agent/PhoneToolsTest.java \
   tests/java/nl/fiechtor/agent/PhoneTargetsTest.java \
   tests/java/nl/fiechtor/agent/LaunchTest.java \
@@ -80,6 +82,6 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/VoiceTest.java \
   tests/java/nl/fiechtor/agent/ChatTest.java \
   tests/java/nl/fiechtor/agent/MarkdownTest.java
-for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest; do
+for suite in StoreTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
