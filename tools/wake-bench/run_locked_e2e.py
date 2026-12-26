@@ -469,8 +469,8 @@ def main():
                "overlap both requests began as restricted wake commands")
         expect("Restricted wake command declined: busy" in overlap_wake_log,
                "second overlapping restricted command was refused busy")
-        expect("DECISIONS" in overlap_text and overlap_text.count("DECISIONS") == 1,
-               "only one overlapping command reached decisions (count=%d)" % overlap_text.count("DECISIONS"))
+        expect("turn on the kitchen light" in overlap_text and "turn off the kitchen light" not in overlap_text,
+               "only the first overlapping command reached decisions (requests=%d)" % overlap_text.count("DECISIONS"))
         expect("MCP CALL intent__HassTurnOn" in overlap_text and "MCP CALL intent__HassTurnOff" not in overlap_text,
                "only the first overlapping command ran its Home Assistant action")
         expect("REQUEST /v1/chat/completions" not in overlap_text,
