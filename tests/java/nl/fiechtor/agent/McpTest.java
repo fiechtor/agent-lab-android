@@ -462,6 +462,7 @@ public class McpTest {
                 exchange.sendResponseHeaders(307, -1);
             } else if (path.equals("/denied") || (path.equals("/denied-action") && method.equals("tools/call")))
                 exchange.sendResponseHeaders(401, -1);
+            else if (path.equals("/unavailable")) exchange.sendResponseHeaders(503, -1);
             else if (path.equals("/reject-call") && method.equals("tools/call")) exchange.sendResponseHeaders(403, -1);
             else if (method.equals("notifications/initialized") || method.equals("DELETE")) exchange.sendResponseHeaders(202, -1);
             else {
@@ -544,7 +545,15 @@ public class McpTest {
             } catch (McpClient.UnsentException expected) {
                 equal("The call was not sent: HTTP 401: the server rejected the token or headers.",
                     expected.getMessage(), "initialize 401 explains the reached server");
-                check(!expected.retryable(), "initialize 401 is not retried");
+            } catch (Exception e) {
+                check(false, "expected UnsentException, got " + e);
+            }
+            try {
+                McpClient.callTool(base + "/unavailable", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "503 at initialize must throw");
+            } catch (McpClient.UnsentException expected) {
+                equal("The call was not sent: HTTP 503 from the server.",
+                    expected.getMessage(), "initialize 503 is an Unsent failure, so timed commands retry it");
             } catch (Exception e) {
                 check(false, "expected UnsentException, got " + e);
             }
@@ -573,7 +582,6 @@ public class McpTest {
             check(false, "down server must fail");
         } catch (McpClient.UnsentException expected) {
             equal(McpClient.UnsentException.UNSENT_MESSAGE, expected.getMessage(), "connection failure keeps plain message");
-            check(expected.retryable(), "connection failure is retryable");
         } catch (Exception e) {
             check(false, "expected UnsentException, got " + e);
         }

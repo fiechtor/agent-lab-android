@@ -51,18 +51,14 @@ final class McpClient {
     // owner and the LLM; the Java cause stays in the cause chain only.
     static final class UnsentException extends IOException {
         static final String UNSENT_MESSAGE = "The call was not sent because Home Assistant could not be reached.";
-        final boolean retryable;
         UnsentException(IOException cause) {
             super(UNSENT_MESSAGE);
-            this.retryable = true;
             if (cause != null) initCause(cause);
         }
         UnsentException(String message, IOException cause) {
             super(message == null || message.isEmpty() ? UNSENT_MESSAGE : message);
-            this.retryable = false;
             if (cause != null) initCause(cause);
         }
-        boolean retryable() { return retryable; }
     }
 
     // Our own plain explanation about a server answer, not raw Java exception text.

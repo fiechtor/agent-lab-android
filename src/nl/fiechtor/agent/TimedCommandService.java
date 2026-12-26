@@ -164,6 +164,7 @@ public class TimedCommandService extends Service {
         }
         mgr.armTimedBackstop(id);
         final long deadline = TimedCommands.deadline(first);
+        String lastUnsent = null;
         while (true) {
             TimedCommands.Entry current = store.find(id);
             if (current == null) return; // cancelled
@@ -180,7 +181,9 @@ public class TimedCommandService extends Service {
             }
             if (TimedCommands.expired(current, now)) {
                 finish(mgr, store, id, ChatModel.State.NOT_RUN.name(),
-                    "Not run: the scheduled command was more than two minutes overdue.", now);
+                    lastUnsent == null
+                        ? "Not run: the scheduled command was more than two minutes overdue."
+                        : "Not run: " + lastUnsent + " The two-minute window has passed.", now);
                 return;
             }
             Attempt attempt = onMain(() -> attempt(mgr, store, id));
@@ -193,7 +196,10 @@ public class TimedCommandService extends Service {
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0) {
                 finish(mgr, store, id, ChatModel.State.NOT_RUN.name(),
-                    "Not run: the scheduled command was more than two minutes overdue.", System.currentTimeMillis());
+                    lastUnsent == null
+                        ? "Not run: the scheduled command was more than two minutes overdue."
+                        : "Not run: " + lastUnsent + " The two-minute window has passed.",
+                    System.currentTimeMillis());
                 return;
             }
             int timeout = (int) Math.min(MCP_TIMEOUT_MS, Math.max(1L, remaining));
@@ -204,8 +210,8 @@ public class TimedCommandService extends Service {
                 callResult = McpClient.callTool(attempt.url, attempt.headers,
                     attempt.entry.tool, attempt.entry.args, timeout, remaining);
             } catch (McpClient.UnsentException e) {
-                if (e.retryable()) retryable = true;
-                else failureCause = e;
+                retryable = true;
+                lastUnsent = Routing.timedFailureText(e, attempt.headers.values());
             } catch (Exception e) {
                 failureCause = e;
             }
@@ -218,8 +224,7 @@ public class TimedCommandService extends Service {
                 return;
             }
             if (!retryable) {
-                boolean definite = failureCause instanceof McpClient.RejectedException
-                    || failureCause instanceof McpClient.UnsentException;
+                boolean definite = failureCause instanceof McpClient.RejectedException;
                 String message = Routing.timedFailureText(failureCause, attempt.headers.values());
                 finish(mgr, store, id, definite ? ChatModel.State.FAILED.name() : ChatModel.State.UNKNOWN.name(),
                     message, System.currentTimeMillis(), !definite, false);
@@ -227,14 +232,16 @@ public class TimedCommandService extends Service {
             }
             try { store.clearInFlight(id); }
             catch (IOException e) {
+                String why = lastUnsent != null ? lastUnsent : McpClient.UnsentException.UNSENT_MESSAGE;
                 finish(mgr, store, id, ChatModel.State.FAILED.name(),
-                    "Home Assistant could not be reached and the attempt could not be recorded.", System.currentTimeMillis());
+                    "Not run: " + why + " The attempt could not be recorded.", System.currentTimeMillis());
                 return;
             }
             now = System.currentTimeMillis();
             if (TimedCommands.expired(current, now) || now >= deadline) {
+                String why = lastUnsent != null ? lastUnsent : McpClient.UnsentException.UNSENT_MESSAGE;
                 finish(mgr, store, id, ChatModel.State.NOT_RUN.name(),
-                    "Not run: Home Assistant could not be reached within two minutes.", now);
+                    "Not run: " + why + " The two-minute window has passed.", now);
                 return;
             }
             long sleep = Math.min(TimedCommands.RETRY_MS, deadline - now);
