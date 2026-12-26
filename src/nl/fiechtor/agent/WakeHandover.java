@@ -143,6 +143,14 @@ final class WakeHandover {
     // up to and including the phrase is dropped. Repeated phrases (including fuzzy repeats)
     // are stripped so a phrase-only transcript is never delivered.
     static String stripWakePhrase(String transcript, WakeStore.WakeWord word) {
+        return stripWakePhrase(transcript, word, true);
+    }
+
+    // When the recognizer feed started at the wake phrase (timestamps known), a transcript
+    // without a phrase is delivered as-is unless it is only a misheard phrase. When more
+    // history was fed (start unknown), an absent phrase fails closed so leading audio cannot
+    // be delivered.
+    static String stripWakePhrase(String transcript, WakeStore.WakeWord word, boolean trimmedToWakeStart) {
         List<Token> tokens = tokens(transcript);
         if (tokens.isEmpty()) return null;
         List<String[]> patterns = patterns(word);
@@ -152,7 +160,12 @@ final class WakeHandover {
         }
         int pos = firstMatch(tokens, patterns, false);
         if (pos < 0) pos = firstMatch(tokens, patterns, true);
-        if (pos < 0) return null;
+        if (pos < 0) {
+            if (!trimmedToWakeStart) return null;
+            if (onlyMisheardPhrase(tokens, patterns)) return null;
+            String text = transcript == null ? "" : transcript.trim();
+            return text.isEmpty() ? null : text;
+        }
         while (pos < tokens.size()) {
             int len = matchLength(tokens, pos, patterns, false);
             if (len < 0) len = matchLength(tokens, pos, patterns, true);
@@ -162,6 +175,24 @@ final class WakeHandover {
         if (pos >= tokens.size()) return null;
         String command = transcript.substring(tokens.get(pos).start).trim();
         return command.isEmpty() ? null : command;
+    }
+
+    // A short transcript wholly close to the wake phrase is a misheard wake phrase with no
+    // command, not a command to deliver.
+    private static boolean onlyMisheardPhrase(List<Token> tokens, List<String[]> patterns) {
+        StringBuilder heardBuilder = new StringBuilder();
+        for (Token token : tokens) {
+            if (heardBuilder.length() > 0) heardBuilder.append(' ');
+            heardBuilder.append(token.text);
+        }
+        String heard = heardBuilder.toString();
+        for (String[] pattern : patterns) {
+            if (tokens.size() > pattern.length + 1) continue;
+            String expected = String.join(" ", pattern);
+            int limit = Math.max(2, expected.length() / 2);
+            if (charEdits(heard, expected) <= limit) return true;
+        }
+        return false;
     }
 
     // A spoken command wins over the wake word's optional fixed prompt.

@@ -178,12 +178,16 @@ public class WakeHardeningTest {
         check(Float.isNaN(SpeakerSegments.firstTimestamp(new float[0])), "empty first timestamp is invalid");
         check(Float.isNaN(SpeakerSegments.firstTimestamp(new float[]{Float.NaN, 1.0f})), "NaN first timestamp is invalid");
         equal(0.5f, SpeakerSegments.firstTimestamp(new float[]{0.5f, 1.25f}), "first token timestamp");
-        equal(3 * sr + Math.round(0.5f * sr),
+        long startMargin = sr * SpeakerSegments.WAKE_START_MARGIN_MS / 1000L;
+        check(startMargin > 0 && startMargin <= sr / 10, "wake start trim keeps a small safety margin");
+        equal(3 * sr + Math.round(0.5f * sr) - startMargin,
             SpeakerSegments.keywordStartSample(historyEnd, fed, 0, 0.5f),
-            "keyword start maps through the stream start offset");
-        equal(3 * sr + Math.round(0.5f * sr),
+            "keyword start maps through the stream start offset with safety margin");
+        equal(3 * sr + Math.round(0.5f * sr) - startMargin,
             SpeakerSegments.keywordStartSample(fed, fed, 3 * sr, 0.5f),
-            "keyword start maps after a decoder reset");
+            "keyword start maps after a decoder reset with safety margin");
+        equal(3 * sr, SpeakerSegments.keywordStartSample(historyEnd, fed, 0, 0f),
+            "keyword start at zero clamps the safety margin to the stream start");
         check(SpeakerSegments.keywordStartSample(historyEnd, fed, 0, Float.NaN) < 0,
             "NaN keyword start fails closed");
         check(SpeakerSegments.keywordStartSample(historyEnd, fed, 0, 7.0f) < 0,

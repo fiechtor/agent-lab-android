@@ -519,6 +519,7 @@ final class WakePipeline {
             int initialLen = Math.max(0, Math.min(buffered.length - commandStart, commandAudio.length));
             if (initialLen > 0) System.arraycopy(buffered, commandStart, commandAudio, 0, initialLen);
             int commandLen = initialLen;
+            final boolean recognizerTrimmed = matchStartAbs >= 0;
             // Feed only from the wake-phrase start, never earlier unrelated history. The fed
             // prefix belongs to matchWakeAudio (or commandAudio when the boundary is unknown).
             session.feed(buffered, recognizerStart, buffered.length - recognizerStart);
@@ -538,7 +539,7 @@ final class WakePipeline {
                     if (speechError != null && speechResult == null) { fallback = true; break; }
                     if (speechResult != null && !resultSeen) {
                         resultSeen = true;
-                        String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord);
+                        String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord, recognizerTrimmed);
                         if (candidate != null) { command = candidate; break; }
                     }
                     if (speechEnded && !sessionFinished) {
@@ -639,8 +640,8 @@ final class WakePipeline {
             }
             if (command == null) {
                 synchronized (speechLock) {
-                    if (speechResult != null) command = WakeHandover.stripWakePhrase(speechResult, matchedWord);
-                    else if (speechPartial != null) command = WakeHandover.stripWakePhrase(speechPartial, matchedWord);
+                    if (speechResult != null) command = WakeHandover.stripWakePhrase(speechResult, matchedWord, recognizerTrimmed);
+                    else if (speechPartial != null) command = WakeHandover.stripWakePhrase(speechPartial, matchedWord, recognizerTrimmed);
                 }
             }
 
@@ -668,7 +669,7 @@ final class WakePipeline {
                     }
                     synchronized (speechLock) {
                         if (speechResult != null) {
-                            String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord);
+                            String candidate = WakeHandover.stripWakePhrase(speechResult, matchedWord, recognizerTrimmed);
                             if (candidate != null) { command = candidate; break; }
                         }
                     }

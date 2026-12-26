@@ -36,8 +36,18 @@ public class WakeHandoverTest {
         equal(null, WakeHandover.stripWakePhrase(null, house), "null transcript");
         equal("turn off the lights", WakeHandover.stripWakePhrase("hey hows, turn off the lights", house), "misheard wake phrase stripped");
         equal(null, WakeHandover.stripWakePhrase("hey hows", house), "misheard wake phrase alone is not delivered");
-        equal(null, WakeHandover.stripWakePhrase("turn off the lights", house), "absent phrase fails closed instead of delivering leading words");
-        equal(null, WakeHandover.stripWakePhrase("blah blah turn off the lights", house), "leading unrelated words without the phrase are not delivered");
+        equal("turn off the lights", WakeHandover.stripWakePhrase("turn off the lights", house),
+            "trimmed feed delivers a transcript with the wake phrase dropped");
+        equal("blah blah turn off the lights", WakeHandover.stripWakePhrase("blah blah turn off the lights", house),
+            "trimmed feed delivers an unmatched transcript as it is");
+        equal("a mouse turn off the lights", WakeHandover.stripWakePhrase("a mouse turn off the lights", house),
+            "misheard wake name plus command is delivered as it is");
+        equal(null, WakeHandover.stripWakePhrase("a mouse", house),
+            "a transcript that is only a misheard wake phrase is never delivered");
+        equal(null, WakeHandover.stripWakePhrase("turn off the lights", house, false),
+            "untrimmed feed fails closed when the phrase is absent");
+        equal("turn off the lights", WakeHandover.stripWakePhrase("hey house turn off the lights", house, false),
+            "untrimmed feed still delivers a command after the phrase");
         equal("turn off the house lights", WakeHandover.stripWakePhrase("hey house turn off the house lights", house), "wake word inside command is kept");
         equal("house lights off", WakeHandover.stripWakePhrase("hey house house lights off", house), "kept word right after stripped phrase");
         equal("turn it off", WakeHandover.stripWakePhrase("hey house hey house turn it off", house), "repeated wake phrase stripped");
@@ -56,7 +66,8 @@ public class WakeHandoverTest {
         equal(null, WakeHandover.stripWakePhrase("hey computer", prefixed), "prefixed phrase alone is empty");
 
         equal("turn it on", WakeHandover.stripWakePhrase("turn it on", null), "no wake word config leaves transcript as command");
-        equal(null, WakeHandover.stripWakePhrase("  lights on  ", house), "phrase absent cannot deliver leading words");
+        equal("lights on", WakeHandover.stripWakePhrase("  lights on  ", house),
+            "trimmed feed trims whitespace when the phrase is absent");
     }
 
     static void prompts() {

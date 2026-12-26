@@ -11,6 +11,8 @@ final class SpeakerSegments {
     static final int MIN_SPEECH_FRAMES = MIN_SPEECH_MS / 20;
     // Sherpa transducer keyword timestamps are 40 ms frames (10 ms feature shift * 4x subsampling).
     static final float KEYWORD_FRAME_SECONDS = 0.04f;
+    // Feed a little before the first token frame so a clipped onset cannot lose the wake phrase.
+    static final int WAKE_START_MARGIN_MS = 80;
 
     static final class Segment {
         final int start, end, speechMs;
@@ -106,8 +108,10 @@ final class SpeakerSegments {
         long sinceReset = streamFedSamples - resetFedSamples;
         long tokenSamples = Math.round(firstTimestampSeconds * AudioFeatures.SAMPLE_RATE);
         if (tokenSamples < 0 || tokenSamples > sinceReset) return -1;
+        long margin = AudioFeatures.SAMPLE_RATE * (long) WAKE_START_MARGIN_MS / 1000L;
+        long startSamples = Math.max(0L, tokenSamples - margin);
         long streamStart = historyEndSample - streamFedSamples;
-        return streamStart + resetFedSamples + tokenSamples;
+        return streamStart + resetFedSamples + startSamples;
     }
 
     static int captureFeed(int requested, int capacity, int used) {
