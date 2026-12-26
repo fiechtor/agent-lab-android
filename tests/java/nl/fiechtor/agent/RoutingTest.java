@@ -291,10 +291,27 @@ public class RoutingTest {
             "rejected action definitely did not run");
         check(rejected.message.contains("HTTP 401") && !rejected.message.contains("secret-token"),
             "rejected message cleaned and redacted");
-        Routing.Result unsent = Routing.callFailure(new McpClient.UnsentException(new java.net.ConnectException("Connection refused")),
+        McpClient.UnsentException rawUnsent = new McpClient.UnsentException(
+            new java.net.ConnectException("Failed to connect to /10.0.2.2:8123"));
+        check(rawUnsent.getMessage().equals(McpClient.UnsentException.UNSENT_MESSAGE)
+            && !rawUnsent.getMessage().contains("Failed to connect") && !rawUnsent.getMessage().contains("10.0.2.2"),
+            "unsent exception carries a plain message");
+        Routing.Result unsent = Routing.callFailure(rawUnsent, Collections.<String>emptyList());
+        check(!unsent.ok && !unsent.maybeHappened && unsent.message.equals(McpClient.UnsentException.UNSENT_MESSAGE),
+            "unsent action definitely did not run and is plain");
+        String timedUnsent = Routing.timedFailureText(rawUnsent, Collections.<String>emptyList());
+        check(timedUnsent.equals(McpClient.UnsentException.UNSENT_MESSAGE),
+            "timed unsent failure is plain");
+        String timedRaw = Routing.timedFailureText(
+            new java.io.IOException("unexpected end of stream on com.android.okhttp.Address@abc"),
             Collections.<String>emptyList());
-        check(!unsent.ok && !unsent.maybeHappened && unsent.message.contains("Connection refused"),
-            "unsent action definitely did not run");
+        check(timedRaw.contains("did not answer") && timedRaw.contains("may have run")
+            && !timedRaw.contains("Address@") && !timedRaw.contains("okhttp") && !timedRaw.contains("stream"),
+            "timed ambiguous failure hides Java exception text: " + timedRaw);
+        String timedRejected = Routing.timedFailureText(new McpClient.RejectedException("HTTP 401: token secret-token"),
+            Collections.singletonList("secret-token"));
+        check(timedRejected.contains("refused the command") && timedRejected.contains("HTTP 401")
+            && !timedRejected.contains("secret-token"), "timed rejected failure is plain and redacted");
         Routing.Result unknown = Routing.callFailure(new java.net.SocketTimeoutException("Read timed out"),
             Collections.<String>emptyList());
         check(!unknown.ok && unknown.maybeHappened && !unknown.progressed(),

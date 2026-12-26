@@ -290,13 +290,27 @@ final class Routing {
     // Classifies a call that threw after it was allowed/confirmed. Unsent and server-rejected
     // actions definitely did not run; any other failure may have run and must not be retried blindly.
     static Result callFailure(Throwable error, Collection<String> secrets) {
-        if (error instanceof McpClient.UnsentException || error instanceof McpClient.RejectedException) {
-            String message = error.getMessage() == null ? "The call was not sent." : error.getMessage();
+        if (error instanceof McpClient.UnsentException)
+            return new Result(false, false, false, "", McpClient.UnsentException.UNSENT_MESSAGE);
+        if (error instanceof McpClient.RejectedException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
             message = McpServers.clean(McpServers.redact(message, secrets));
             if (message.isEmpty()) message = "The call was not sent.";
             return new Result(false, false, false, "", message);
         }
         return new Result(false, false, true, "", UNKNOWN_OUTCOME);
+    }
+
+    // The outcome message for a timed command call that failed, without Java exception text.
+    static String timedFailureText(Throwable error, Collection<String> secrets) {
+        if (error instanceof McpClient.UnsentException) return McpClient.UnsentException.UNSENT_MESSAGE;
+        if (error instanceof McpClient.RejectedException) {
+            String why = error.getMessage() == null ? "" : error.getMessage();
+            why = McpServers.clean(McpServers.redact(why, secrets));
+            return "Home Assistant refused the command" + (why.isEmpty() ? "." : ": " + why)
+                + " The command was not run.";
+        }
+        return "Home Assistant did not answer. The command may have run; it was not retried so it cannot run twice.";
     }
 
     // One Home Assistant tool response. Speech is the intent's plain speech when it gave

@@ -47,10 +47,12 @@ final class McpClient {
     }
 
     // The action request could not even be sent (failed while connecting or initializing),
-    // so retrying it cannot make the server carry it out twice.
+    // so retrying it cannot make the server carry it out twice. The message is plain for the
+    // owner and the LLM; the Java cause stays in the cause chain only.
     static final class UnsentException extends IOException {
+        static final String UNSENT_MESSAGE = "The call was not sent because Home Assistant could not be reached.";
         UnsentException(IOException cause) {
-            super(cause == null ? "The call was not sent." : cause.getMessage());
+            super(UNSENT_MESSAGE);
             if (cause != null) initCause(cause);
         }
     }

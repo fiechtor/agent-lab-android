@@ -198,7 +198,6 @@ public class TimedCommandService extends Service {
             }
             int timeout = (int) Math.min(MCP_TIMEOUT_MS, Math.max(1L, remaining));
             McpClient.CallResult callResult = null;
-            String failure = null;
             Exception failureCause = null;
             boolean retryable = false;
             try {
@@ -206,12 +205,7 @@ public class TimedCommandService extends Service {
                     attempt.entry.tool, attempt.entry.args, timeout, remaining);
             } catch (McpClient.UnsentException e) {
                 retryable = true;
-                failure = e.getMessage();
-            } catch (McpClient.RejectedException e) {
-                failure = e.getMessage();
-                failureCause = e;
             } catch (Exception e) {
-                failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 failureCause = e;
             }
             if (callResult != null) {
@@ -223,16 +217,8 @@ public class TimedCommandService extends Service {
                 return;
             }
             if (!retryable) {
-                String why = failure == null ? "" : McpServers.clean(McpServers.redact(failure, attempt.headers.values()));
                 boolean rejected = failureCause instanceof McpClient.RejectedException;
-                String message;
-                if (rejected) {
-                    message = "Home Assistant refused the command" + (why.isEmpty() ? "." : ": " + why)
-                        + " The command was not run.";
-                } else {
-                    message = "Home Assistant did not answer" + (why.isEmpty() ? "." : ": " + why)
-                        + " The command may have run; it was not retried so it cannot run twice.";
-                }
+                String message = Routing.timedFailureText(failureCause, attempt.headers.values());
                 finish(mgr, store, id, rejected ? ChatModel.State.FAILED.name() : ChatModel.State.UNKNOWN.name(),
                     message, System.currentTimeMillis(), !rejected, false);
                 return;
