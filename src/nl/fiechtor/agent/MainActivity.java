@@ -1541,14 +1541,18 @@ public class MainActivity extends Activity {
         final String[] thinking={existing==null?Store.DEFAULT_THINKING:Store.normalizeThinking(existing.thinking)};
         final ArrayList<ArrayList<String>> allowedLevels=new ArrayList<>();
         allowedLevels.add(new ArrayList<>(Arrays.asList(Store.THINKING)));
+        final boolean[] modelUnknown={false};
         final TextView[] thinkingChips=new TextView[levels.length];
         final TextView[] thinkingNote={text("",12,AMBER,false)};
         final TextView[] modelButton=new TextView[1];
         final Runnable updateModelLabel=()->modelButton[0].setText("Model · "+(modelChoice[0]==null||modelChoice[0].isEmpty()?"Choose":modelChoice[0]));
         final Runnable updateThinking=()->{
-            boolean offUnsupported="off".equals(thinking[0])&&!allowedLevels.get(0).contains("off");
+            boolean offUnsupported="off".equals(thinking[0])
+                &&(!allowedLevels.get(0).contains("off")||modelUnknown[0]);
             if(offUnsupported){
-                thinkingNote[0].setText("Off not supported: provider default.");
+                thinkingNote[0].setText(allowedLevels.get(0).contains("off")
+                    ?"Unlisted model: Off uses provider default."
+                    :"Off not supported: provider default.");
                 thinkingNote[0].setVisibility(View.VISIBLE);
             }else{
                 if(!allowedLevels.get(0).contains(thinking[0]))
@@ -1576,7 +1580,8 @@ public class MainActivity extends Activity {
                 providerChoice[0]=providerList.get(idx).id;
                 for(int j=0;j<providerRows.length;j++)providerRows[j].setBackground(shape(j==idx?SELECTED:PANEL,j==idx?GREEN:LINE,10));
                 modelChoice[0]="";updateModelLabel.run();
-                allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));updateThinking.run();
+                allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                modelUnknown[0]=false;updateThinking.run();
             });
             providerRows[i]=r;r.setBackground(shape(p.id.equals(providerChoice[0])?SELECTED:PANEL,p.id.equals(providerChoice[0])?GREEN:LINE,10));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);providersBox.addView(r,lp);
@@ -1585,8 +1590,13 @@ public class MainActivity extends Activity {
             Store.Provider p=providerChoice[0]==null?null:store.findProvider(providerChoice[0]);
             showModelSelector("Profile model",p,modelChoice[0],false,(picked,pickedLevels)->{
                 modelChoice[0]=picked;updateModelLabel.run();
-                if(pickedLevels!=null&&!pickedLevels.isEmpty())allowedLevels.set(0,new ArrayList<>(pickedLevels));
-                else allowedLevels.set(0,new ArrayList<>(ModelCatalog.levelsWithoutOff()));
+                if(pickedLevels!=null&&!pickedLevels.isEmpty()){
+                    allowedLevels.set(0,new ArrayList<>(pickedLevels));
+                    modelUnknown[0]=false;
+                }else{
+                    allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                    modelUnknown[0]=true;
+                }
                 updateThinking.run();
             });
         });
@@ -1616,11 +1626,15 @@ public class MainActivity extends Activity {
                     if(error==null&&models!=null)for(ModelCatalog.Model m:models)if(m.id.equals(modelChoice[0])){
                         if(m.thinkingLevels!=null&&!m.thinkingLevels.isEmpty()){
                             allowedLevels.set(0,new ArrayList<>(m.thinkingLevels));
+                            modelUnknown[0]=false;
                             applied=true;
                         }
                         break;
                     }
-                    if(!applied)allowedLevels.set(0,new ArrayList<>(ModelCatalog.levelsWithoutOff()));
+                    if(!applied){
+                        allowedLevels.set(0,new ArrayList<>(Arrays.asList(Store.THINKING)));
+                        modelUnknown[0]=true;
+                    }
                     updateThinking.run();
                 });
             }

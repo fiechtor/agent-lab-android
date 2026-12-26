@@ -138,32 +138,19 @@ final class ModelCatalog {
         return out;
     }
 
-    // Offered thinking levels. Off is offered only when the model has a real off value in its
-    // thinkingLevelMap (or has no reasoning at all); an unsupported/unlisted off is not offered
-    // and the engine sends no reasoning setting when the saved profile still says off.
+    // Pi's getSupportedThinkingLevels rule: off is supported unless thinkingLevelMap.off is
+    // explicitly null; an omitted off key means the provider's own off setting is sent.
     private static List<String> thinkingLevels(Map<?,?> model) {
         boolean reasoning = Boolean.TRUE.equals(model.get("reasoning"));
         if (!reasoning) return Collections.singletonList("off");
         Map<?,?> map = model.get("thinkingLevelMap") instanceof Map ? (Map<?,?>) model.get("thinkingLevelMap") : null;
-        boolean realOff = map != null && map.get("off") instanceof String;
         ArrayList<String> out = new ArrayList<>();
         for (String level : Store.THINKING) {
-            if ("off".equals(level)) {
-                if (realOff) out.add(level);
-                continue;
-            }
             if (map != null && map.containsKey(level) && map.get(level) == null) continue;
             if (("xhigh".equals(level) || "max".equals(level)) && (map == null || !map.containsKey(level) || map.get(level) == null))
                 continue;
             out.add(level);
         }
-        return out;
-    }
-
-    // Levels offered for a typed model the engine did not list: off is unknown, so not offered.
-    static List<String> levelsWithoutOff() {
-        ArrayList<String> out = new ArrayList<>();
-        for (String level : Store.THINKING) if (!"off".equals(level)) out.add(level);
         return out;
     }
 

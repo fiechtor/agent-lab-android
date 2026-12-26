@@ -70,6 +70,26 @@ with tempfile.TemporaryDirectory() as tmp:
     (path/"models.json").write_text(lab_models)
     auth_headers.clear()
     print("PASS: auth extension gives a built-in provider its in-memory key with no auth.json.")
+    # Normal sessions clear PI_OFFLINE after startup so grep/find tools can download; catalog calls keep it.
+    (path/"checkenv.js").write_text("export default function(pi){pi.on(\"session_start\",()=>console.error(\"CHECK_ENV=\"+String(process.env.PI_OFFLINE)));}\n")
+    def session_env(session):
+        e=dict(env,PI_OFFLINE="1")
+        if session is None: e.pop("AGENT_LAB_SESSION",None)
+        else: e["AGENT_LAB_SESSION"]=session
+        p=subprocess.Popen([str(executable),"--mode","rpc","--no-session","--provider","lab","--model","test-model",
+            "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+            "-e",str(root/"assets/auth.js"),"-e",str(path/"checkenv.js")],cwd=tmp,env=e,text=True,
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try: line=p.stderr.readline().strip()
+        finally:
+            p.terminate()
+            try: p.wait(timeout=10)
+            except subprocess.TimeoutExpired: p.kill()
+        return line
+    session_line=session_env("1"); catalog_line=session_env(None)
+    assert session_line=="CHECK_ENV=undefined",session_line
+    assert catalog_line=="CHECK_ENV=1",catalog_line
+    print("PASS: normal sessions clear PI_OFFLINE after startup; catalog engines keep it.")
     probe=[str(executable),"--mode","json","--print","--no-session","--provider","lab","--model","test-model","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files","--system-prompt","This is a connectivity check. Reply with OK only.","Reply OK."]
     test=subprocess.run(probe,cwd=tmp,env=env,text=True,capture_output=True,timeout=45)
     events=[json.loads(line) for line in test.stdout.splitlines() if line.startswith("{")]
@@ -963,4 +983,27 @@ export default function (pi) {
     for provider,model_id in (("opencode-go","kimi-k3"),("openrouter","not-a-listed-model"),("opencode-go","not-a-listed-model")):
         off_no_reasoning(provider,model_id)
     print("PASS: saved off with no real off value or an unlisted model sends no reasoning setting.")
+    # A listed model with no off key still gets Pi's own off setting (not stripped).
+    calls.clear()
+    run=subprocess.run([str(executable),"--mode","json","--print","--provider","opencode-go","--model","deepseek-v4-pro",
+        "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+        cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+    assert run.returncode==0 and len(calls)==1,(run.stdout,run.stderr,calls)
+    assert calls[0].get("thinking")=={"type":"disabled"},calls[0]
+    assert "reasoning_effort" not in calls[0],calls[0]
+    print("PASS: a listed model with no off key keeps Pi's off setting.")
+    # Custom models from models.json count as listed, so their off setting is kept too.
+    lab={"id":"test-model","reasoning":True,"compat":{"thinkingFormat":"openrouter"}}
+    (path/"models.json").write_text(json.dumps({"providers":{"lab":{
+        "baseUrl":f"http://127.0.0.1:{server.server_port}/v1","api":"openai-completions","apiKey":"$AGENT_LAB_KEY",
+        "authHeader":True,"models":[lab]}}}))
+    calls.clear()
+    run=subprocess.run([str(executable),"--mode","json","--print","--provider","lab","--model","test-model",
+        "--thinking","off","--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "--no-context-files","-e",str(root/"assets/auth.js"),"--system-prompt","Reply OK.","Reply OK."],
+        cwd=tmp,env=dict(env,AGENT_LAB_THINKING="off"),text=True,capture_output=True,timeout=60)
+    assert run.returncode==0 and len(calls)==1,(run.stdout,run.stderr,calls)
+    assert calls[0].get("reasoning")=={"effort":"none"},calls[0]
+    print("PASS: a Custom models.json model counts as listed and keeps its off setting.")
 server.shutdown()

@@ -57,16 +57,15 @@ public class ModelCatalogTest {
         check(details.get("openrouter").get("off-none").thinkingLevels.contains("off"), "explicit off value keeps off");
         check(details.get("openrouter").get("off-none").thinkingLevels.contains("xhigh"), "explicit xhigh kept");
         check(!details.get("openrouter").get("off-none").thinkingLevels.contains("max"), "unmapped max hidden");
-        check(!details.get("openrouter").get("no-off-value").thinkingLevels.contains("off"),
-            "reasoning model without an explicit off value hides off");
+        check(details.get("openrouter").get("no-off-value").thinkingLevels.contains("off"),
+            "listed reasoning model with no off key still offers off");
         check(details.get("openrouter").get("no-off-value").thinkingLevels.contains("low")
             && details.get("openrouter").get("no-off-value").thinkingLevels.contains("high"),
-            "other mapped levels stay offered without off");
-        check(ModelCatalog.offersOff(details.get("openrouter").get("off-none")), "real off value offers off");
-        check(!ModelCatalog.offersOff(details.get("openrouter").get("no-off-value")), "missing off value does not offer off");
+            "other mapped levels stay offered with off");
+        check(ModelCatalog.offersOff(details.get("openrouter").get("off-none")), "explicit off value offers off");
+        check(ModelCatalog.offersOff(details.get("openrouter").get("no-off-value")), "missing off key offers off");
         check(ModelCatalog.offersOff(details.get("openrouter").get("no-reason")), "non-reasoning model offers off");
-        check(!ModelCatalog.levelsWithoutOff().contains("off") && ModelCatalog.levelsWithoutOff().contains("high"),
-            "unknown model levels exclude off");
+        check(!ModelCatalog.offersOff(details.get("openrouter").get("m1")), "explicit null off hides off");
         ModelCatalog.Model merged = ModelCatalog.mergeDetail(or.models.get(0), details.get("openrouter").get("m1"));
         equal(details.get("openrouter").get("m1").thinkingLevels, merged.thinkingLevels, "detail merges thinking levels");
 

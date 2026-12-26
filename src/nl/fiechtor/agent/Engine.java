@@ -207,7 +207,7 @@ final class Engine {
         env.put("PI_PACKAGE_DIR",new File(prefix,"share/pi-bolt").getPath());
         env.put("SSL_CERT_FILE",new File(prefix,"etc/ssl/certs/ca-certificates.crt").getPath());
         env.put("TERMINFO",new File(prefix,"share/terminfo").getPath());
-        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("PI_OFFLINE");
+        env.remove("AGENT_LAB_KEY"); env.remove("AGENT_LAB_PROVIDER"); env.remove("AGENT_LAB_REFRESH"); env.remove("AGENT_LAB_THINKING"); env.remove("AGENT_LAB_SESSION"); env.remove("PI_OFFLINE");
         for(String name:new String[]{"AZURE_OPENAI_BASE_URL","AZURE_OPENAI_RESOURCE_NAME","AWS_REGION","AWS_DEFAULT_REGION",
                 "CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_GATEWAY_ID","GOOGLE_CLOUD_PROJECT","GOOGLE_CLOUD_LOCATION"})
             env.remove(name);
@@ -669,6 +669,9 @@ final class Engine {
                 if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}
                 if(cfg.resumeSession!=null&&!cfg.resumeSession.isEmpty()){cmd.add("--session");cmd.add(cfg.resumeSession);}
                 else if(cfg.continueLast)cmd.add("--continue");
+                // Sessions keep Pi's startup offline mode (offlineMode is fixed before extensions load)
+                // but auth.js clears PI_OFFLINE on session_start so grep/find can fetch missing rg/fd.
+                cfg.extraEnv.put("AGENT_LAB_SESSION","1");
                 ProcessBuilder pb=builder(cmd,home,agent,cwd,cfg);
                 pb.environment().putAll(cfg.mcp.env);
                 pb.environment().putAll(cfg.extraEnv);
