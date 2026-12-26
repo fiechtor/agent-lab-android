@@ -46,6 +46,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         ModelFiles.ensure(app);
         if ("pipeline".equals(mode)) return runPipeline(app, job);
         if ("personalization".equals(mode)) return runPersonalization(app, job);
+        if ("locked".equals(mode)) return runLocked(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
 
@@ -266,6 +267,115 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         }
         out.put("cases", results);
         return out;
+    }
+
+    private static boolean keyguardLocked(Context app) {
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km == null) return true;
+            return km.isKeyguardLocked() || km.isDeviceLocked();
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    private static JSONObject runLocked(Context app, JSONObject job) throws Exception {
+        File modelDir = ModelFiles.dir(app);
+        Map<String,String> dict = ModelFiles.dictionary(app);
+        SessionManager manager = SessionManager.INSTANCE;
+        if (!manager.ensureStore(app)) throw new IllegalStateException("App store could not be loaded");
+        Store store = manager.store;
+        manager.init(app, store, true);
+        Store.Provider provider = null;
+        for (Store.Provider p : store.providers) {
+            if ("https://10.0.2.2:8787/v1".equals(p.base)) { provider = p; break; }
+        }
+        if (provider == null) provider = store.addProvider("Custom", "https://10.0.2.2:8787/v1", "dummy-secret");
+        store.setDecisionModel(provider.id, "dummy-model");
+        McpServers.Server server = null;
+        for (McpServers.Server s : store.mcpServers) if ("homeassistant".equals(s.name)) { server = s; break; }
+        if (server == null) server = store.addServer("homeassistant", "https://10.0.2.2:8787/mcp", Collections.<String,String>emptyMap());
+        ArrayList<McpServers.Tool> tools = new ArrayList<>();
+        tools.add(new McpServers.Tool("homeassistant__GetLiveContext", "Live context"));
+        tools.add(new McpServers.Tool("intent__HassTurnOn", "Turn on"));
+        tools.add(new McpServers.Tool("intent__HassTurnOff", "Turn off"));
+        tools.add(new McpServers.Tool("light__HassLightSet", "Set light"));
+        tools.add(new McpServers.Tool("climate__HassClimateSetTemperature", "Set climate"));
+        store.setServerTools(server.id, tools);
+        store.setHomeAssistantServer(server.id);
+        Map<String,String> names = McpServers.engineNames(server);
+
+        String profileName = job.getString("profileName");
+        Store.Profile profile = store.findProfileByName(profileName);
+        if (profile == null)
+            profile = store.addProfile(profileName, Store.DEFAULT_PROMPT, provider.id, "dummy-model", "off");
+        store.setRouteSimpleCommands(profile.id, true);
+        store.setRouteVoice(profile.id, Store.ROUTE_SILENCE);
+        store.setProfileServers(profile.id, Collections.singletonList(server.id));
+        String grant = job.optString("grant", Store.GRANT_ALLOW);
+        for (Map.Entry<String,String> e : names.entrySet()) {
+            String raw = e.getKey();
+            boolean action = raw.contains("HassTurnOn") || raw.contains("HassTurnOff")
+                || raw.contains("HassLightSet") || raw.contains("HassClimateSetTemperature");
+            store.setGrant(profile.id, e.getValue(),
+                raw.contains("GetLiveContext") ? Store.GRANT_ALLOW : (action ? grant : Store.GRANT_ASK));
+        }
+
+        MapBytes base = new MapBytes();
+        SpeakerProfile speakerProfile = null;
+        JSONArray enroll = job.optJSONArray("enroll");
+        if (enroll != null && enroll.length() > 0) {
+            WakeStore enrolled = new WakeStore(base);
+            SpeakerEmbeddingExtractor ex = SpeakerModel.create(modelDir);
+            try {
+                for (int i = 0; i < enroll.length(); i++) {
+                    short[] pcm = readWav(new File(benchDir(app), enroll.getString(i)));
+                    float[] emb = SpeakerModel.embed(ex, pcm);
+                    String error = enrolled.addSpeakerSample(emb);
+                    if (error != null) throw new IllegalStateException(error);
+                }
+            } finally { try { ex.release(); } catch (Throwable ignored) {} }
+            speakerProfile = enrolled.speakerProfile();
+        }
+        WakeStore wakeStore = new WakeStore(base);
+        WakeStore.WakeWord word = new WakeStore.WakeWord("w1");
+        word.phrase = job.optString("phrase", "hey house");
+        word.variants = true;
+        word.profileId = profile.id;
+        word.mode = Voice.MODE_VOICE;
+        word.speaker = job.optString("speakerPolicy", WakeStore.SPEAKER_ANYONE);
+        wakeStore.addWakeWord(word);
+        WakeStore.Settings settings = wakeStore.settings();
+        settings.enabled = true;
+        settings.vad = job.optBoolean("vad", false);
+        wakeStore.saveSettings(settings);
+
+        File wavFile = new File(benchDir(app), job.getString("wav"));
+        WakeBenchCaptureSpeech speech = new WakeBenchCaptureSpeech(job.optString("transcript", ""));
+        WakePipeline pipeline = new WakePipeline(modelDir, new WavAudioSource(wavFile), wakeStore,
+            Collections.singletonList(word), settings, dict, speech, () -> keyguardLocked(app), false,
+            Voice.DEFAULT_LANGUAGE);
+        WakePipeline.Result r = pipeline.run();
+        boolean keyguard = keyguardLocked(app);
+        JSONObject result = new JSONObject();
+        result.put("profileId", profile.id);
+        result.put("profileName", profileName);
+        result.put("grant", grant);
+        result.put("keyguardLocked", keyguard);
+        result.put("matched", r.matched());
+        result.put("command", nullable(r.command));
+        result.put("speaker", r.speaker == null ? "NOT_TRAINED" : r.speaker.name());
+        result.put("lockedAtDetection", r.lockedAtDetection);
+        result.put("error", nullable(r.error));
+        result.put("speakerProfileReady", speakerProfile != null && speakerProfile.ready());
+        if (r.matched()) {
+            // Real delivery: AndroidWakeSink sees the keyguard and calls SessionManager.wakeCommand.
+            new AndroidWakeSink(app, wakeStore).deliver(r.word, r.command, r.speaker, r.lockedAtDetection);
+            result.put("deliveredToSink", true);
+        } else {
+            result.put("deliveredToSink", false);
+        }
+        return result;
     }
 
     private static JSONObject runPersonalization(Context app, JSONObject job) throws Exception {

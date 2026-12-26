@@ -64,8 +64,107 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def log(self, line):
+        print(line, flush=True)
+
+    def send_json(self, code, payload, extra=None, body=True):
+        data = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(code)
+        if body:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def do_DELETE(self):
+        if self.path.startswith("/mcp"):
+            self.send_json(200, None, body=False)
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    def handle_decisions(self, body):
+        state = body.get("state", "")
+        questions = body.get("questions") or {}
+        self.log("DECISIONS model=%s state=%r questions=%s" % (body.get("model"), state, ",".join(questions.keys())))
+        lowered = str(state).lower()
+        unrouted = any(word in lowered for word in ("weather", "joke", "news", "capital of"))
+        answers = {}
+        if unrouted:
+            if "gate" in questions:
+                answers["gate"] = {"choice": "other", "confidence": 1.0}
+        else:
+            if "gate" in questions:
+                answers["gate"] = {"choice": "command", "confidence": 1.0}
+            action = "off" if "turn off" in lowered else "on"
+            for key in questions:
+                if key.startswith("d") and key.endswith("_action"):
+                    answers[key] = {"choice": action, "confidence": 1.0}
+                elif key.startswith("d") and key.endswith("_when"):
+                    answers[key] = {"choice": "now", "confidence": 1.0}
+            if "day" in questions:
+                answers["day"] = {"choice": "today", "confidence": 1.0}
+            if "climate" in questions:
+                answers["climate"] = {"choice": "none", "confidence": 1.0}
+            if "scene" in questions:
+                answers["scene"] = {"choice": "none", "confidence": 1.0}
+            if "other_when" in questions:
+                answers["other_when"] = {"choice": "now", "confidence": 1.0}
+        self.send_json(200, {"answers": answers})
+
+    def handle_mcp(self, body):
+        method = body.get("method")
+        rid = body.get("id")
+        params = body.get("params") or {}
+        if method == "initialize":
+            self.log("MCP initialize")
+            self.send_json(200, {"jsonrpc": "2.0", "id": rid, "result": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "dummy-ha", "version": "1"}}}, {"Mcp-Session-Id": "dummy-session"})
+        elif method == "notifications/initialized":
+            self.send_json(202, None, body=False)
+        elif method == "tools/list":
+            self.log("MCP tools/list")
+            tools = [
+                {"name": "homeassistant__GetLiveContext", "description": "Live context", "inputSchema": {"type": "object"}},
+                {"name": "intent__HassTurnOn", "description": "Turn on", "inputSchema": {"type": "object"}},
+                {"name": "intent__HassTurnOff", "description": "Turn off", "inputSchema": {"type": "object"}},
+                {"name": "light__HassLightSet", "description": "Set light", "inputSchema": {"type": "object"}},
+                {"name": "climate__HassClimateSetTemperature", "description": "Set climate", "inputSchema": {"type": "object"}},
+            ]
+            self.send_json(200, {"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}})
+        elif method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            self.log("MCP CALL %s %s" % (name, json.dumps(args, sort_keys=True)))
+            if name == "homeassistant__GetLiveContext":
+                text = ("Live Context: An overview of the areas and the devices in this smart home:\n"
+                        "- areas: Kitchen\n  domain: light\n  names: Kitchen light\n  state: 'off'\n")
+            elif str(name).endswith("HassTurnOn"):
+                text = json.dumps({"speech": {"plain": {"speech": "Turned on the kitchen light"}},
+                                   "response_type": "action_done",
+                                   "data": {"success": [{"name": args.get("name", "Kitchen light")}]}})
+            elif str(name).endswith("HassTurnOff"):
+                text = json.dumps({"speech": {"plain": {"speech": "Turned off the kitchen light"}},
+                                   "response_type": "action_done",
+                                   "data": {"success": [{"name": args.get("name", "Kitchen light")}]}})
+            else:
+                text = "Done."
+            self.send_json(200, {"jsonrpc": "2.0", "id": rid, "result": {
+                "content": [{"type": "text", "text": text}], "isError": False}})
+        else:
+            self.log("MCP unknown method %s" % method)
+            self.send_json(200, {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}})
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        if self.path.rstrip("/").endswith("/mcp"):
+            return self.handle_mcp(body)
+        if self.path.rstrip("/").endswith("/decisions"):
+            return self.handle_decisions(body)
         messages = body.get("messages") or [{}]
         last = messages[-1]
         text = text_of(last)
