@@ -242,6 +242,11 @@ final class Voice {
     // Arguments stay in the sheet; the spoken form cuts long values.
     static String confirmSpoken(String title, String tool, Map<String,String> displayArgs,
             boolean guarded, String guardReason) {
+        return confirmSpoken(title, tool, displayArgs, guarded, guardReason, "");
+    }
+
+    static String confirmSpoken(String title, String tool, Map<String,String> displayArgs,
+            boolean guarded, String guardReason, String note) {
         StringBuilder b = new StringBuilder();
         if (guarded) {
             b.append("Command guard stopped ");
@@ -264,6 +269,10 @@ final class Voice {
                 String value = e.getValue() == null ? "" : e.getValue().replaceAll("\\s+", " ").trim();
                 b.append(value.isEmpty() ? "(empty)" : value);
             }
+        }
+        if (note != null && !note.trim().isEmpty()) {
+            if (b.length() > 0 && b.charAt(b.length() - 1) != ' ') b.append(' ');
+            b.append(note.trim());
         }
         return cutForSpeech(b.toString(), CONFIRM_SPEECH_MAX);
     }

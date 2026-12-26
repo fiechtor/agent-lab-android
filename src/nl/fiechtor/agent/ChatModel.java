@@ -11,7 +11,7 @@ final class ChatModel {
     enum State {
         PREPARING("…", "preparing"), RUNNING("…", "running"), WAITING("⏸", "waiting for you"),
         DONE("✓", "done"), FAILED("✗", "failed"), REFUSED("⊘", "refused"), NOT_RUN("–", "not run"),
-        UNKNOWN("?", "outcome unknown");
+        SCHEDULED("◷", "scheduled"), UNKNOWN("?", "outcome unknown");
         final String symbol, word;
         State(String symbol, String word) { this.symbol = symbol; this.word = word; }
         boolean terminal() { return ordinal() >= DONE.ordinal(); }
@@ -48,6 +48,9 @@ final class ChatModel {
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
         boolean live, expanded, routed, progress;
+        // A notice can carry its own label and tone (quiet, waiting/amber or trouble/red).
+        String label = "";
+        int tone = Header.TROUBLE;
         // Raised on every change, so a view knows when to redraw.
         int version;
 
@@ -237,11 +240,36 @@ final class ChatModel {
         turn.version++;
     }
 
+    // A timed result notice is muted when the command succeeded; red only for a real
+    // failure/refusal/not-run, amber for an unknown or partial outcome.
+    private static int timedTone(Map<?,?> details) {
+        // An unknown or partial outcome is amber even when its call state is FAILED.
+        if (Boolean.TRUE.equals(details.get("maybeHappened")) || Boolean.TRUE.equals(details.get("partial")))
+            return Header.WAITING;
+        boolean trouble = false, unknown = false;
+        Object calls = details.get("calls");
+        if (calls instanceof List) for (Object raw : (List<?>) calls) {
+            Map<?,?> entry = map(raw);
+            State state = State.DONE;
+            try { state = State.valueOf(string(entry.get("state"))); } catch (IllegalArgumentException ignored) {}
+            if (state == State.FAILED || state == State.REFUSED || state == State.NOT_RUN) trouble = true;
+            if (state == State.UNKNOWN) unknown = true;
+        }
+        if (trouble) return Header.TROUBLE;
+        return unknown ? Header.WAITING : Header.QUIET;
+    }
+
     private void routedDetails(Map<?,?> details) {
         if (details == null || details.isEmpty()) return;
         String utterance = string(details.get("utterance"));
         if (utterance.isEmpty()) return;
-        spokenOwner(utterance);
+        boolean timedResult = Boolean.TRUE.equals(details.get("timedResult"));
+        if (timedResult) {
+            Item notice = new Item(Item.NOTICE, utterance);
+            notice.label = "Scheduled";
+            notice.tone = timedTone(details);
+            items.add(notice);
+        } else spokenOwner(utterance);
         Item turn = routedTurn();
         Object calls = details.get("calls");
         if (calls instanceof List) for (Object raw : (List<?>) calls) {
@@ -255,6 +283,9 @@ final class ChatModel {
         }
         routedAnswer(turn, string(details.get("answer")));
     }
+
+    // A scheduled command's later result, shown without repeating the owner's message.
+    void routedTimedResult(Map<?,?> details) { routedDetails(details); }
 
     // The turn that still receives parts, or null.
     Item openTurn() { return turn != null && turn.live ? turn : null; }

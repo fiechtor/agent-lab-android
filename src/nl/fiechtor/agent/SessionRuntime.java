@@ -42,8 +42,11 @@ final class SessionRuntime {
     // Per session: the last routed spoken command, cleared whenever a message goes to the LLM.
     String previousRoutedCommand;
     private final HashMap<String,RoutedCall> routedCalls = new HashMap<>();
-    private static final int ROUTE_MODEL_BUDGET_MS = 6000, ROUTE_MCP_TIMEOUT_MS = 8000;
-    private static final long ROUTE_METADATA_BUDGET_MS = 6000;
+    // A cold start can slow the first Home Assistant and model calls; the whole routing wait
+    // before falling back to the LLM is capped at about 20 s, shared by metadata and models.
+    private static final long ROUTE_TOTAL_BUDGET_MS = 20000L;
+    private static final int ROUTE_MODEL_TIMEOUT_MS = 15000;
+    private static final int ROUTE_MCP_TIMEOUT_MS = 8000, ROUTE_METADATA_TIMEOUT_MS = 15000;
     // Bumped on every routed utterance and every message sent to the LLM; a route only records
     // the previous routed command while its generation is still current.
     private long routeGeneration;
@@ -62,22 +65,38 @@ final class SessionRuntime {
         final RoutedRequest request;
         final String routeId;
         final String serverId, serverUrl, sessionId;
+        final int serverRevision;
         final LinkedHashMap<String,String> serverHeaders;
         final List<Routing.Prepared> calls;
         final ChatModel.Item turn;
         final Routing.Result[] results;
         final ChatModel.Part[] parts;
         final ChatModel.State[] states;
+        final Routing.Prepared[] inverse;
+        final long[] dueAt, inverseDueAt;
+        final boolean anyTimed;
+        final ArrayList<TimedCommands.Entry> scheduledEntries = new ArrayList<>();
+        final String[] undoIds, undoSummaries;
+        final boolean[] undoCancelled, undoSettled, started;
         int remaining;
-        boolean finished;
-        RoutedJob(RoutedRequest request, String serverId, String serverUrl, String sessionId,
-                LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item turn) {
+        boolean finished, enqueuing, applied;
+        RoutedJob(RoutedRequest request, String serverId, int serverRevision, String serverUrl, String sessionId,
+                LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item turn,
+                Routing.Prepared[] inverse, long[] dueAt, long[] inverseDueAt, boolean anyTimed) {
             this.request = request; this.routeId = UUID.randomUUID().toString();
-            this.serverId = serverId; this.serverUrl = serverUrl; this.sessionId = sessionId;
+            this.serverId = serverId; this.serverRevision = serverRevision;
+            this.serverUrl = serverUrl; this.sessionId = sessionId;
             this.serverHeaders = serverHeaders; this.calls = calls; this.turn = turn;
+            this.inverse = inverse; this.dueAt = dueAt; this.inverseDueAt = inverseDueAt;
+            this.anyTimed = anyTimed;
             results = new Routing.Result[calls.size()];
             parts = new ChatModel.Part[calls.size()];
             states = new ChatModel.State[calls.size()];
+            undoIds = new String[calls.size()];
+            undoSummaries = new String[calls.size()];
+            undoCancelled = new boolean[calls.size()];
+            undoSettled = new boolean[calls.size()];
+            started = new boolean[calls.size()];
             remaining = calls.size();
         }
     }
@@ -86,7 +105,7 @@ final class SessionRuntime {
         final RoutedJob job;
         final int index;
         final ChatModel.Part part;
-        boolean started;
+        boolean started, decided, allowed;
         RoutedCall(String id, RoutedJob job, int index, ChatModel.Part part) {
             this.id = id; this.job = job; this.index = index; this.part = part;
         }
@@ -385,10 +404,13 @@ final class SessionRuntime {
             LinkedHashMap<String,String> headers, String decBase, String decKey, String decModel,
             String extBase, String extKey, String extModel) {
         try {
+            final long routeDeadline = System.currentTimeMillis() + ROUTE_TOTAL_BUDGET_MS;
             McpClient.CallResult live;
             try {
+                long remaining = routeDeadline - System.currentTimeMillis();
+                if (remaining <= 0) { fallbackFromWorker(req); return; }
                 live = McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
-                    Collections.<String,Object>emptyMap(), ROUTE_MCP_TIMEOUT_MS, ROUTE_METADATA_BUDGET_MS);
+                    Collections.<String,Object>emptyMap(), ROUTE_METADATA_TIMEOUT_MS, remaining);
             } catch (Exception e) { fallbackFromWorker(req); return; }
             if (live.isError) { fallbackFromWorker(req); return; }
             String liveText = McpServers.redact(live.text, headers.values());
@@ -397,25 +419,29 @@ final class SessionRuntime {
             Router router = new Router(home.areas, home.devices, req.previous, req.utterance);
             final Map<String,Object> decisionQuestions = router.decisionQuestions();
             final Map<String,Object> extractionQuestions = Router.extractionQuestions();
+            long remaining = routeDeadline - System.currentTimeMillis();
+            if (remaining <= 0) { fallbackFromWorker(req); return; }
+            final int modelTimeout = (int) Math.min((long) ROUTE_MODEL_TIMEOUT_MS, Math.max(1L, remaining));
             final DecisionBox decision = new DecisionBox();
-            Thread decisionThread = new Thread(() -> decision.done(askModel(decBase, decKey, decModel, router.state(), decisionQuestions)),
+            Thread decisionThread = new Thread(() -> decision.done(
+                askModel(decBase, decKey, decModel, router.state(), decisionQuestions, modelTimeout)),
                 "route-decision");
             decisionThread.setDaemon(true);
             decisionThread.start();
             final DecisionBox extraction = new DecisionBox();
             if (extBase != null) {
-                Thread extractionThread = new Thread(() ->
-                    extraction.done(askModel(extBase, extKey, extModel, router.state(), extractionQuestions)), "route-extraction");
+                Thread extractionThread = new Thread(() -> extraction.done(
+                    askModel(extBase, extKey, extModel, router.state(), extractionQuestions, modelTimeout)),
+                    "route-extraction");
                 extractionThread.setDaemon(true);
                 extractionThread.start();
             }
-            long deadline = System.currentTimeMillis() + ROUTE_MODEL_BUDGET_MS;
-            DecisionsClient.Reply decided = await(decision, deadline);
+            DecisionsClient.Reply decided = await(decision, routeDeadline);
             if (decided == null || !decided.ok()) { fallbackFromWorker(req); return; }
             Router.Outcome outcome = router.sort(decided.answers);
             if (outcome.kind == Router.Outcome.Kind.VALUES) {
                 if (extBase == null) { fallbackFromWorker(req); return; }
-                DecisionsClient.Reply values = await(extraction, deadline);
+                DecisionsClient.Reply values = await(extraction, routeDeadline);
                 if (values == null || !values.ok()) { fallbackFromWorker(req); return; }
                 outcome = router.finish(decided.answers, values.answers, ZonedDateTime.now());
             }
@@ -431,9 +457,9 @@ final class SessionRuntime {
     }
 
     private static DecisionsClient.Reply askModel(String base, String key, String model, String state,
-            Map<String,Object> questions) {
+            Map<String,Object> questions, int timeoutMs) {
         try {
-            return new DecisionsClient(base, key).ask(model, state, questions);
+            return new DecisionsClient(base, key, timeoutMs).ask(model, state, questions);
         } catch (RuntimeException e) {
             return null;
         }
@@ -469,20 +495,61 @@ final class SessionRuntime {
             fallbackOnMain(req);
             return;
         }
-        startRouted(req, prepared, server.id, server.url, new LinkedHashMap<>(server.headers));
+        boolean anyTimed = false;
+        for (Routing.Prepared p : prepared) anyTimed |= Routing.isTimed(p);
+        if (anyTimed && !manager.canScheduleExactAlarms()) {
+            String reason = "Timed commands need Alarms & reminders access. Allow it in Settings > Routing.";
+            refuseRouted(req, prepared, reason);
+            manager.promptExactAlarm(reason);
+            return;
+        }
+        for (Routing.Prepared p : prepared) {
+            if (p.call.forSeconds > 0 && Routing.inverse(profile, server, p) == null) {
+                refuseRouted(req, prepared,
+                    "This profile is not granted the tool needed to undo the change later.");
+                return;
+            }
+        }
+        startRouted(req, prepared, server, new LinkedHashMap<>(server.headers));
     }
 
-    private void startRouted(RoutedRequest req, List<Routing.Prepared> prepared, String serverId,
-            String serverUrl, LinkedHashMap<String,String> serverHeaders) {
+    private void startRouted(RoutedRequest req, List<Routing.Prepared> prepared, McpServers.Server server,
+            LinkedHashMap<String,String> serverHeaders) {
         Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
         if (profile == null) { fallbackOnMain(req); return; }
+        int n = prepared.size();
+        Routing.Prepared[] inverse = new Routing.Prepared[n];
+        long[] dueAt = new long[n], inverseDueAt = new long[n];
+        String[] notes = new String[n];
+        boolean[] forceConfirm = new boolean[n];
+        boolean anyTimed = false;
+        for (int i = 0; i < n; i++) {
+            Routing.Prepared p = prepared.get(i);
+            if (p.call.at != null) {
+                anyTimed = true;
+                dueAt[i] = p.call.at.toInstant().toEpochMilli();
+                notes[i] = "Runs " + TimedCommands.at(dueAt[i]) + " without asking again.";
+            } else if (p.call.forSeconds > 0) {
+                anyTimed = true;
+                inverse[i] = Routing.inverse(profile, server, p);
+                if (inverse[i] == null) {
+                    refuseRouted(req, prepared,
+                        "This profile is not granted the tool needed to undo the change later.");
+                    return;
+                }
+                notes[i] = Routing.durationNote(p.call, inverse[i].call, p.call.forSeconds);
+                String primaryLevel = profile.grants.get(p.engineTool), inverseLevel = profile.grants.get(inverse[i].engineTool);
+                forceConfirm[i] = Store.GRANT_ASK.equals(primaryLevel) || Store.GRANT_ASK.equals(inverseLevel);
+            }
+        }
         chat.clearRouteNotice();
         manager.recordTitle(this, req.utterance);
         ChatModel.Item owner = chat.spokenOwner(req.utterance);
         ChatModel.Item turn = chat.routedTurn();
-        RoutedJob job = new RoutedJob(req, serverId, serverUrl, sessionId, serverHeaders, prepared, turn);
+        RoutedJob job = new RoutedJob(req, server.id, server.urlRevision, server.url, sessionId,
+            serverHeaders, prepared, turn, inverse, dueAt, inverseDueAt, anyTimed);
         ArrayList<Confirmations.Request> requests = new ArrayList<>();
-        for (int i = 0; i < prepared.size(); i++) {
+        for (int i = 0; i < n; i++) {
             Routing.Prepared p = prepared.get(i);
             String callId = "route-" + UUID.randomUUID().toString();
             ChatModel.Part part = chat.routedCall(turn, callId, p.engineTool, p.call.args);
@@ -493,6 +560,8 @@ final class SessionRuntime {
             Confirmations.Request request = new Confirmations.Request(callId, p.engineTool, p.canonical, p.display);
             request.callId = callId;
             request.routed = true;
+            if (notes[i] != null) request.note = notes[i];
+            request.forceConfirm = forceConfirm[i];
             requests.add(request);
         }
         manager.notifyDelta(this);
@@ -500,15 +569,63 @@ final class SessionRuntime {
         String workspace = engine != null ? engine.workspaceFor(profileId) : null;
         String home = engine != null ? engine.homeFor(profileId) : null;
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
-        for (Confirmations.Request request : requests) confirmations.enqueue(request, profile, workspace, home, timeout);
+        job.enqueuing = true;
+        for (Confirmations.Request request : requests) {
+            if (job.applied || job.finished) break;
+            confirmations.enqueue(request, profile, workspace, home, timeout);
+        }
+        job.enqueuing = false;
+        if (anyTimed) maybeApplyTimedBatch(job);
         if (confirmations.hasPending()) manager.confirmationChanged(this);
         else manager.notifyDelta(this);
+    }
+
+    private void refuseRouted(RoutedRequest req, List<Routing.Prepared> prepared, String reason) {
+        if (closed || activeRoute != req) return;
+        chat.clearRouteNotice();
+        manager.recordTitle(this, req.utterance);
+        ChatModel.Item owner = chat.spokenOwner(req.utterance);
+        ChatModel.Item turn = chat.routedTurn();
+        ArrayList<Routing.Result> results = new ArrayList<>();
+        ArrayList<Object> callList = new ArrayList<>();
+        for (Routing.Prepared p : prepared) {
+            String callId = "route-" + UUID.randomUUID().toString();
+            ChatModel.Part part = chat.routedCall(turn, callId, p.engineTool, p.call.args);
+            chat.routedCall(turn, part, ChatModel.State.NOT_RUN, reason, reason);
+            results.add(new Routing.Result(false, "", reason));
+            LinkedHashMap<String,Object> entry = new LinkedHashMap<>();
+            entry.put("callId", callId);
+            entry.put("tool", p.engineTool);
+            entry.put("args", p.call.args);
+            entry.put("state", ChatModel.State.NOT_RUN.name());
+            entry.put("output", reason);
+            entry.put("reason", reason);
+            callList.add(entry);
+        }
+        String answer = "Not scheduled: " + reason;
+        chat.routedAnswer(turn, answer);
+        manager.notifyDelta(this);
+        LinkedHashMap<String,Object> details = new LinkedHashMap<>();
+        details.put("routeId", UUID.randomUUID().toString());
+        details.put("utterance", req.utterance);
+        details.put("calls", callList);
+        details.put("answer", answer);
+        LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
+        payload.put("context", Routing.notRunContextText(req.utterance, prepared, results));
+        payload.put("details", details);
+        manager.recordRoutedSession(this, sessionId, req.utterance, (String) payload.get("context"), details);
+        sendRouteContext(payload);
+        endActiveRoute(req);
+        manager.routedFinished(this, answer, true);
+        continueRouteQueue();
     }
 
     private void answerRouted(final Confirmations.Request request, boolean allow, String reason) {
         if (closed) return;
         final RoutedCall routed = routedCalls.get(request.id);
         if (routed == null) return;
+        RoutedJob job = routed.job;
+        if (job.anyTimed) { answerTimedRouted(routed, request, allow, reason); return; }
         if (!allow) {
             String why = reason == null || reason.isEmpty() ? Confirmations.DENY_REASON : reason;
             finishRoutedCall(routed, new Routing.Result(false, "", ChatModel.REFUSED + why), ChatModel.State.REFUSED);
@@ -516,7 +633,6 @@ final class SessionRuntime {
         }
         Store store = manager.store;
         Store.Profile current = store == null ? null : store.findProfile(profileId);
-        RoutedJob job = routed.job;
         McpServers.Server server = store == null ? null : store.findServer(job.serverId);
         String level = current == null ? null : current.grants.get(request.tool);
         if (current == null || !Store.GRANT_ASK.equals(level) && !Store.GRANT_ALLOW.equals(level)) {
@@ -530,10 +646,15 @@ final class SessionRuntime {
             return;
         }
         routed.started = true;
+        job.started[routed.index] = true;
         journalRoutedSnapshot(job);
         final Routing.Prepared prepared = job.calls.get(routed.index);
         chat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
         manager.notifyDelta(this);
+        startRoutedNetwork(job, routed, prepared);
+    }
+
+    private void startRoutedNetwork(final RoutedJob job, final RoutedCall routed, final Routing.Prepared prepared) {
         new Thread(() -> {
             Routing.Result result;
             try {
@@ -548,19 +669,273 @@ final class SessionRuntime {
             ChatModel.State endState = done.ok ? ChatModel.State.DONE
                 : done.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED;
             manager.main.post(() -> {
-                if (closed) return;
+                if (closed) {
+                    if (job.undoIds[routed.index] == null) return;
+                    Routing.Result settled = settleUndo(job, routed.index, done);
+                    job.results[routed.index] = settled;
+                    job.states[routed.index] = endState;
+                    reportClosedPrimary(job, routed.index, settled, endState, System.currentTimeMillis());
+                    return;
+                }
                 finishRoutedCall(routed, done, endState);
             });
         }, "route-call").start();
     }
 
+    private void answerTimedRouted(final RoutedCall routed, final Confirmations.Request request,
+            boolean allow, String reason) {
+        RoutedJob job = routed.job;
+        if (job.applied || job.finished) return;
+        if (!allow) {
+            String why = reason == null || reason.isEmpty() ? Confirmations.DENY_REASON : reason;
+            denyTimedBatch(job, routed, ChatModel.REFUSED + why,
+                "Another part of this command was refused, so nothing was scheduled.");
+            return;
+        }
+        Store store = manager.store;
+        Store.Profile current = store == null ? null : store.findProfile(profileId);
+        McpServers.Server server = store == null ? null : store.findServer(job.serverId);
+        String level = current == null ? null : current.grants.get(request.tool);
+        if (current == null || !Store.GRANT_ASK.equals(level) && !Store.GRANT_ALLOW.equals(level)) {
+            denyTimedBatch(job, routed, ChatModel.REFUSED + "This profile is not granted the " + request.tool + " tool.",
+                "Another part of this command was refused, so nothing was scheduled.");
+            return;
+        }
+        if (server == null || !Routing.usesServer(store, current, server)) {
+            denyTimedBatch(job, routed,
+                ChatModel.REFUSED + "The Home Assistant server is no longer selected for this profile.",
+                "Another part of this command was refused, so nothing was scheduled.");
+            return;
+        }
+        routed.decided = true;
+        routed.allowed = true;
+        maybeApplyTimedBatch(job);
+    }
+
+    private void maybeApplyTimedBatch(RoutedJob job) {
+        if (job == null || job.applied || job.finished || job.enqueuing) return;
+        for (RoutedCall rc : new ArrayList<>(routedCalls.values()))
+            if (rc.job == job && !rc.decided) return;
+        applyTimedBatch(job);
+    }
+
+    private void denyTimedBatch(RoutedJob job, RoutedCall denied, String deniedMessage, String othersMessage) {
+        if (job.applied || job.finished) return;
+        job.applied = true;
+        ArrayList<String> ids = new ArrayList<>();
+        ArrayList<RoutedCall> calls = new ArrayList<>();
+        for (RoutedCall rc : new ArrayList<>(routedCalls.values())) {
+            if (rc.job != job) continue;
+            ids.add(rc.id);
+            calls.add(rc);
+        }
+        if (confirmations.remove(ids)) manager.confirmationChanged(this);
+        for (RoutedCall rc : calls) {
+            if (rc == denied)
+                finishRoutedCall(rc, new Routing.Result(false, "", deniedMessage), ChatModel.State.REFUSED);
+            else
+                finishRoutedCall(rc, new Routing.Result(false, "", othersMessage), ChatModel.State.NOT_RUN);
+        }
+    }
+
+    private void applyTimedBatch(RoutedJob job) {
+        if (job.applied || job.finished || closed) return;
+        job.applied = true;
+        Store store = manager.store;
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        McpServers.Server server = store == null ? null : store.findServer(job.serverId);
+        if (profile == null || server == null || server.keyError || server.urlRevision != job.serverRevision
+                || store.homeAssistantServer() == null || !server.id.equals(store.homeAssistantServer().id)
+                || !Routing.usesServer(store, profile, server)) {
+            failTimedBatchInner(job, "The Home Assistant server or profile is no longer available.");
+            return;
+        }
+        for (RoutedCall rc : new ArrayList<>(routedCalls.values())) {
+            if (rc.job != job) continue;
+            String why = null;
+            Routing.Prepared p = job.calls.get(rc.index);
+            String level = profile.grants.get(p.engineTool);
+            if (!Store.GRANT_ASK.equals(level) && !Store.GRANT_ALLOW.equals(level))
+                why = "This profile is not granted the " + p.engineTool + " tool.";
+            if (why == null && p.call.forSeconds > 0) {
+                Routing.Prepared inv = job.inverse[rc.index];
+                String invLevel = inv == null ? null : profile.grants.get(inv.engineTool);
+                if (inv == null || !Store.GRANT_ASK.equals(invLevel) && !Store.GRANT_ALLOW.equals(invLevel))
+                    why = "This profile is not granted the tool needed to undo the change later.";
+            }
+            if (why != null) { failTimedBatchInner(job, why); return; }
+            if (!rc.allowed) { failTimedBatchInner(job, "The command was refused."); return; }
+        }
+        ArrayList<TimedCommands.Entry> entries = new ArrayList<>();
+        String[] pendingUndoIds = new String[job.calls.size()];
+        String[] pendingUndoSummaries = new String[job.calls.size()];
+        long[] pendingUndoAt = new long[job.calls.size()];
+        long applyNow = System.currentTimeMillis();
+        for (int i = 0; i < job.calls.size(); i++) {
+            Routing.Prepared p = job.calls.get(i);
+            if (p.call.at != null) {
+                entries.add(timedEntry(profile, server, p, job.dueAt[i],
+                    Store.GRANT_ASK.equals(profile.grants.get(p.engineTool)), job.request.utterance));
+            } else if (p.call.forSeconds > 0) {
+                Routing.Prepared inv = job.inverse[i];
+                long provisional = applyNow + p.call.forSeconds * 1000L;
+                TimedCommands.Entry invEntry = timedEntry(profile, server, inv, provisional,
+                    Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)), job.request.utterance);
+                invEntry.undo = true;
+                entries.add(invEntry);
+                pendingUndoIds[i] = invEntry.id;
+                pendingUndoAt[i] = provisional;
+                pendingUndoSummaries[i] = Routing.undoSummary(inv.call, provisional);
+            }
+        }
+        ArrayList<TimedCommands.Entry> added = new ArrayList<>();
+        for (TimedCommands.Entry entry : entries) {
+            boolean ok;
+            try { ok = manager.addAndArmTimed(entry); }
+            catch (Exception e) { ok = false; }
+            if (!ok) {
+                for (TimedCommands.Entry done : added) manager.cancelTimed(done.id);
+                failTimedBatchInner(job, "Could not schedule the timed command.");
+                return;
+            }
+            added.add(entry);
+        }
+        job.scheduledEntries.addAll(entries);
+        for (int i = 0; i < job.calls.size(); i++) {
+            job.undoIds[i] = pendingUndoIds[i];
+            job.undoSummaries[i] = pendingUndoSummaries[i];
+            job.inverseDueAt[i] = pendingUndoAt[i];
+        }
+        for (int i = 0; i < job.calls.size(); i++) {
+            Routing.Prepared p = job.calls.get(i);
+            RoutedCall rc = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
+            if (rc == null) continue;
+            if (p.call.at != null) {
+                String msg = "Scheduled for " + TimedCommands.forTime(job.dueAt[i]) + ".";
+                finishRoutedCall(rc, new Routing.Result(true, msg, msg), ChatModel.State.SCHEDULED);
+            } else if (!rc.started) {
+                rc.started = true;
+                job.started[i] = true;
+                if (job.undoIds[i] != null) TimedCommandService.primaryStarted(job.undoIds[i]);
+                chat.routedCall(job.turn, rc.part, ChatModel.State.RUNNING, "", "");
+                journalRoutedSnapshot(job);
+                manager.notifyDelta(this);
+                startRoutedNetwork(job, rc, p);
+            }
+        }
+    }
+
+    private void failTimedBatchInner(RoutedJob job, String reason) {
+        String message = "Not scheduled: " + reason;
+        ArrayList<RoutedCall> calls = new ArrayList<>();
+        for (RoutedCall rc : new ArrayList<>(routedCalls.values()))
+            if (rc.job == job && !rc.started) calls.add(rc);
+        for (RoutedCall rc : calls)
+            finishRoutedCall(rc, new Routing.Result(false, "", message), ChatModel.State.NOT_RUN);
+    }
+
+    private TimedCommands.Entry timedEntry(Store.Profile profile, McpServers.Server server,
+            Routing.Prepared prepared, long dueAt, boolean askConfirmed, String utterance) {
+        TimedCommands.Entry e = new TimedCommands.Entry();
+        e.id = "timed-" + UUID.randomUUID().toString();
+        e.profileId = profile.id; e.profileName = profile.name == null ? "" : profile.name;
+        e.sessionPath = sessionPath == null ? "" : sessionPath;
+        e.sessionId = sessionId == null ? "" : sessionId;
+        e.utterance = utterance == null ? "" : utterance;
+        e.serverId = server.id; e.serverRevision = server.urlRevision;
+        e.tool = prepared.call.tool; e.engineTool = prepared.engineTool;
+        e.args = new LinkedHashMap<>(prepared.call.args);
+        e.canonical = new LinkedHashMap<>(prepared.canonical);
+        e.display = new LinkedHashMap<>(prepared.display);
+        e.dueAt = dueAt; e.askConfirmed = askConfirmed;
+        return e;
+    }
+
+    // Settles the undo of a duration call when the primary returns: cancel it when the call
+    // definitely did not happen, otherwise count the duration from this result and re-arm it.
+    private Routing.Result settleUndo(RoutedJob job, int index, Routing.Result result) {
+        if (job == null || index < 0 || index >= job.calls.size() || job.undoIds[index] == null
+                || job.undoSettled[index]) return result;
+        Routing.Prepared prepared = job.calls.get(index);
+        if (prepared == null || prepared.call.forSeconds <= 0) return result;
+        job.undoSettled[index] = true;
+        String undoId = job.undoIds[index];
+        try {
+            if (Routing.cancelsUndo(prepared.call, result)) {
+                if (manager.cancelTimed(undoId)) {
+                    job.undoCancelled[index] = true;
+                    job.undoSummaries[index] = "";
+                    for (int i = job.scheduledEntries.size() - 1; i >= 0; i--) {
+                        TimedCommands.Entry scheduled = job.scheduledEntries.get(i);
+                        if (scheduled != null && undoId.equals(scheduled.id)) job.scheduledEntries.remove(i);
+                    }
+                    result = Routing.withUndoCancelled(result, job.inverseDueAt[index]);
+                }
+            } else {
+                long newDue = System.currentTimeMillis() + prepared.call.forSeconds * 1000L;
+                if (manager.rescheduleTimed(undoId, newDue)) {
+                    job.inverseDueAt[index] = newDue;
+                    Routing.Prepared inv = job.inverse[index];
+                    if (inv != null) job.undoSummaries[index] = Routing.undoSummary(inv.call, newDue);
+                    for (TimedCommands.Entry scheduled : job.scheduledEntries)
+                        if (scheduled != null && undoId.equals(scheduled.id)) scheduled.dueAt = newDue;
+                } else {
+                    // The entry may have been cancelled by the owner while the primary ran.
+                    boolean found = false;
+                    for (TimedCommands.Entry scheduled : job.scheduledEntries)
+                        if (scheduled != null && undoId.equals(scheduled.id)) found = true;
+                    if (!found) job.undoSummaries[index] = "";
+                }
+            }
+        } finally {
+            TimedCommandService.primaryFinished(undoId);
+        }
+        return result;
+    }
+
+    // The session closed (restart or removal) while a duration primary was in flight. Its undo
+    // was settled and its result put into the job above; rebuild the full snapshot (other
+    // in-flight calls stay unknown and scheduled entries stay listed), journal it, and notify.
+    private void reportClosedPrimary(RoutedJob job, int index, Routing.Result result, ChatModel.State state, long now) {
+        if (index < 0 || index >= job.calls.size()) return;
+        Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
+        if (profile == null) return;
+        LinkedHashMap<String,Object> payload = snapshotPayload(job);
+        @SuppressWarnings("unchecked")
+        Map<String,Object> details = (Map<String,Object>) payload.get("details");
+        manager.recordRoutedSession(this, sessionId, job.request.utterance,
+            (String) payload.get("context"), details);
+        Routing.Prepared prepared = job.calls.get(index);
+        TimedCommands.Result r = new TimedCommands.Result();
+        r.id = "primary-" + UUID.randomUUID().toString();
+        r.profileId = profileId;
+        r.profileName = profile.name == null ? "" : profile.name;
+        r.sessionPath = sessionPath == null ? "" : sessionPath;
+        r.sessionId = sessionId == null ? "" : sessionId;
+        r.utterance = job.request.utterance;
+        r.tool = prepared.call.tool;
+        r.engineTool = prepared.engineTool;
+        r.args = new LinkedHashMap<>(prepared.call.args);
+        r.canonical = new LinkedHashMap<>(prepared.canonical);
+        r.display = new LinkedHashMap<>(prepared.display);
+        r.state = (state == null ? ChatModel.State.FAILED : state).name();
+        r.message = result.message;
+        r.maybeHappened = result.maybeHappened;
+        r.partial = result.partial;
+        r.dueAt = job.inverseDueAt[index] > 0 ? job.inverseDueAt[index] : now;
+        r.finishedAt = now;
+        manager.notifyTimedResult(r);
+    }
+
     private void finishRoutedCall(RoutedCall routed, Routing.Result result, ChatModel.State state) {
         routedCalls.remove(routed.id);
         RoutedJob job = routed.job;
-        job.results[routed.index] = result;
-        job.states[routed.index] = state;
+        int index = routed.index;
+        result = settleUndo(job, index, result);
+        job.results[index] = result;
+        job.states[index] = state;
         chat.routedCall(job.turn, routed.part, state, result.message,
-            state == ChatModel.State.DONE ? "" : result.message);
+            state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED ? "" : result.message);
         if (--job.remaining <= 0) completeRoutedJob(job);
         else {
             journalRoutedSnapshot(job);
@@ -576,6 +951,14 @@ final class SessionRuntime {
         if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
+        StringBuilder undo = new StringBuilder();
+        for (String summary : job.undoSummaries) {
+            if (summary == null || summary.isEmpty()) continue;
+            if (undo.length() > 0) undo.append(' ');
+            undo.append(summary);
+        }
+        if (undo.length() > 0) answer = answer.isEmpty() ? undo.toString() : answer + " " + undo;
+        if (answer.isEmpty()) answer = "Done.";
         chat.routedAnswer(job.turn, answer);
         manager.notifyDelta(this);
         LinkedHashMap<String,Object> payload = routePayload(job, answer);
@@ -608,8 +991,7 @@ final class SessionRuntime {
                     : job.states[i];
                 continue;
             }
-            RoutedCall active = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
-            if (active != null && active.started) {
+            if (job.started[i]) {
                 results[i] = new Routing.Result(false, false, true, "", Routing.UNKNOWN_OUTCOME);
                 states[i] = ChatModel.State.UNKNOWN;
             } else {
@@ -618,6 +1000,13 @@ final class SessionRuntime {
             }
         }
         String answer = Routing.summary(Arrays.asList(results));
+        StringBuilder undo = new StringBuilder();
+        for (String summary : job.undoSummaries) {
+            if (summary == null || summary.isEmpty()) continue;
+            if (undo.length() > 0) undo.append(' ');
+            undo.append(summary);
+        }
+        if (undo.length() > 0) answer = answer.isEmpty() ? undo.toString() : answer + " " + undo;
         if (answer.isEmpty()) answer = Routing.NOT_RUN;
         return buildRoutePayload(job, results, states, answer);
     }
@@ -638,13 +1027,26 @@ final class SessionRuntime {
             Routing.Result result = results[i];
             entry.put("state", state.name());
             entry.put("output", result == null ? "" : result.message);
-            entry.put("reason", state == ChatModel.State.DONE || result == null ? "" : result.message);
+            entry.put("reason", state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED || result == null ? "" : result.message);
             calls.add(entry);
         }
         details.put("calls", calls);
         details.put("answer", answer);
         LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
-        payload.put("context", Routing.contextText(job.request.utterance, job.calls, Arrays.asList(results)));
+        boolean allScheduled = !job.scheduledEntries.isEmpty();
+        boolean anyProgress = false, anyMaybe = false;
+        for (int i = 0; i < results.length; i++) {
+            Routing.Result r = results[i];
+            if (r != null && r.progressed()) anyProgress = true;
+            else if (r != null && r.maybeHappened) anyMaybe = true;
+            if (i >= states.length || states[i] != ChatModel.State.SCHEDULED) allScheduled = false;
+        }
+        String context;
+        if (allScheduled) context = Routing.scheduledContextText(job.request.utterance, job.scheduledEntries);
+        else if (!anyProgress && !anyMaybe && job.anyTimed && job.scheduledEntries.isEmpty())
+            context = Routing.notRunContextText(job.request.utterance, job.calls, Arrays.asList(results));
+        else context = Routing.contextText(job.request.utterance, job.calls, Arrays.asList(results), job.scheduledEntries);
+        payload.put("context", context);
         payload.put("details", details);
         return payload;
     }
@@ -722,6 +1124,20 @@ final class SessionRuntime {
                 manager.routedFinished(this, "", true);
             }
         }
+    }
+
+    // A scheduled command's result, shown in this session's chat and added to its hidden context.
+    void appendTimedResult(TimedCommands.Result result) {
+        if (closed || result == null || result.utterance == null || result.utterance.isEmpty()) return;
+        LinkedHashMap<String,Object> details = result.details();
+        String context = Routing.timedResultContextText(result);
+        manager.recordRoutedSession(this, sessionId, result.utterance, context, details);
+        chat.routedTimedResult(details);
+        manager.notifyDelta(this);
+        LinkedHashMap<String,Object> payload = new LinkedHashMap<>();
+        payload.put("context", context);
+        payload.put("details", details);
+        sendRouteContext(payload);
     }
 
     void answerGate(Confirmations.Request request, boolean allow, String reason) {
@@ -811,6 +1227,7 @@ final class SessionRuntime {
                 if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("entries"), data.optString("leafId"));
                 historyLoaded = true;
                 manager.notifyRuntime(this);
+                manager.deliverTimedResults(this);
                 return;
             }
             if ("skills".equals(id)) {
@@ -850,7 +1267,7 @@ final class SessionRuntime {
                         }
                     });
                 }, "todo-restore").start();
-                if (e.optBoolean("success")) { bootOk = true; maybeReady(); }
+                if (e.optBoolean("success")) { bootOk = true; maybeReady(); manager.deliverTimedResults(this); }
                 else {
                     starting = false; ready = false; status = "Engine check failed";
                     chat.notice(redact(e.optString("error")));
@@ -1374,6 +1791,7 @@ final class SessionRuntime {
         starting = false;
         status = "Engine ready";
         manager.notifyRuntime(this);
+        manager.deliverTimedResults(this);
     }
 
     private void addMcpNotice(String text) {

@@ -150,7 +150,6 @@ final class Routing {
         ArrayList<Prepared> out = new ArrayList<>();
         for (Router.Call call : calls) {
             if (call == null || call.tool == null) return null;
-            if (call.forSeconds > 0 || call.at != null) return null; // timed commands are #108
             String engine = names.get(call.tool);
             if (engine == null) return null;
             String level = profile.grants.get(engine);
@@ -161,6 +160,108 @@ final class Routing {
             out.add(new Prepared(call, engine, canonical, display));
         }
         return out;
+    }
+
+    static boolean isTimed(Prepared p) {
+        return p != null && p.call != null && (p.call.at != null || p.call.forSeconds > 0);
+    }
+
+    // The call that undoes a "for N minutes" change. Null when that tool is not granted
+    // or the change cannot be undone.
+    static Prepared inverse(Store.Profile profile, McpServers.Server server, Prepared p) {
+        if (p == null || p.call == null || p.call.forSeconds <= 0) return null;
+        String inverseTool;
+        if (TURN_ON.equals(p.call.tool)) inverseTool = TURN_OFF;
+        else if (TURN_OFF.equals(p.call.tool)) inverseTool = TURN_ON;
+        else return null;
+        List<Prepared> prepared = prepare(profile, server,
+            Collections.singletonList(new Router.Call(inverseTool, p.call.args, 0, null)));
+        return prepared == null || prepared.isEmpty() ? null : prepared.get(0);
+    }
+
+    // "Turns on the kitchen light." from the past-tense sentence used after a call.
+    static String actionPhrase(Router.Call call) {
+        String speech = appSpeech(call);
+        if (speech.startsWith("Turned ")) return "Turns " + speech.substring(7);
+        if (speech.startsWith("Set ")) return "Sets " + speech.substring(4);
+        if (speech.startsWith("Changed ")) return "Changes " + speech.substring(8);
+        if (speech.startsWith("Started ")) return "Starts " + speech.substring(8);
+        return speech;
+    }
+
+    // The confirmation note for a duration names what happens now and what is undone when.
+    // The undo counts from when the first call is sent, after this confirmation.
+    static String durationNote(Router.Call primary, Router.Call inverse, long forSeconds) {
+        return "Runs now: " + actionPhrase(primary) + " Undone " + durationWords(forSeconds)
+            + " after you confirm: " + actionPhrase(inverse);
+    }
+
+    static String durationWords(long seconds) {
+        if (seconds <= 0) return "after you confirm";
+        if (seconds % 86400L == 0) {
+            long n = seconds / 86400L;
+            return n + (n == 1 ? " day" : " days");
+        }
+        if (seconds % 3600L == 0) {
+            long n = seconds / 3600L;
+            return n + (n == 1 ? " hour" : " hours");
+        }
+        if (seconds % 60L == 0) {
+            long n = seconds / 60L;
+            return n + (n == 1 ? " minute" : " minutes");
+        }
+        return seconds + (seconds == 1 ? " second" : " seconds");
+    }
+
+    static String undoSummary(Router.Call inverse, long undoAt) {
+        String phrase = actionPhrase(inverse);
+        if (phrase.endsWith(".")) phrase = phrase.substring(0, phrase.length() - 1);
+        return phrase + " " + TimedCommands.at(undoAt) + ".";
+    }
+
+    // When the first call definitely did not happen, its scheduled undo is cancelled. A call
+    // that may have happened (timeout after sending) keeps it. Partial success keeps the undo
+    // unless the call targets one named device that the server reports failed.
+    static boolean cancelsUndo(Router.Call primary, Result result) {
+        if (primary == null || result == null || result.maybeHappened || result.ok) return false;
+        if (!result.partial) return true;
+        String name = namedTarget(primary);
+        if (name == null) return false;
+        boolean failed = containsIgnoreCase(result.failed, name);
+        boolean succeeded = containsIgnoreCase(result.succeeded, name);
+        return failed && !succeeded;
+    }
+
+    static String undoCancelledNote(long undoAt) {
+        return "The undo " + TimedCommands.at(undoAt) + " was cancelled because the command did not happen.";
+    }
+
+    static Result withUndoCancelled(Result result, long undoAt) {
+        if (result == null) return new Result(false, "", undoCancelledNote(undoAt));
+        String suffix = undoCancelledNote(undoAt);
+        String base = result.message == null ? "" : result.message.trim();
+        String message = base.isEmpty() ? suffix : base + (endsSentence(base) ? " " : ". ") + suffix;
+        return new Result(result.ok, result.partial, result.maybeHappened, result.speech, message,
+            result.succeeded, result.failed);
+    }
+
+    private static String namedTarget(Router.Call call) {
+        if (call.args == null) return null;
+        Object name = call.args.get("name");
+        if (!(name instanceof String) || ((String) name).trim().isEmpty()) return null;
+        return ((String) name).trim();
+    }
+
+    private static boolean containsIgnoreCase(List<String> values, String target) {
+        if (values == null || target == null) return false;
+        for (String v : values) if (v != null && v.trim().equalsIgnoreCase(target)) return true;
+        return false;
+    }
+
+    private static boolean endsSentence(String text) {
+        if (text.isEmpty()) return true;
+        char c = text.charAt(text.length() - 1);
+        return c == '.' || c == '!' || c == '?';
     }
 
     static final class Result {
@@ -189,13 +290,35 @@ final class Routing {
     // Classifies a call that threw after it was allowed/confirmed. Unsent and server-rejected
     // actions definitely did not run; any other failure may have run and must not be retried blindly.
     static Result callFailure(Throwable error, Collection<String> secrets) {
-        if (error instanceof McpClient.UnsentException || error instanceof McpClient.RejectedException) {
-            String message = error.getMessage() == null ? "The call was not sent." : error.getMessage();
+        if (error instanceof McpClient.UnsentException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            if (message.isEmpty()) message = McpClient.UnsentException.UNSENT_MESSAGE;
+            return new Result(false, false, false, "", message);
+        }
+        if (error instanceof McpClient.RejectedException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
             message = McpServers.clean(McpServers.redact(message, secrets));
             if (message.isEmpty()) message = "The call was not sent.";
             return new Result(false, false, false, "", message);
         }
         return new Result(false, false, true, "", UNKNOWN_OUTCOME);
+    }
+
+    // The outcome message for a timed command call that failed, without Java exception text.
+    static String timedFailureText(Throwable error, Collection<String> secrets) {
+        if (error instanceof McpClient.UnsentException) {
+            String message = error.getMessage() == null ? "" : error.getMessage();
+            message = McpServers.clean(McpServers.redact(message, secrets));
+            return message.isEmpty() ? McpClient.UnsentException.UNSENT_MESSAGE : message;
+        }
+        if (error instanceof McpClient.RejectedException) {
+            String why = error.getMessage() == null ? "" : error.getMessage();
+            why = McpServers.clean(McpServers.redact(why, secrets));
+            return "Home Assistant refused the command" + (why.isEmpty() ? "." : ": " + why)
+                + " The command was not run.";
+        }
+        return "Home Assistant did not answer. The command may have run; it was not retried so it cannot run twice.";
     }
 
     // One Home Assistant tool response. Speech is the intent's plain speech when it gave
@@ -354,6 +477,11 @@ final class Routing {
 
     // The record fed to the engine as a custom context message after a routed command.
     static String contextText(String utterance, List<Prepared> calls, List<Result> results) {
+        return contextText(utterance, calls, results, Collections.<TimedCommands.Entry>emptyList());
+    }
+
+    static String contextText(String utterance, List<Prepared> calls, List<Result> results,
+            List<TimedCommands.Entry> scheduled) {
         boolean anyProgress = false, anyUnknown = false, allOk = calls != null && !calls.isEmpty();
         if (calls != null) {
             for (int i = 0; i < calls.size(); i++) {
@@ -384,6 +512,72 @@ final class Routing {
             else out.append(" -> failed: ").append(r.message);
             out.append('\n');
         }
+        appendScheduled(out, scheduled);
         return out.toString().trim();
+    }
+
+    static String scheduledContextText(String utterance, List<TimedCommands.Entry> entries) {
+        StringBuilder out = new StringBuilder();
+        out.append("Spoken command scheduled by Agent Lab routing (context only; it has not run yet; do not run it yourself).\n");
+        out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        appendScheduled(out, entries);
+        return out.toString().trim();
+    }
+
+    static String notRunContextText(String utterance, List<Prepared> calls, List<Result> results) {
+        StringBuilder out = new StringBuilder();
+        out.append("Spoken command was not carried out by Agent Lab routing (context only; do not run it again).\n");
+        out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        if (calls != null) for (int i = 0; i < calls.size(); i++) {
+            Prepared p = calls.get(i);
+            Result r = results != null && i < results.size() ? results.get(i) : null;
+            out.append("- ").append(p.call.tool).append(' ').append(Grants.canonical(p.call.args));
+            out.append(r == null ? " -> not run" : " -> not run: " + r.message);
+            out.append('\n');
+        }
+        return out.toString().trim();
+    }
+
+    // Notification label: a normal command names its utterance; an undo names its own action
+    // and target, with the original command in parentheses.
+    static String timedCommandLabel(TimedCommands.Result r) {
+        if (r == null) return "";
+        String said = r.utterance == null ? "" : r.utterance.trim();
+        if (!r.undo) return said;
+        String action = actionPhrase(new Router.Call(r.tool, r.args, 0, null));
+        if (action.endsWith(".")) action = action.substring(0, action.length() - 1);
+        if (action.startsWith("Turns ")) action = "Turn " + action.substring(6);
+        else if (action.startsWith("Sets ")) action = "Set " + action.substring(5);
+        else if (action.startsWith("Changes ")) action = "Change " + action.substring(8);
+        else if (action.startsWith("Starts ")) action = "Start " + action.substring(7);
+        return action + (said.isEmpty() ? "" : " (undo of '" + said + "')");
+    }
+
+    static String timedResultContextText(TimedCommands.Result r) {
+        if (r == null) return "";
+        boolean ok = r.ok();
+        StringBuilder out = new StringBuilder();
+        if (ok) out.append("Scheduled command carried out by Agent Lab routing (context only; do not run it again).\n");
+        else if (r.partial) out.append("Scheduled command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
+        else if (r.maybeHappened) out.append("Scheduled command may have been carried out by Agent Lab routing (it timed out after sending; context only; do not run it again unless the owner asks).\n");
+        else out.append("Scheduled command was not carried out by Agent Lab routing (context only; do not run it again).\n");
+        out.append("The owner said: \"").append(r.utterance == null ? "" : r.utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
+        out.append("- ").append(r.tool).append(' ').append(Grants.canonical(r.args));
+        if (ok) out.append(" -> ").append(r.message);
+        else if (r.partial) out.append(" -> partly failed: ").append(r.message);
+        else if (r.maybeHappened) out.append(" -> may have happened: ").append(r.message);
+        else out.append(" -> failed: ").append(r.message);
+        out.append('\n');
+        return out.toString().trim();
+    }
+
+    private static void appendScheduled(StringBuilder out, List<TimedCommands.Entry> scheduled) {
+        if (scheduled == null) return;
+        for (TimedCommands.Entry e : scheduled) {
+            if (e == null) continue;
+            out.append("- ").append(e.tool).append(' ').append(Grants.canonical(e.args))
+                .append(" -> scheduled for ").append(TimedCommands.forTime(e.dueAt))
+                .append(" (not run yet; do not run it yourself)\n");
+        }
     }
 }

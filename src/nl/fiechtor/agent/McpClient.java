@@ -47,12 +47,33 @@ final class McpClient {
     }
 
     // The action request could not even be sent (failed while connecting or initializing),
-    // so retrying it cannot make the server carry it out twice.
+    // so retrying it cannot make the server carry it out twice. The message is plain for the
+    // owner and the LLM; the Java cause stays in the cause chain only.
     static final class UnsentException extends IOException {
+        static final String UNSENT_MESSAGE = "The call was not sent because Home Assistant could not be reached.";
         UnsentException(IOException cause) {
-            super(cause == null ? "The call was not sent." : cause.getMessage());
+            super(UNSENT_MESSAGE);
             if (cause != null) initCause(cause);
         }
+        UnsentException(String message, IOException cause) {
+            super(message == null || message.isEmpty() ? UNSENT_MESSAGE : message);
+            if (cause != null) initCause(cause);
+        }
+    }
+
+    // Our own plain explanation about a server answer, not raw Java exception text.
+    private static final class ExplainedException extends IOException {
+        ExplainedException(String message) { super(message); }
+    }
+
+    private UnsentException unsentFor(IOException error) {
+        if (error instanceof ExplainedException) {
+            String why = error.getMessage() == null ? "" : error.getMessage();
+            why = McpServers.clean(McpServers.redact(why, headers.values()));
+            if (why.isEmpty()) why = "The server refused the call.";
+            return new UnsentException("The call was not sent: " + why, error);
+        }
+        return new UnsentException(error);
     }
 
     // The server refused the action request, or answered with a JSON-RPC error, so the action
@@ -83,7 +104,7 @@ final class McpClient {
             if (cursor != null) params.put("cursor", cursor);
             Map<?,?> result = request("tools/list", params);
             Object list = result.get("tools");
-            if (!(list instanceof List)) throw new IOException("The server sent no tool list.");
+            if (!(list instanceof List)) throw new ExplainedException("The server sent no tool list.");
             for (Object item : (List<?>) list) {
                 if (!(item instanceof Map)) continue;
                 Object name = ((Map<?,?>) item).get("name"), description = ((Map<?,?>) item).get("description");
@@ -101,7 +122,7 @@ final class McpClient {
 
     private CallResult call(String tool, Map<String,Object> args) throws IOException {
         try { initialize(); }
-        catch (IOException e) { throw new UnsentException(e); }
+        catch (IOException e) { throw unsentFor(e); }
         LinkedHashMap<String,Object> params = new LinkedHashMap<>();
         params.put("name", tool);
         params.put("arguments", args == null ? Collections.<String,Object>emptyMap() : args);
@@ -157,9 +178,9 @@ final class McpClient {
             Object text = error instanceof Map ? ((Map<?,?>) error).get("message") : null;
             String message = "The server refused " + method + (text instanceof String ? ": " + clip((String) text) : ".");
             if (action) throw new RejectedException(message);
-            throw new IOException(message);
+            throw new ExplainedException(message);
         }
-        if (!(reply.get("result") instanceof Map)) throw new IOException("The server sent an invalid answer.");
+        if (!(reply.get("result") instanceof Map)) throw new ExplainedException("The server sent an invalid answer.");
         return (Map<?,?>) reply.get("result");
     }
 
@@ -170,7 +191,7 @@ final class McpClient {
 
     private HttpURLConnection open(String method) throws IOException {
         long remaining = deadline - System.currentTimeMillis();
-        if (remaining <= 0) throw new IOException("The server took too long.");
+        if (remaining <= 0) throw new ExplainedException("The server took too long.");
         int timeout = (int) Math.min(timeoutMs, Math.max(1L, remaining));
         // A proxy would see the token of a cleartext request.
         HttpURLConnection c = (HttpURLConnection) (cleartext ? url.openConnection(Proxy.NO_PROXY) : url.openConnection());
@@ -193,7 +214,7 @@ final class McpClient {
     private Map<?,?> send(String body, Integer id, boolean action) throws IOException {
         HttpURLConnection c;
         try { c = open("POST"); }
-        catch (IOException e) { throw action ? new UnsentException(e) : e; }
+        catch (IOException e) { throw action ? unsentFor(e) : e; }
         try {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
@@ -202,22 +223,22 @@ final class McpClient {
             c.setFixedLengthStreamingMode(data.length);
             OutputStream out;
             try { out = c.getOutputStream(); }
-            catch (IOException e) { throw action ? new UnsentException(e) : e; }
+            catch (IOException e) { throw action ? unsentFor(e) : e; }
             try (OutputStream stream = out) { stream.write(data); }
             int code = c.getResponseCode();
             if (code >= 300 && code < 400) {
                 String message = "The server redirects. Enter the final URL.";
-                throw action ? new RejectedException(message) : new IOException(message);
+                throw action ? new RejectedException(message) : new ExplainedException(message);
             }
             if (code == 401 || code == 403) {
                 String message = "HTTP " + code + ": the server rejected the token or headers.";
-                throw action ? new RejectedException(message) : new IOException(message);
+                throw action ? new RejectedException(message) : new ExplainedException(message);
             }
             if (code >= 400 && code < 500) {
                 String message = "HTTP " + code + " from the server.";
-                throw action ? new RejectedException(message) : new IOException(message);
+                throw action ? new RejectedException(message) : new ExplainedException(message);
             }
-            if (code < 200 || code >= 300) throw new IOException("HTTP " + code + " from the server.");
+            if (code < 200 || code >= 300) throw action ? new IOException("HTTP " + code + " from the server.") : new ExplainedException("HTTP " + code + " from the server.");
             String sessionId = c.getHeaderField("Mcp-Session-Id");
             if (sessionId != null && sessionId.matches("[\\x21-\\x7e]+")) session = sessionId;
             if (id == null) return Collections.emptyMap();
@@ -225,16 +246,16 @@ final class McpClient {
             try (InputStream in = c.getInputStream()) {
                 if (type != null && type.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) return event(in, id);
                 Map<String,Object> reply = Json.object(new String(all(in), StandardCharsets.UTF_8));
-                if (reply == null) throw new IOException("The server did not answer with JSON. Is this an MCP URL?");
+                if (reply == null) throw new ExplainedException("The server did not answer with JSON. Is this an MCP URL?");
                 return reply;
             }
         } finally { c.disconnect(); }
     }
 
     private int read(InputStream in, byte[] buffer) throws IOException {
-        if (System.currentTimeMillis() > deadline) throw new IOException("The server took too long.");
+        if (System.currentTimeMillis() > deadline) throw new ExplainedException("The server took too long.");
         int n = in.read(buffer);
-        if (n > 0 && (received += n) > MAX_BYTES) throw new IOException("The server's answer is too large.");
+        if (n > 0 && (received += n) > MAX_BYTES) throw new ExplainedException("The server's answer is too large.");
         return n;
     }
 
@@ -269,7 +290,7 @@ final class McpClient {
                 }
             }
         }
-        throw new IOException("The server closed the stream without answering.");
+        throw new ExplainedException("The server closed the stream without answering.");
     }
 
     private void end() {

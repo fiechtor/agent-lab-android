@@ -172,6 +172,45 @@ public class ChatTest {
         equal("text:Set Bedroom light to 30%.", parts(restoredTurn.answer()), "routed result restored");
         equal("Bedroom light", restoredTurn.parts.get(0).args.get("name"), "arguments restored");
 
+        ChatModel timed = model();
+        List<Object> timedEntries = new ArrayList<>();
+        timedEntries.add(json("{'type':'message','id':'1','parentId':null,'message':{'role':'user','content':'hello'}}"));
+        timedEntries.add(json("{'type':'custom_message','id':'2','parentId':'1','customType':'agentlab-route',"
+            + "'content':'Scheduled command carried out','display':false,'details':{'utterance':'kitchen off at 19:00',"
+            + "'timedResult':true,'calls':[{'callId':'timed-1','tool':'mcp__ha__intent__HassTurnOff',"
+            + "'args':{'name':'Kitchen light'},'state':'DONE','output':'Turned off Kitchen light.','reason':''}],"
+            + "'answer':'Turned off Kitchen light.'}}"));
+        timed.history(timedEntries, "2");
+        equal(3, timed.items.size(), "owner, scheduled notice and result turn");
+        equal(ChatModel.Item.NOTICE, timed.items.get(1).kind, "timed result is a notice, not another owner message");
+        equal("Scheduled", timed.items.get(1).label, "timed result has its own label");
+        equal("kitchen off at 19:00", timed.items.get(1).text, "timed result notice names the command");
+        equal(ChatModel.Header.QUIET, timed.items.get(1).tone, "successful timed result is muted");
+        equal("Routed · 1 step", ChatModel.header(timed.items.get(2), true).text, "timed result turn header");
+        equal("text:Turned off Kitchen light.", parts(timed.items.get(2).answer()), "timed result answer");
+        ChatModel timedFailed = model();
+        Map<String,Object> failedDetails = map("utterance", "kitchen off at 19:00", "timedResult", true,
+            "calls", Arrays.asList(map("callId", "timed-2", "tool", "mcp__ha__intent__HassTurnOff",
+                "args", map("name", "Kitchen light"), "state", "FAILED", "output", "Home Assistant failed", "reason", "Home Assistant failed")),
+            "answer", "Home Assistant failed");
+        timedFailed.routedTimedResult(failedDetails);
+        equal(ChatModel.Header.TROUBLE, timedFailed.items.get(0).tone, "failed timed result is red trouble");
+        Map<String,Object> unknownDetails = map("utterance", "kitchen off at 19:00", "timedResult", true,
+            "maybeHappened", true,
+            "calls", Arrays.asList(map("callId", "timed-3", "tool", "mcp__ha__intent__HassTurnOff",
+                "args", map("name", "Kitchen light"), "state", "UNKNOWN", "output", "Outcome unknown", "reason", "Outcome unknown")),
+            "answer", "Outcome unknown");
+        ChatModel timedUnknown = model();
+        timedUnknown.routedTimedResult(unknownDetails);
+        equal(ChatModel.Header.WAITING, timedUnknown.items.get(0).tone, "unknown timed result is amber");
+        Map<String,Object> partialDetails = map("utterance", "turn off the lights at 22:00", "timedResult", true,
+            "partial", true,
+            "calls", Arrays.asList(map("callId", "timed-4", "tool", "mcp__ha__intent__HassTurnOff",
+                "args", map("area", "Kitchen"), "state", "FAILED", "output", "Partly failed: Hall light", "reason", "Partly failed: Hall light")),
+            "answer", "Partly failed: Hall light");
+        ChatModel timedPartial = model();
+        timedPartial.routedTimedResult(partialDetails);
+        equal(ChatModel.Header.WAITING, timedPartial.items.get(0).tone, "failed partial timed result is amber");
         ChatModel stopped = model();
         stopped.spokenOwner("turn on the fan");
         ChatModel.Item stoppedTurn = stopped.routedTurn();

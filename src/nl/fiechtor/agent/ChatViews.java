@@ -133,9 +133,16 @@ final class ChatViews {
                     return;
                 }
                 root = box(owner ? host.SELECTED : host.PANEL, owner ? 0 : host.LINE);
-                root.addView(host.text(owner ? "You" : "Error", 12, owner ? host.GREEN : host.MUTED, true));
+                int color = owner ? host.WHITE
+                    : item.tone == ChatModel.Header.QUIET ? host.MUTED
+                    : item.tone == ChatModel.Header.WAITING ? host.AMBER : host.RED;
+                int labelColor = owner ? host.GREEN
+                    : item.tone == ChatModel.Header.QUIET ? host.MUTED
+                    : item.tone == ChatModel.Header.WAITING ? host.AMBER : host.RED;
+                String label = owner ? "You" : (item.label == null || item.label.isEmpty() ? "Error" : item.label);
+                root.addView(host.text(label, 12, labelColor, true));
                 host.space(root, 7);
-                root.addView(plain(item.text, 15, owner ? host.WHITE : host.RED));
+                root.addView(plain(item.text, 15, color));
                 if (owner) ((LinearLayout.LayoutParams) root.getLayoutParams()).leftMargin = host.dp(24);
                 return;
             }

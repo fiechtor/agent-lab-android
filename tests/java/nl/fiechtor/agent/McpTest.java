@@ -451,6 +451,9 @@ public class McpTest {
             if (path.equals("/slow")) {
                 try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
             }
+            if (path.equals("/slow-call") && method.equals("tools/call")) {
+                try { Thread.sleep(800); } catch (InterruptedException ignored) {}
+            }
             if (path.equals("/slowcall") && method.equals("tools/call")) {
                 try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
             }
@@ -459,6 +462,8 @@ public class McpTest {
                 exchange.sendResponseHeaders(307, -1);
             } else if (path.equals("/denied") || (path.equals("/denied-action") && method.equals("tools/call")))
                 exchange.sendResponseHeaders(401, -1);
+            else if (path.equals("/unavailable")) exchange.sendResponseHeaders(503, -1);
+            else if (path.equals("/reject-call") && method.equals("tools/call")) exchange.sendResponseHeaders(403, -1);
             else if (method.equals("notifications/initialized") || method.equals("DELETE")) exchange.sendResponseHeaders(202, -1);
             else {
                 Object id = message.get("id");
@@ -534,6 +539,40 @@ public class McpTest {
             refused(() -> McpClient.listTools(base + "/redirect", headers("Authorization", "Bearer t"), 5000), "redirect refused");
             equal(1, seen.size(), "the redirect is not followed with the token");
             check(refused(() -> McpClient.listTools(base + "/denied", headers(), 5000), "401").contains("401"), "says 401");
+            try {
+                McpClient.callTool(base + "/denied", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "401 at initialize must throw");
+            } catch (McpClient.UnsentException expected) {
+                equal("The call was not sent: HTTP 401: the server rejected the token or headers.",
+                    expected.getMessage(), "initialize 401 explains the reached server");
+            } catch (Exception e) {
+                check(false, "expected UnsentException, got " + e);
+            }
+            try {
+                McpClient.callTool(base + "/unavailable", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "503 at initialize must throw");
+            } catch (McpClient.UnsentException expected) {
+                equal("The call was not sent: HTTP 503 from the server.",
+                    expected.getMessage(), "initialize 503 is an Unsent failure, so timed commands retry it");
+            } catch (Exception e) {
+                check(false, "expected UnsentException, got " + e);
+            }
+            try {
+                McpClient.callTool(base + "/reject-call", headers(), "on", Collections.<String,Object>emptyMap(), 5000);
+                check(false, "HTTP 403 for the action is rejected");
+            } catch (McpClient.RejectedException e) {
+                check(e.getMessage().contains("403"), "rejected action reports HTTP status");
+            } catch (Exception e) {
+                check(false, "expected RejectedException, got " + e);
+            }
+            try {
+                McpClient.callTool(base + "/slow-call", headers(), "on", Collections.<String,Object>emptyMap(), 200, 2000);
+                check(false, "slow action times out");
+            } catch (McpClient.RejectedException | McpClient.UnsentException e) {
+                check(false, "timeout after sending is not definite: " + e);
+            } catch (IOException e) {
+                check(true, "timeout after sending is ambiguous");
+            }
         } finally { server.stop(0); }
         int port = server.getAddress().getPort();
         String gone = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port + "/mcp";
@@ -542,7 +581,9 @@ public class McpTest {
             McpClient.callTool(gone, headers(), "on", Collections.<String,Object>emptyMap(), 2000);
             check(false, "down server must fail");
         } catch (McpClient.UnsentException expected) {
-            check(true, "connect/initialize failure before action is UnsentException");
+            equal(McpClient.UnsentException.UNSENT_MESSAGE, expected.getMessage(), "connection failure keeps plain message");
+        } catch (Exception e) {
+            check(false, "expected UnsentException, got " + e);
         }
     }
 }

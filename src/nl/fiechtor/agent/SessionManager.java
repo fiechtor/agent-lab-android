@@ -3,11 +3,13 @@ package nl.fiechtor.agent;
 import android.app.Notification;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 
 // Process-wide session manager: tracks each open session's runtime, the three-session limit,
 // foreground service state and notifications. All state changes happen on the main thread.
@@ -27,6 +29,7 @@ final class SessionManager {
     Context app;
     Store store;
     boolean storeLoaded;
+    TimedCommands timed;
     SkillLibrary skills;
     ExtensionLibrary extensions;
     MainActivity activity;
@@ -60,7 +63,7 @@ final class SessionManager {
     private final HashSet<String> closingKeys = new HashSet<>();
     private final HashMap<String,Thread> closingThreads = new HashMap<>();
     private final HashMap<String,ArrayList<SessionRuntime>> deferredStarts = new HashMap<>();
-    private boolean tickerRunning;
+    private boolean tickerRunning, routedMaterialized;
     private final Runnable ticker = new Runnable() {
         public void run() {
             ArrayList<SessionRuntime> list = new ArrayList<>(runtimes.values());
@@ -81,12 +84,13 @@ final class SessionManager {
     private SessionManager() {}
 
     // A fallback store from a failed load is replaced by the next activity, which tries again.
-    void init(Context context, Store store, boolean loaded) {
+    synchronized void init(Context context, Store store, boolean loaded) {
         if (app == null) {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
-            materializeAllRouted();
         }
+        ensureRoutedMaterialized();
+        ensureTimed(context);
         if (this.store == null || !storeLoaded) {
             this.store = store;
             storeLoaded = loaded;
@@ -94,6 +98,193 @@ final class SessionManager {
             extensions = new ExtensionLibrary(this.store, new File(app.getFilesDir(), "extensions"));
         }
         syncApprovals();
+    }
+
+    // ---- timed routed commands ----
+
+    synchronized void ensureTimed(Context context) {
+        if (app == null) app = context.getApplicationContext();
+        if (notifier == null) notifier = new SessionNotifier(app);
+        if (timed == null) timed = new TimedCommands(new File(app.getFilesDir(), "timed-commands.json"));
+    }
+
+    // The background timed-command service loads the store itself if no activity has yet.
+    synchronized boolean ensureStore(Context context) {
+        ensureTimed(context);
+        if (store != null && storeLoaded) return true;
+        SharedPreferences prefs = context.getSharedPreferences("provider", Context.MODE_PRIVATE);
+        SharedPreferences saved = context.getSharedPreferences("agentlab", Context.MODE_PRIVATE);
+        Store loaded = null;
+        try {
+            Store.Legacy legacy = null;
+            if (prefs.getBoolean("configured", false)) {
+                String key = "";
+                boolean keyFailed = false;
+                try { key = new SecretStore().load(prefs); } catch (Exception e) { keyFailed = true; }
+                legacy = new Store.Legacy(true, prefs.getString("provider", "OpenRouter"),
+                    prefs.getString("base", ""), prefs.getString("model", ""), key, keyFailed);
+            }
+            loaded = Store.load(new AppStorage.Prefs(saved), new AppStorage.Keys(), legacy);
+        } catch (Exception ignored) { loaded = null; }
+        if (loaded == null) return false;
+        store = loaded;
+        storeLoaded = true;
+        skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
+        extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+        syncApprovals();
+        return true;
+    }
+
+    boolean canScheduleExactAlarms() {
+        return app != null && TimedAlarm.canScheduleExact(app);
+    }
+
+    boolean addAndArmTimed(TimedCommands.Entry entry) throws IOException {
+        if (app == null) return false;
+        ensureTimed(app);
+        if (timed == null || entry == null) return false;
+        if (!TimedAlarm.canScheduleExact(app)) return false;
+        timed.add(entry);
+        if (!TimedAlarm.arm(app, entry)) {
+            try { timed.cancel(entry.id); } catch (IOException ignored) {}
+            return false;
+        }
+        TimedAlarm.armBackstop(app, entry);
+        TimedAlarm.armCheck(app, entry);
+        return true;
+    }
+
+    // Moves an undo to count from when its primary call returned and re-arms both alarms.
+    boolean rescheduleTimed(String id, long dueAt) {
+        if (timed == null || id == null) return false;
+        try { timed.reschedule(id, dueAt); } catch (IOException ignored) {}
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry == null || entry.dueAt != dueAt) return false;
+        if (app != null) {
+            if (TimedAlarm.canScheduleExact(app)) TimedAlarm.arm(app, entry);
+            TimedAlarm.armBackstop(app, entry);
+            TimedAlarm.armCheck(app, entry);
+        }
+        return true;
+    }
+
+    // Arms an inexact backstop while a due command is starting, in case the process dies.
+    void armTimedBackstop(String id) {
+        if (timed == null || app == null || id == null) return;
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry != null) TimedAlarm.armBackstop(app, entry);
+    }
+
+    boolean cancelTimed(String id) {
+        if (timed == null) return false;
+        try {
+            if (!timed.cancel(id)) return false;
+            if (app != null) TimedAlarm.cancel(app, id);
+            return true;
+        } catch (IOException e) { return false; }
+    }
+
+    void cancelTimedForProfile(String profileId) {
+        if (timed == null || profileId == null) return;
+        try {
+            List<TimedCommands.Entry> removed = timed.cancelProfile(profileId);
+            if (app != null) for (TimedCommands.Entry e : removed) TimedAlarm.cancel(app, e.id);
+        } catch (IOException ignored) {}
+    }
+
+    // A foreground-service start failed (e.g. background restriction): record it and tell the owner.
+    void failTimedStart(Context context, String id) {
+        if (id == null || id.isEmpty()) return;
+        ensureTimed(context);
+        if (timed == null || TimedCommandService.runningIds().contains(id)) return;
+        TimedCommands.Entry entry = timed.find(id);
+        if (entry == null || entry.inFlight) return;
+        TimedCommands.Result result = TimedCommands.result(entry, ChatModel.State.NOT_RUN.name(),
+            "Not run: the scheduled command could not be started.", System.currentTimeMillis());
+        boolean completed;
+        try { completed = timed.complete(id, result); }
+        catch (IOException e) { completed = false; }
+        if (!completed) return;
+        if (app != null) TimedAlarm.cancel(app, id);
+        main.post(() -> {
+            notifyTimedResult(result);
+            deliverTimedResultsToOpen();
+        });
+    }
+
+    void promptExactAlarm(String message) {
+        final MainActivity a = activity;
+        if (a == null || a.isDestroyed()) return;
+        main.post(() -> a.promptExactAlarm(message));
+    }
+
+    // Re-arms waiting entries after a restart or permission change and reports overdue ones.
+    // It always runs on the main thread, where markInFlight happens, so a live run is not
+    // mistaken for an interrupted one.
+    void reconcileTimed(Context context) {
+        ensureTimed(context);
+        if (timed == null || app == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            CountDownLatch done = new CountDownLatch(1);
+            main.post(() -> { try { reconcileTimedOnMain(); } finally { done.countDown(); } });
+            try { done.await(); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return;
+        }
+        reconcileTimedOnMain();
+    }
+
+    private void reconcileTimedOnMain() {
+        long now = System.currentTimeMillis();
+        Set<String> active = TimedCommandService.runningIds();
+        boolean exact = TimedAlarm.canScheduleExact(app);
+        ArrayList<TimedCommands.Result> made = new ArrayList<>();
+        try {
+            if (!exact) {
+                Set<String> skip = new HashSet<>(active);
+                skip.addAll(TimedCommandService.pendingPrimaryIds());
+                made.addAll(timed.accessMissing(now, skip));
+            }
+            made.addAll(timed.reconcile(now, active));
+        } catch (IOException e) { return; }
+        for (TimedCommands.Result r : made) TimedAlarm.cancel(app, r.id);
+        for (TimedCommands.Entry e : timed.entries()) {
+            if (active.contains(e.id) || TimedCommands.expired(e, now)) continue;
+            if (exact) TimedAlarm.arm(app, e);
+            TimedAlarm.armBackstop(app, e);
+            if (e.dueAt > now) TimedAlarm.armCheck(app, e);
+        }
+        for (TimedCommands.Result r : made) notifyTimedResult(r);
+        if (!made.isEmpty()) {
+            for (SessionRuntime r : new ArrayList<>(runtimes.values())) deliverTimedResults(r);
+        }
+    }
+
+    void notifyTimedResult(TimedCommands.Result result) {
+        if (result == null) return;
+        if (timed == null || notifier == null) {
+            if (app != null) ensureTimed(app);
+            if (timed == null || notifier == null) return;
+        }
+        SessionRuntime rt = result.sessionPath == null || result.sessionPath.isEmpty()
+            ? null : findRuntime(result.profileId, result.sessionPath);
+        if (result.ok() && rt != null && isLookingAt(rt)) return;
+        notifier.showTimedResult(result.profileName, Routing.timedCommandLabel(result), result.message,
+            result.profileId, result.sessionPath, result.id);
+    }
+
+    void deliverTimedResultsToOpen() {
+        main.post(() -> {
+            for (SessionRuntime r : new ArrayList<>(runtimes.values())) deliverTimedResults(r);
+        });
+    }
+
+    void deliverTimedResults(SessionRuntime runtime) {
+        if (runtime == null || runtime.closed || !runtime.ready || !runtime.historyLoaded || timed == null) return;
+        List<TimedCommands.Result> results;
+        try { results = timed.takeResults(runtime.profileId, runtime.sessionPath, runtime.sessionId); }
+        catch (IOException e) { return; }
+        for (TimedCommands.Result result : results) runtime.appendTimedResult(result);
     }
 
     // Keeps one notification for each pending skill submission and Builder proposal.
@@ -159,6 +350,12 @@ final class SessionManager {
     File sessionDirFor(String profileId) { return sessionDir(profileId); }
 
     private File workspaceDir(String profileId) { return new File(profileDir(profileId), "workspace"); }
+
+    private void ensureRoutedMaterialized() {
+        if (routedMaterialized || app == null) return;
+        routedMaterialized = true;
+        materializeAllRouted();
+    }
 
     // App start after a kill: a routed-only session lives in its app-side journal, not yet
     // in a Pi JSONL file. Materialize every pending journal so it is listed and can be resumed.

@@ -105,10 +105,24 @@ public class RoutingTest {
         off.grants.put("mcp__home_assistant__intent__HassTurnOn", Store.GRANT_ALLOW);
         check(Routing.prepare(off, s, calls) == null, "off tool hands whole command to LLM");
         check(Routing.prepare(p, s, Collections.singletonList(
-            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))) == null, "for-time call goes to LLM");
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))) != null,
+            "for-time call is prepared by the app");
+        check(Routing.inverse(p, s, Routing.prepare(p, s, Collections.singletonList(
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))).get(0)) == null,
+            "missing inverse grant has no inverse");
+        p.grants.put("mcp__home_assistant__intent__HassTurnOff", Store.GRANT_ASK);
+        Routing.Prepared forOn = Routing.prepare(p, s, Collections.singletonList(
+            new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 30, null))).get(0);
         check(Routing.prepare(p, s, Collections.singletonList(
             new Router.Call(Routing.TURN_ON, map("name", "Kitchen light"), 0,
-                java.time.ZonedDateTime.now()))) == null, "at-time call goes to LLM");
+                java.time.ZonedDateTime.now()))) != null, "at-time call is prepared by the app");
+        Routing.Prepared inverse = Routing.inverse(p, s, forOn);
+        check(inverse != null, "inverse made when granted");
+        equal(Routing.TURN_OFF, inverse.call.tool, "inverse flips the tool");
+        equal("\"Kitchen light\"", inverse.canonical.get("name"), "inverse keeps the target");
+        check(Routing.isTimed(forOn), "for-time is timed");
+        check(!Routing.isTimed(Routing.prepare(p, s, calls).get(0)), "plain call is not timed");
+        p.grants.put("mcp__home_assistant__intent__HassTurnOff", Store.GRANT_ALLOW);
         check(Routing.prepare(p, s, Collections.singletonList(
             call("unknown__Tool", map("name", "x")))) == null, "unknown tool goes to LLM");
         check(Routing.prepare(p, s, Collections.<Router.Call>emptyList()) == null, "no calls goes to LLM");
@@ -135,6 +149,21 @@ public class RoutingTest {
         check(partial.progressed(), "partial result progressed");
         check(partial.message.contains("Kitchen light"), "failed target name reported");
         check(partial.message.contains("Turned off the kitchen lights"), "partial success speech kept");
+        check(Routing.cancelsUndo(on, partial), "partial failure of the named target cancels its undo");
+        Router.Call area = call(Routing.TURN_ON, map("area", "Kitchen", "domain", Arrays.asList("light")));
+        check(!Routing.cancelsUndo(area, partial), "partial broad call keeps the undo");
+        Router.Call on2 = call(Routing.TURN_ON, map("name", "Hall light", "domain", Arrays.asList("light")));
+        check(!Routing.cancelsUndo(on2, partial), "partial result keeps undo for the target that succeeded");
+        check(!Routing.cancelsUndo(on, r), "success keeps the undo");
+        check(!Routing.cancelsUndo(on, new Routing.Result(false, false, true, "", "timed out")),
+            "timeout after sending keeps the undo");
+        Routing.Result haError = new Routing.Result(false, "", "Home Assistant could not carry out the command.");
+        check(Routing.cancelsUndo(on, haError), "definite HA error cancels the undo");
+        check(Routing.cancelsUndo(on, new Routing.Result(false, "", "Refused: denied")), "refused cancels the undo");
+        Routing.Result undoGone = Routing.withUndoCancelled(haError, 0);
+        check(undoGone.message.contains("Home Assistant could not carry out")
+            && undoGone.message.contains("undo at") && undoGone.message.contains("cancelled"),
+            "cancelled undo is stated in the record");
         Routing.Result failedOnly = Routing.result("{\"speech\":{},\"response_type\":\"action_done\","
             + "\"data\":{\"success\":[],\"failed\":[{\"name\":\"Hall light\"},{\"id\":\"fan.bed\"}]}}", false, on);
         check(!failedOnly.ok && !failedOnly.partial && failedOnly.message.contains("Hall light") && failedOnly.message.contains("fan.bed"),
@@ -199,6 +228,75 @@ public class RoutingTest {
         check(partialOneNote.contains("partly carried out"), "one partial call says partly carried out");
         check(!partialOneNote.contains("was not carried out"), "partial call is not called unexecuted");
         check(partly.contains("already carried out"), "all-ok context says already carried out");
+        Routing.Result timedOut = new Routing.Result(false, false, true, "", "timed out after sending");
+        String unknownNote = Routing.contextText("turn it off", prepared, Collections.singletonList(timedOut));
+        check(unknownNote.contains("outcome unknown") && unknownNote.contains("may have been carried out"),
+            "unknown outcome says may have been carried out");
+        check(unknownNote.contains("timed out after sending"), "unknown outcome line keeps its reason");
+        check(!unknownNote.contains("was not carried out"), "unknown outcome is not called unexecuted");
+
+        TimedCommands.Entry scheduled = new TimedCommands.Entry();
+        scheduled.tool = Routing.TURN_OFF;
+        scheduled.engineTool = "mcp__home_assistant__intent__HassTurnOff";
+        scheduled.args = map("name", "Kitchen light");
+        scheduled.dueAt = System.currentTimeMillis() + 600000;
+        String sched = Routing.scheduledContextText("kitchen off in ten minutes", Collections.singletonList(scheduled));
+        check(sched.contains("has not run yet"), "scheduled context says not run yet");
+        check(sched.contains("do not run it yourself"), "scheduled context tells the LLM not to run it");
+        check(sched.contains("scheduled for"), "scheduled context names the time");
+        String carried = Routing.contextText("turn on for 5 minutes", prepared, results,
+            Collections.singletonList(scheduled));
+        check(carried.contains("already carried out") && carried.contains("scheduled for"),
+            "carried-out context also lists the undo");
+        String failed = Routing.notRunContextText("kitchen off in ten minutes", prepared,
+            Collections.singletonList(new Routing.Result(false, "", "Not scheduled: no access")));
+        check(failed.contains("was not carried out") && failed.contains("Not scheduled"), "not-run context");
+
+        TimedCommands.Result timed = new TimedCommands.Result();
+        timed.tool = Routing.TURN_OFF; timed.engineTool = "mcp__home_assistant__intent__HassTurnOff";
+        timed.args = map("name", "Kitchen light"); timed.utterance = "kitchen off at 19:00";
+        timed.state = ChatModel.State.DONE.name(); timed.message = "Turned off Kitchen light.";
+        String resultNote = Routing.timedResultContextText(timed);
+        check(resultNote.contains("Scheduled command carried out") && resultNote.contains("do not run it again"),
+            "timed result context is marked carried out");
+        timed.state = ChatModel.State.NOT_RUN.name(); timed.message = "Not run: overdue.";
+        timed.maybeHappened = false; timed.partial = false;
+        check(Routing.timedResultContextText(timed).contains("was not carried out"), "failed timed result context");
+        timed.state = ChatModel.State.FAILED.name(); timed.message = "Home Assistant did not answer: timed out.";
+        timed.maybeHappened = true;
+        String unknownTimed = Routing.timedResultContextText(timed);
+        check(unknownTimed.contains("may have been carried out"), "unknown timed result says may have been carried out");
+        check(unknownTimed.contains("may have happened:"), "unknown timed result line says may have happened");
+        check(!unknownTimed.contains("was not carried out"), "unknown timed result is not called unexecuted");
+        timed.maybeHappened = false; timed.partial = true; timed.message = "The command partially failed. Failed: Kettle.";
+        String partialTimed = Routing.timedResultContextText(timed);
+        check(partialTimed.contains("partly carried out"), "partial timed result says partly carried out");
+        check(partialTimed.contains("partly failed:"), "partial timed result line says partly failed");
+
+        Router.Call on = call(Routing.TURN_ON, map("name", "Kitchen light"));
+        Router.Call inv = call(Routing.TURN_OFF, map("name", "Kitchen light"));
+        String duration = Routing.durationNote(on, inv, 300);
+        check(duration.contains("Runs now") && duration.contains("Undone 5 minutes after you confirm")
+            && duration.contains("Turns off"), "duration confirmation names both actions and relative time");
+        equal("1 minute", Routing.durationWords(60), "duration words singular");
+        check(Routing.undoSummary(inv, 0).startsWith("Turns off Kitchen light at "), "undo summary");
+        long tomorrow = java.time.ZonedDateTime.now().toLocalDate().plusDays(1).atTime(7, 5)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        check(Routing.undoSummary(inv, tomorrow).contains("tomorrow at 07:05"),
+            "undo summary says tomorrow for a next-day time: " + Routing.undoSummary(inv, tomorrow));
+        check(Routing.undoCancelledNote(tomorrow).contains("tomorrow at 07:05"),
+            "cancelled undo says tomorrow for a next-day time");
+        TimedCommands.Result undoResult = new TimedCommands.Result();
+        undoResult.undo = true;
+        undoResult.tool = Routing.TURN_OFF;
+        undoResult.args = map("name", "Kitchen light");
+        undoResult.utterance = "turn on the kitchen light for 5 minutes";
+        String undoLabel = Routing.timedCommandLabel(undoResult);
+        check(undoLabel.contains("Turn off Kitchen light") && undoLabel.contains("(undo of 'turn on the kitchen light for 5 minutes')"),
+            "undo notification names its own action and original command: " + undoLabel);
+        TimedCommands.Result normalResult = new TimedCommands.Result();
+        normalResult.utterance = "kitchen off at 19:00";
+        equal("kitchen off at 19:00", Routing.timedCommandLabel(normalResult), "normal timed label is the utterance");
     }
 
 
@@ -210,10 +308,35 @@ public class RoutingTest {
             "rejected action definitely did not run");
         check(rejected.message.contains("HTTP 401") && !rejected.message.contains("secret-token"),
             "rejected message cleaned and redacted");
-        Routing.Result unsent = Routing.callFailure(new McpClient.UnsentException(new java.net.ConnectException("Connection refused")),
+        McpClient.UnsentException rawUnsent = new McpClient.UnsentException(
+            new java.net.ConnectException("Failed to connect to /10.0.2.2:8123"));
+        check(rawUnsent.getMessage().equals(McpClient.UnsentException.UNSENT_MESSAGE)
+            && !rawUnsent.getMessage().contains("Failed to connect") && !rawUnsent.getMessage().contains("10.0.2.2"),
+            "unsent exception carries a plain message");
+        Routing.Result unsent = Routing.callFailure(rawUnsent, Collections.<String>emptyList());
+        check(!unsent.ok && !unsent.maybeHappened && unsent.message.equals(McpClient.UnsentException.UNSENT_MESSAGE),
+            "unsent action definitely did not run and is plain");
+        String timedUnsent = Routing.timedFailureText(rawUnsent, Collections.<String>emptyList());
+        check(timedUnsent.equals(McpClient.UnsentException.UNSENT_MESSAGE),
+            "timed unsent failure is plain");
+        McpClient.UnsentException explained = new McpClient.UnsentException(
+            "The call was not sent: HTTP 401: the server rejected the token or headers.", rawUnsent);
+        check(Routing.callFailure(explained, Collections.<String>emptyList()).message
+            .equals("The call was not sent: HTTP 401: the server rejected the token or headers."),
+            "reached-server unsent keeps the explanation");
+        check(Routing.timedFailureText(explained, Collections.<String>emptyList())
+            .equals("The call was not sent: HTTP 401: the server rejected the token or headers."),
+            "timed reached-server unsent keeps the explanation");
+        String timedRaw = Routing.timedFailureText(
+            new java.io.IOException("unexpected end of stream on com.android.okhttp.Address@abc"),
             Collections.<String>emptyList());
-        check(!unsent.ok && !unsent.maybeHappened && unsent.message.contains("Connection refused"),
-            "unsent action definitely did not run");
+        check(timedRaw.contains("did not answer") && timedRaw.contains("may have run")
+            && !timedRaw.contains("Address@") && !timedRaw.contains("okhttp") && !timedRaw.contains("stream"),
+            "timed ambiguous failure hides Java exception text: " + timedRaw);
+        String timedRejected = Routing.timedFailureText(new McpClient.RejectedException("HTTP 401: token secret-token"),
+            Collections.singletonList("secret-token"));
+        check(timedRejected.contains("refused the command") && timedRejected.contains("HTTP 401")
+            && !timedRejected.contains("secret-token"), "timed rejected failure is plain and redacted");
         Routing.Result unknown = Routing.callFailure(new java.net.SocketTimeoutException("Read timed out"),
             Collections.<String>emptyList());
         check(!unknown.ok && unknown.maybeHappened && !unknown.progressed(),

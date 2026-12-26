@@ -98,6 +98,20 @@ final class SessionNotices {
         return DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(timeMs));
     }
 
+    // A timed-command notification names the command, so a not-run or unknown outcome
+    // says which command it was about as well as the profile and result.
+    static String timedText(String profileName, String utterance, String message) {
+        String profile = profileName == null ? "" : profileName.trim();
+        String said = utterance == null ? "" : utterance.trim();
+        String body = message == null ? "" : message.trim();
+        StringBuilder out = new StringBuilder();
+        if (!profile.isEmpty()) out.append(profile).append(" · ");
+        if (!said.isEmpty()) out.append(said);
+        if (!said.isEmpty() && !body.isEmpty()) out.append(" — ");
+        out.append(body);
+        return out.length() == 0 ? "Scheduled command" : out.toString();
+    }
+
     private static String safe(String value) {
         return value == null || value.isEmpty() ? "Profile" : value;
     }
