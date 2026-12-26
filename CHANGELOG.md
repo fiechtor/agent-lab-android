@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.10.0](https://github.com/fiechtor/agent-lab-android/compare/v0.9.0...v0.10.0) (2026-12-26)
+
+
+### Features
+
+* add decisions client and intent routing settings ([79038aa](https://github.com/fiechtor/agent-lab-android/commit/79038aa2c7a723efbc03d2b54ea09cd079e7de4b))
+* add decisions client and intent routing settings ([#105](https://github.com/fiechtor/agent-lab-android/issues/105)) ([2bee6e6](https://github.com/fiechtor/agent-lab-android/commit/2bee6e625aed84399d1db130b0ce81e53ae045cb))
+* add the pure-Java intent router ([1ccd820](https://github.com/fiechtor/agent-lab-android/commit/1ccd820faaba080afd88517835be606f948aba29))
+* add the pure-Java intent router ([#106](https://github.com/fiechtor/agent-lab-android/issues/106)) ([de9f359](https://github.com/fiechtor/agent-lab-android/commit/de9f35963cca010def153d9bb6f100013e66507e))
+* run routed spoken commands on Home Assistant ([#107](https://github.com/fiechtor/agent-lab-android/issues/107)) ([b8c06a5](https://github.com/fiechtor/agent-lab-android/commit/b8c06a5d730c0c1aaee50c25d18449811e3d6484))
+* run routed spoken commands on Home Assistant ([#107](https://github.com/fiechtor/agent-lab-android/issues/107)) ([df12c66](https://github.com/fiechtor/agent-lab-android/commit/df12c664821b05426207a51dd8dc20943a7569b8))
+* schedule timed routed commands ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([8bc06b9](https://github.com/fiechtor/agent-lab-android/commit/8bc06b921afa8b5a67fd60b5922e1b32c8745b82))
+* schedule timed routed commands ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([5c269cb](https://github.com/fiechtor/agent-lab-android/commit/5c269cb0093ece9795e1fbf8fd054c3d5923bbb6))
+
+
+### Bug Fixes
+
+* address intent routing review findings ([#105](https://github.com/fiechtor/agent-lab-android/issues/105)) ([0cf4033](https://github.com/fiechtor/agent-lab-android/commit/0cf40339ba02467605fbe010c6c81dacd9d2432a))
+* cancel duration undo when the first call did not happen ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([0590bd0](https://github.com/fiechtor/agent-lab-android/commit/0590bd09373f9c5267894c14d1187ba753c4452f))
+* check every same-named device and skip "that is all" ([#106](https://github.com/fiechtor/agent-lab-android/issues/106)) ([6fc7e73](https://github.com/fiechtor/agent-lab-android/commit/6fc7e73d1a520bff9c0acc59fb535fa2c6d837eb))
+* explain reached-server unsent call failures ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([3ba4c0c](https://github.com/fiechtor/agent-lab-android/commit/3ba4c0c92ad0e1c1635d24cc61cab8633f3fd50a))
+* fail stuck fallback prompts and scope hidden note ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([c7a1506](https://github.com/fiechtor/agent-lab-android/commit/c7a1506bde9b57b940425018cc408ab4a5fafdb7))
+* give unsent calls a plain message ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([c5c3693](https://github.com/fiechtor/agent-lab-android/commit/c5c3693a96efa339b6c766a2372ddda639238db7))
+* guard spoken routing fallbacks ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([6e329ce](https://github.com/fiechtor/agent-lab-android/commit/6e329ce84182888adcebbf0be3f989ddc51d4de1))
+* guard spoken routing fallbacks ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([d9fb255](https://github.com/fiechtor/agent-lab-android/commit/d9fb255c8413e35c8f15cc9e99ca720df57194a5))
+* harden timed command scheduling and stop handling ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([6d3e8c2](https://github.com/fiechtor/agent-lab-android/commit/6d3e8c2b34582793909cd79c49b871f762ad6989))
+* keep full snapshot for late duration results ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([0e71c7d](https://github.com/fiechtor/agent-lab-android/commit/0e71c7d60ef10e1ded7a4e6d1bc8d449d24c5f51))
+* keep retrying unsent timed failures and report the last cause ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([d5529bd](https://github.com/fiechtor/agent-lab-android/commit/d5529bd4b9598f95371ec9b9ec487980f99272cd))
+* keep routed work during voice interrupt and stop queued checks ([#112](https://github.com/fiechtor/agent-lab-android/issues/112)) ([c7b78ab](https://github.com/fiechtor/agent-lab-android/commit/c7b78ab54717c8690fc85ad64937ee46c6dff66b))
+* keep the router from acting on look-alike words, shared names and unknown units ([#106](https://github.com/fiechtor/agent-lab-android/issues/106)) ([b4ef651](https://github.com/fiechtor/agent-lab-android/commit/b4ef65177ea538ce3181bbef44d6395e6e5e5641))
+* keep timed routing and routed session journaling consistent ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([bec83f4](https://github.com/fiechtor/agent-lab-android/commit/bec83f42b788859c49f73f0a0b61003ba4a9c1a0))
+* match timed results to routed-only sessions by session id ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([dccdca6](https://github.com/fiechtor/agent-lab-android/commit/dccdca6e2eaf3152b24b0f9d93408223070b0d66))
+* name undo actions and cap routing wait ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([1a6570b](https://github.com/fiechtor/agent-lab-android/commit/1a6570b80180ad65bcdf042c3c31037b41290ed2))
+* polish timed results and cold-start routing ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([cda0268](https://github.com/fiechtor/agent-lab-android/commit/cda0268c9809b3d8e4bea745ba0be7bbcce25df5))
+* preserve routed records before closing the engine ([#112](https://github.com/fiechtor/agent-lab-android/issues/112)) ([727268a](https://github.com/fiechtor/agent-lab-android/commit/727268afbe2ee0b9b83a8a50534960890f1a8799))
+* preserve voice listening during routed results ([#112](https://github.com/fiechtor/agent-lab-android/issues/112)) ([e4652f4](https://github.com/fiechtor/agent-lab-android/commit/e4652f49e932aee745333d9c2393592cd8251b01))
+* record unknown outcomes and interrupted routed commands ([#112](https://github.com/fiechtor/agent-lab-android/issues/112)) ([651ae7c](https://github.com/fiechtor/agent-lab-android/commit/651ae7c7780298c07d0a8b41d63abb6c5ef8fbf6))
+* report interrupted timed commands as unknown ([#108](https://github.com/fiechtor/agent-lab-android/issues/108)) ([5926c5a](https://github.com/fiechtor/agent-lab-android/commit/5926c5a2fb6c89b77a52d4cdd0d467e349aa6943))
+* **routing:** ask clearer questions and only wait for values when needed ([#91](https://github.com/fiechtor/agent-lab-android/issues/91)) ([7c2a667](https://github.com/fiechtor/agent-lab-android/commit/7c2a667fbf9254fd90186a6acb9c0627c2422f06))
+* **routing:** send values read with low confidence to the LLM ([#91](https://github.com/fiechtor/agent-lab-android/issues/91)) ([f2b0cf5](https://github.com/fiechtor/agent-lab-android/commit/f2b0cf51c387d446b698fe9ae52e4d19c81fc372))
+* stabilize routed command lifecycle and persistence ([#112](https://github.com/fiechtor/agent-lab-android/issues/112)) ([f44018d](https://github.com/fiechtor/agent-lab-android/commit/f44018da9927e51b897da045f2cd578ab4b7eca2))
+
 ## [0.9.0](https://github.com/fiechtor/agent-lab-android/compare/v0.8.0...v0.9.0) (2026-12-25)
 
 
