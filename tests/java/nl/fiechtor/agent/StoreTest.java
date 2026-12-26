@@ -59,6 +59,8 @@ public class StoreTest {
         deleteAndRestoreProfile();
         profileDocumentsFolders();
         schema2UpgradePreservesProfiles();
+        schema4UpgradeKeepsProfiles();
+        routingSettingsAndProfileFlag();
         upgradeMovesMediumToOffOnce();
         profileDefaultsAndGrantCrud();
         rulesLifecycle();
@@ -120,7 +122,7 @@ public class StoreTest {
         equal("", builder.providerId, "fresh Builder has no provider yet");
         equal("", builder.model, "fresh Builder has no model yet");
         check(store.activeProfile() == null, "fresh install has no active profile");
-        equal("4", bytes.get("schema", ""), "schema is recorded");
+        equal("5", bytes.get("schema", ""), "schema is recorded");
         boolean cannotDelete = false;
         try { store.removeProfile(Builder.ID); }
         catch (IllegalArgumentException expected) { cannotDelete = true; }
@@ -254,7 +256,7 @@ public class StoreTest {
         check(first.providers.get(0).keyError, "unreadable legacy key is marked unavailable");
         equal("", first.providers.get(0).key, "unreadable legacy key is not invented");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "key error marker is persisted");
-        equal("4", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
+        equal("5", bytes.map.get("schema"), "schema marker is written with the failed upgrade");
 
         Store again = Store.load(bytes, secrets, legacy);
         check(again.providers.get(0).keyError, "key error survives a restart");
@@ -288,7 +290,7 @@ public class StoreTest {
         check(failed.providers.get(0).keyError, "failed key write is marked unavailable");
         equal("", failed.providers.get(0).key, "failed key write is not reported as saved");
         equal("1", bytes.map.get("provider.legacy-p.key_error"), "failed key write marker is persisted");
-        equal("4", bytes.map.get("schema"), "schema is written with the failed key");
+        equal("5", bytes.map.get("schema"), "schema is written with the failed key");
         check(!bytes.map.containsKey("provider.legacy-p.key_data"), "no partial key data is stored");
 
         FakeSecrets good = new FakeSecrets();
@@ -468,7 +470,7 @@ public class StoreTest {
             bytes.map.put("profile.h.name", "High");
             bytes.map.put("profile.h.thinking", "high");
             Store store = Store.load(bytes, secrets, null);
-            equal("4", bytes.map.get("schema"), "schema " + schema + " upgraded");
+            equal("5", bytes.map.get("schema"), "schema " + schema + " upgraded");
             equal("off", store.findProfile("m").thinking, "medium moved to off");
             equal("off", bytes.map.get("profile.m.thinking"), "the move is stored");
             equal("high", store.findProfile("h").thinking, "another level stays");
@@ -477,6 +479,7 @@ public class StoreTest {
         }
         equal("off", Store.savedThinking("medium", ""), "a profile quarantined before the upgrade comes back off");
         equal("medium", Store.savedThinking("medium", "4"), "one quarantined after it keeps medium");
+        equal("medium", Store.savedThinking("medium", "5"), "one quarantined at schema 5 keeps medium");
         equal("low", Store.savedThinking("low", ""), "other quarantined levels stay");
     }
 
@@ -501,7 +504,7 @@ public class StoreTest {
             "openai/gpt-4.1-mini", "sk-legacy", false);
         Store store = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "schema 2 upgrade commits once");
-        equal("4", bytes.get("schema", ""), "schema upgraded to 4");
+        equal("5", bytes.get("schema", ""), "schema upgraded to 5");
         equal(1, store.providers.size(), "schema 2 provider kept, legacy not re-migrated");
         equal("p1", store.providers.get(0).id, "existing provider id kept");
         equal("sk-old", store.providers.get(0).key, "existing provider key still decrypts");
@@ -518,6 +521,112 @@ public class StoreTest {
         Store again = Store.load(bytes, secrets, legacy);
         equal(1, bytes.commits, "reload after upgrade writes nothing");
         equal("Work", again.findProfile("f1").name, "upgraded profile survives reload");
+        check(!again.findProfile("f1").routeSimpleCommands, "routing starts off after schema 2 upgrade");
+    }
+
+    static void schema4UpgradeKeepsProfiles() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        bytes.map.put("schema", "4");
+        bytes.map.put("provider_ids", "p1");
+        bytes.map.put("provider.p1.preset", "OpenRouter");
+        bytes.map.put("provider.p1.base", "https://openrouter.ai/api/v1");
+        bytes.map.put("profile_ids", "f1");
+        bytes.map.put("profile.f1.name", "Work");
+        bytes.map.put("profile.f1.provider", "p1");
+        bytes.map.put("profile.f1.model", "m");
+        bytes.map.put("profile.f1.thinking", "medium");
+        bytes.map.put("active_profile", "f1");
+        Store.Legacy legacy = new Store.Legacy(true, "OpenRouter", "https://openrouter.ai/api/v1",
+            "openai/gpt-4.1-mini", "sk-legacy", false);
+        Store store = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "schema 4 upgrade commits once");
+        equal("5", bytes.get("schema", ""), "schema 4 upgraded to 5");
+        equal(1, store.providers.size(), "schema 4 provider kept, legacy not re-migrated");
+        equal("p1", store.providers.get(0).id, "existing provider id kept");
+        equal("medium", store.findProfile("f1").thinking, "schema 4 keeps a later choice of medium");
+        check(!store.findProfile("f1").routeSimpleCommands, "routing starts off after schema 4 upgrade");
+        equal("", store.decisionModel, "decision model starts unset");
+        equal("", store.extractionModel, "extraction model starts unset");
+        Store again = Store.load(bytes, secrets, legacy);
+        equal(1, bytes.commits, "reload after schema 4 upgrade writes nothing");
+        equal("Work", again.findProfile("f1").name, "schema 4 profile survives reload");
+    }
+
+    static void routingSettingsAndProfileFlag() throws Exception {
+        MapBytes bytes = new MapBytes();
+        FakeSecrets secrets = new FakeSecrets();
+        Store store = Store.load(bytes, secrets, null);
+        equal("", store.decisionProviderId, "decision provider empty by default");
+        equal("", store.decisionModel, "decision model empty by default");
+        equal("", store.extractionProviderId, "extraction provider empty by default");
+        equal("", store.extractionModel, "extraction model empty by default");
+        check(store.decisionProvider() == null && store.extractionProvider() == null, "no routing providers by default");
+        Store.Provider provider = store.addProvider("OpenRouter", "https://openrouter.ai/api/v1", "sk-key");
+        Store.Provider other = store.addProvider("Custom", "https://example.com/v1", "sk-other");
+        Store.Profile profile = store.addProfile("Work", "", provider.id, "m", "low");
+        check(!profile.routeSimpleCommands, "routing is off on a new profile");
+
+        int before = bytes.commits;
+        store.setDecisionModel(provider.id, " google/gemini-decision-2 ");
+        equal(before + 1, bytes.commits, "setting decision model is one commit");
+        equal(provider.id, store.decisionProviderId, "decision provider saved");
+        equal("google/gemini-decision-2", store.decisionModel, "decision model trimmed");
+        check(store.decisionProvider() == provider, "decision provider resolved");
+        equal("google/gemini-decision-2", bytes.map.get("decision_model"), "model id stored");
+        check(!bytes.map.toString().contains("sk-key"), "provider key never stored with routing settings");
+        before = bytes.commits;
+        store.setDecisionModel(provider.id, "google/gemini-decision-2");
+        equal(before, bytes.commits, "same decision model writes nothing");
+        before = bytes.commits;
+        store.setExtractionModel(other.id, "cloudflare/clairic");
+        equal(before + 1, bytes.commits, "setting extraction model is one commit");
+        equal(other.id, store.extractionProviderId, "extraction uses its own provider");
+        equal("cloudflare/clairic", store.extractionModel, "extraction model saved");
+
+        Store reloaded = Store.load(bytes, secrets, null);
+        equal(provider.id, reloaded.decisionProviderId, "decision provider reloads");
+        equal("google/gemini-decision-2", reloaded.decisionModel, "decision model reloads");
+        equal(other.id, reloaded.extractionProviderId, "extraction provider reloads");
+        equal("cloudflare/clairic", reloaded.extractionModel, "extraction model reloads");
+
+        boolean rejected = false;
+        try { reloaded.setDecisionModel("missing", "m"); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "decision model needs an existing provider");
+        rejected = false;
+        try { reloaded.setDecisionModel(provider.id, "bad\nmodel"); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "decision model id validated");
+        equal(provider.id, reloaded.decisionProviderId, "rejected update leaves old decision provider");
+        before = bytes.commits;
+        reloaded.setDecisionModel(provider.id, "");
+        equal(before + 1, bytes.commits, "clearing decision model is one commit");
+        equal("", reloaded.decisionProviderId, "clearing model clears provider");
+        equal("", reloaded.decisionModel, "clearing model clears model");
+        check(!bytes.map.containsKey("decision_provider") && !bytes.map.containsKey("decision_model"), "cleared decision keys removed");
+        equal(other.id, Store.load(bytes, secrets, null).extractionProviderId, "other routing model untouched");
+
+        before = bytes.commits;
+        store.setRouteSimpleCommands(profile.id, true);
+        equal(before + 1, bytes.commits, "turning route simple commands on is one commit");
+        check(profile.routeSimpleCommands, "flag updated");
+        equal("1", bytes.map.get("profile." + profile.id + ".route_commands"), "flag stored");
+        before = bytes.commits;
+        store.setRouteSimpleCommands(profile.id, true);
+        equal(before, bytes.commits, "same routing flag writes nothing");
+        Store after = Store.load(bytes, secrets, null);
+        check(after.findProfile(profile.id).routeSimpleCommands, "routing flag reloads");
+        after.updateProfile(profile.id, "Renamed", "", provider.id, "m2", "high");
+        check(after.findProfile(profile.id).routeSimpleCommands, "profile update keeps routing flag");
+        check(Store.load(bytes, secrets, null).findProfile(profile.id).routeSimpleCommands, "routing flag survives update reload");
+        after.removeProfile(profile.id);
+        check(!bytes.map.containsKey("profile." + profile.id + ".route_commands"), "deleting removes routing flag key");
+        Store.Profile restored = after.restoreProfile(profile.id, "Renamed", "", provider.id, "m2", "high",
+            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE, true);
+        check(restored.routeSimpleCommands, "restore brings routing flag back");
+        check(Store.load(bytes, secrets, null).findProfile(profile.id).routeSimpleCommands, "restored routing flag reloads");
+        rejected = false;
+        try { store.setRouteSimpleCommands("missing", true); } catch (IllegalArgumentException expected) { rejected = true; }
+        check(rejected, "route flag needs an existing profile");
     }
 
     static Store.Profile profileFor(Store store, String id) { return store.findProfile(id); }

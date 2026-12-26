@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
     private final SkillsUi skillsUi=new SkillsUi(this);
+    final RoutingUi routingUi=new RoutingUi(this);
     final ExtensionsUi extensionsUi=new ExtensionsUi(this);
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     private LinearLayout root,chatList,bannerRow;
@@ -489,6 +490,14 @@ public class MainActivity extends Activity {
         return form;
     }
     private File profileDir(Store.Profile p){return new File(new File(getFilesDir(),"profiles"),Engine.safeId(p.id));}
+    private static Map<String,String> profileExtras(Store.Profile profile){
+        Map<String,String> extra=new LinkedHashMap<>();
+        extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
+        extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
+        extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
+        extra.put("routeSimpleCommands",profile.routeSimpleCommands?"1":"0");
+        return extra;
+    }
     private File workspaceDir(Store.Profile p){return new File(profileDir(p),"workspace");}
     private File sessionDir(Store.Profile p){return new File(profileDir(p),"sessions");}
     private File indexFile(Store.Profile p){return new File(sessionDir(p),".index");}
@@ -630,9 +639,7 @@ public class MainActivity extends Activity {
         Proposals.Result result = null;
         try {
             result = Proposals.apply(store, sessions.skills, sessions.extensions, quarantine, proposal, effective, (s, profile) -> {
-                Map<String,String> extra = new LinkedHashMap<>();
-                extra.put("profileId", profile.id); extra.put("name", profile.name); extra.put("prompt", profile.systemPrompt);
-                extra.put("provider", profile.providerId); extra.put("model", profile.model); extra.put("thinking", profile.thinking); extra.put("schema", Store.SCHEMA);
+                Map<String,String> extra = profileExtras(profile);
                 Quarantine.Item item = quarantine.put(profileDir(profile), Quarantine.KIND_PROFILE, profile.name, extra);
                 try { s.removeProfile(profile.id); }
                 catch (Exception ex) {
@@ -1000,6 +1007,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
+        space(form,24);routingUi.settingsSection(form);
         space(form,24);approvalsUi.proposalsSection(form);form.addView(text("Files",19,WHITE,true));space(form,10);
         LinearLayout filesCard=card();filesCard.setClickable(false);
         filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
@@ -1287,6 +1295,14 @@ public class MainActivity extends Activity {
         updateLang[0].run();space(form,8);
         voiceBtn[0]=button("Voice",false,()->chooseProfileVoice(voiceLang[0],voiceChoice[0],picked->{voiceChoice[0]=picked;updateVoiceLabel.run();}));
         updateVoiceLabel.run();form.addView(voiceBtn[0]);space(form,22);
+        form.addView(text("Routing",14,WHITE,true));space(form,4);
+        form.addView(text("Spoken commands may skip the LLM and use the app-wide decision and extraction models. Off by default.",13,MUTED,false));space(form,8);
+        final boolean[] routeSimple={existing!=null&&existing.routeSimpleCommands};
+        Switch routeSwitch=new Switch(this);
+        routeSwitch.setText("Route simple commands");routeSwitch.setTextColor(WHITE);routeSwitch.setTextSize(15);
+        routeSwitch.setChecked(routeSimple[0]);
+        routeSwitch.setOnCheckedChangeListener((v,on)->routeSimple[0]=on);
+        form.addView(routeSwitch);space(form,22);
         form.addView(text("Tools",14,WHITE,true));space(form,4);
         form.addView(text("Turn on an area to grant its tools. Reading defaults to Allow; changing, shell, extension and MCP tools default to Ask.",13,MUTED,false));space(form,10);
         if(builtin){
@@ -1332,6 +1348,7 @@ public class MainActivity extends Activity {
                     }
                     saved=existing;
                 }
+                store.setRouteSimpleCommands(saved.id,routeSimple[0]);
                 hideKeyboard(name);
                 if(store.activeProfileId==null||store.activeProfileId.isEmpty())store.setActiveProfile(saved.id);
                 scheduleShortcuts();
@@ -1414,10 +1431,7 @@ public class MainActivity extends Activity {
             sessions.closeProfile(profile.id,true,()->{
                 Quarantine.Item item=null;
                 try{
-                    Map<String,String> extra=new LinkedHashMap<>();
-                    extra.put("profileId",profile.id);extra.put("name",profile.name);extra.put("prompt",profile.systemPrompt);
-                    extra.put("provider",profile.providerId);extra.put("model",profile.model);extra.put("thinking",profile.thinking);extra.put("schema",Store.SCHEMA);
-                    extra.put("voiceMode",profile.voiceMode);extra.put("voiceName",profile.voiceName);extra.put("voiceLanguage",profile.voiceLanguage);
+                    Map<String,String> extra=profileExtras(profile);
                     // A profile that was never opened has no directory yet; the entry must still be restorable.
                     item=quarantine.put(profileDir(profile),Quarantine.KIND_PROFILE,profile.name,extra);
                     store.removeProfile(profile.id);
@@ -1513,7 +1527,8 @@ public class MainActivity extends Activity {
             try{
                 store.restoreProfile(id,item.extra("name"),item.extra("prompt"),provider,item.extra("model"),
                     Store.savedThinking(item.extra("thinking"),item.extra("schema")),
-                    item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"));
+                    item.extra("voiceMode"),item.extra("voiceName"),item.extra("voiceLanguage"),
+                    "1".equals(item.extra("routeSimpleCommands")));
             }catch(Exception ex){
                 // Put the files back so a failed record write does not orphan them.
                 try{quarantine.put(new File(item.originalPath),Quarantine.KIND_PROFILE,item.label,item.extras());}catch(IOException ignored){}

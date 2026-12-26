@@ -17,12 +17,14 @@ final class Store {
         String[] encrypt(String value) throws Exception;
         String decrypt(String iv, String data) throws Exception;
     }
-    static final String SCHEMA = "4";
+    static final String SCHEMA = "5";
     static final String DEFAULT_PROFILE_NAME = "Default";
     static final String GRANT_ASK = "ask", GRANT_ALLOW = "allow";
     static final int DEFAULT_CONFIRM_TIMEOUT = 60, MIN_CONFIRM_TIMEOUT = 5, MAX_CONFIRM_TIMEOUT = 600;
     static final String DEFAULT_PROMPT = "You are Agent Lab, a concise helpful assistant.";
     static final String DEFAULT_THINKING = "off";
+    static final String SUGGESTED_DECISION_MODEL = "google/gemini-decision-2";
+    static final String SUGGESTED_EXTRACTION_MODEL = "cloudflare/clairic";
     static final String[] PRESETS = {"OpenRouter", "OpenCode Go", "Custom"};
     static final String[] PRESET_BASE = {"https://openrouter.ai/api/v1", "https://opencode.ai/inference/go/openai/v1", ""};
     static final String[] PRESET_MODEL = {"openai/gpt-4.1-mini", "kimi-k3", "openai/gpt-4.1-mini"};
@@ -112,6 +114,8 @@ final class Store {
         final String id;
         String name, systemPrompt, providerId, model, thinking, documentsFolder;
         String voiceMode, voiceName, voiceLanguage;
+        // Whether spoken commands may take the fast routing path. Off by default.
+        boolean routeSimpleCommands;
         final LinkedHashMap<String,String> grants = new LinkedHashMap<>();
         final ArrayList<Rule> rules = new ArrayList<>();
         // Skill ids picked for this profile, in the order picked.
@@ -179,6 +183,9 @@ final class Store {
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
     boolean showThinking = true;
     String speechEngine = "";
+    // App-wide decision and extraction models, each a provider id and a model id.
+    String decisionProviderId = "", decisionModel = "";
+    String extractionProviderId = "", extractionModel = "";
 
     Store(Bytes bytes, Secrets secrets) {
         this.bytes = bytes;
@@ -191,10 +198,11 @@ final class Store {
         String schema = bytes.get("schema", "");
         boolean current = SCHEMA.equals(schema);
         if (!current) {
-            if ("2".equals(schema) || "3".equals(schema)) {
+            if ("2".equals(schema) || "3".equals(schema) || "4".equals(schema)) {
                 Write w = new Write();
                 w.put("schema", SCHEMA);
-                store.dropOldThinkingDefault(w);
+                // Schema 4 already defaulted new profiles to off; a later choice of medium stays.
+                if (!"4".equals(schema)) store.dropOldThinkingDefault(w);
                 store.assignMissingFolders(w);
                 store.ensureBuilder(w);
                 w.commit(bytes);
@@ -364,6 +372,7 @@ final class Store {
                 bytes.get("profile." + id + ".voice", Voice.MODE_TEXT),
                 bytes.get("profile." + id + ".voice_name", ""),
                 bytes.get("profile." + id + ".language", Voice.DEFAULT_LANGUAGE));
+            profile.routeSimpleCommands = "1".equals(bytes.get("profile." + id + ".route_commands", ""));
             decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
             profile.grants.keySet().removeIf(Builder::isTool);
             profile.rules.addAll(decodeRules(bytes.get(rulesKey(id), "")));
@@ -380,6 +389,10 @@ final class Store {
         } catch (NumberFormatException ignored) {}
         speechEngine = bytes.get("speech_engine", "").trim();
         showThinking = !"false".equals(bytes.get("show_thinking", ""));
+        decisionProviderId = bytes.get("decision_provider", "");
+        decisionModel = bytes.get("decision_model", "");
+        extractionProviderId = bytes.get("extraction_provider", "");
+        extractionModel = bytes.get("extraction_model", "");
     }
 
     // "medium" was the default before schema 4 and some providers reject it. Moved once; a later
@@ -437,6 +450,7 @@ final class Store {
             if (Builder.isBuiltin(p) || p.name == null || !p.name.equalsIgnoreCase(Builder.NAME)) continue;
             String renamed = uniqueProfileName(p.name, profiles);
             Profile staged = new Profile(p.id, renamed, p.systemPrompt, p.providerId, p.model, p.thinking, p.documentsFolder);
+            staged.routeSimpleCommands = p.routeSimpleCommands;
             putProfile(w, staged);
             p.name = renamed;
         }
@@ -569,6 +583,7 @@ final class Store {
         w.put("profile." + p.id + ".voice", Voice.normalizeMode(p.voiceMode));
         w.put("profile." + p.id + ".voice_name", Voice.normalizeVoiceName(p.voiceName));
         w.put("profile." + p.id + ".language", Voice.normalizeLanguage(p.voiceLanguage));
+        w.put("profile." + p.id + ".route_commands", p.routeSimpleCommands ? "1" : "0");
     }
     private void putGrants(Write w, Profile p) { w.put(grantsKey(p.id), encodeGrants(p.grants)); }
     private void putRules(Write w, Profile p) { w.put(rulesKey(p.id), encodeRules(p.rules)); }
@@ -668,6 +683,7 @@ final class Store {
         if (copyToBuilder) {
             Profile staged = new Profile(builder.id, builder.name, builder.systemPrompt,
                 providerId, m, builder.thinking, builder.documentsFolder);
+            staged.routeSimpleCommands = builder.routeSimpleCommands;
             putProfile(w, staged);
         }
         w.put("profile_folders", encodeProfileFolders(profileFolders));
@@ -702,6 +718,7 @@ final class Store {
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
         Profile staged = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(), providerId, m, normalizeThinking(thinking),
             profile.documentsFolder, voiceMode, voiceName, voiceLanguage);
+        staged.routeSimpleCommands = profile.routeSimpleCommands;
         Write w = new Write();
         putProfile(w, staged);
         w.commit(bytes);
@@ -713,6 +730,15 @@ final class Store {
         profile.voiceMode = staged.voiceMode;
         profile.voiceName = staged.voiceName;
         profile.voiceLanguage = staged.voiceLanguage;
+    }
+    void setRouteSimpleCommands(String profileId, boolean on) {
+        Profile profile = findProfile(profileId);
+        if (profile == null) throw new IllegalArgumentException("Profile not found.");
+        if (on == profile.routeSimpleCommands) return;
+        Write w = new Write();
+        w.put("profile." + profileId + ".route_commands", on ? "1" : "0");
+        w.commit(bytes);
+        profile.routeSimpleCommands = on;
     }
     String grantFor(Profile profile, String tool) {
         return profile == null || tool == null ? null : profile.grants.get(tool);
@@ -835,6 +861,31 @@ final class Store {
         speechEngine = next;
     }
 
+    void setDecisionModel(String providerId, String model) { setRoutingModel(true, providerId, model); }
+    void setExtractionModel(String providerId, String model) { setRoutingModel(false, providerId, model); }
+    private void setRoutingModel(boolean decision, String providerId, String model) {
+        String p = providerId == null ? "" : providerId.trim();
+        String m = model == null ? "" : model.trim();
+        if (m.isEmpty()) p = "";
+        else {
+            if (findProvider(p) == null) throw new IllegalArgumentException("Choose a provider.");
+            m = checkModel(m);
+        }
+        String oldProvider = decision ? decisionProviderId : extractionProviderId;
+        String oldModel = decision ? decisionModel : extractionModel;
+        if (p.equals(oldProvider) && m.equals(oldModel)) return;
+        Write w = new Write();
+        String providerKey = decision ? "decision_provider" : "extraction_provider";
+        String modelKey = decision ? "decision_model" : "extraction_model";
+        if (p.isEmpty()) { w.remove(providerKey); w.remove(modelKey); }
+        else { w.put(providerKey, p); w.put(modelKey, m); }
+        w.commit(bytes);
+        if (decision) { decisionProviderId = p; decisionModel = m; }
+        else { extractionProviderId = p; extractionModel = m; }
+    }
+    Provider decisionProvider() { return decisionProviderId.isEmpty() ? null : findProvider(decisionProviderId); }
+    Provider extractionProvider() { return extractionProviderId.isEmpty() ? null : findProvider(extractionProviderId); }
+
     void setActiveProfile(String id) {
         if (findProfile(id) == null) throw new IllegalArgumentException("Profile not found.");
         Write w = new Write();
@@ -863,6 +914,7 @@ final class Store {
         w.remove("profile." + id + ".voice");
         w.remove("profile." + id + ".voice_name");
         w.remove("profile." + id + ".language");
+        w.remove("profile." + id + ".route_commands");
         w.put("profile_ids", joinProfileIds(remaining));
         if (!nextActive.equals(activeProfileId)) {
             if (nextActive.isEmpty()) w.remove("active_profile");
@@ -876,10 +928,15 @@ final class Store {
     // Puts a removed profile record back under its original id, in one commit.
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking) throws Exception {
         return restoreProfile(id, name, systemPrompt, providerId, model, thinking,
-            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE);
+            Voice.MODE_TEXT, "", Voice.DEFAULT_LANGUAGE, false);
     }
     Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
             String voiceMode, String voiceName, String voiceLanguage) throws Exception {
+        return restoreProfile(id, name, systemPrompt, providerId, model, thinking,
+            voiceMode, voiceName, voiceLanguage, false);
+    }
+    Profile restoreProfile(String id, String name, String systemPrompt, String providerId, String model, String thinking,
+            String voiceMode, String voiceName, String voiceLanguage, boolean routeSimpleCommands) throws Exception {
         if (id == null || id.isEmpty() || findProfile(id) != null) throw new IllegalArgumentException("Profile already exists.");
         if (Builder.isBuiltinId(id)) throw new IllegalArgumentException("The built-in Builder cannot be restored.");
         if (findProvider(providerId) == null) throw new IllegalArgumentException("Choose a provider.");
@@ -892,6 +949,7 @@ final class Store {
         }
         Profile profile = new Profile(id, n, systemPrompt == null ? "" : systemPrompt.trim(),
             providerId, checkModel(model), normalizeThinking(thinking), folder, voiceMode, voiceName, voiceLanguage);
+        profile.routeSimpleCommands = routeSimpleCommands;
         // The grants, rules, skill picks and server picks of a deleted profile stay stored under its id.
         decodeGrants(bytes.get(grantsKey(id), ""), profile.grants);
         profile.grants.keySet().removeIf(Builder::isTool);
