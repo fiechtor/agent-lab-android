@@ -194,8 +194,42 @@ final class Routing {
         }
         String fallback = appSpeech(call);
         String speech = spoken.isEmpty() ? fallback : McpServers.cleanResult(spoken);
+        List<String> failed = failedNames(body.get("data"));
+        if (!failed.isEmpty()) {
+            String base = speech.isEmpty() ? "The command partially failed." : speech;
+            String message = base + " Failed: " + join(failed) + ".";
+            return new Result(false, message, message);
+        }
         if (speech.isEmpty()) speech = "Done.";
         return new Result(true, speech, speech);
+    }
+
+    // Home Assistant's IntentResponse data.failed lists targets whose service call failed,
+    // even when response_type is action_done and some other targets succeeded.
+    private static List<String> failedNames(Object dataValue) {
+        if (!(dataValue instanceof Map)) return Collections.emptyList();
+        Object failed = ((Map<?,?>) dataValue).get("failed");
+        if (!(failed instanceof List)) return Collections.emptyList();
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        for (Object raw : (List<?>) failed) {
+            if (!(raw instanceof Map)) continue;
+            Map<?,?> target = (Map<?,?>) raw;
+            Object name = target.get("name");
+            if (!(name instanceof String) || ((String) name).trim().isEmpty()) name = target.get("id");
+            if (!(name instanceof String)) continue;
+            String cleaned = McpServers.clean((String) name);
+            if (!cleaned.isEmpty()) names.add(cleaned);
+        }
+        return new ArrayList<>(names);
+    }
+
+    private static String join(List<String> names) {
+        StringBuilder out = new StringBuilder();
+        for (String name : names) {
+            if (out.length() > 0) out.append(", ");
+            out.append(name);
+        }
+        return out.toString();
     }
 
     private static String errorText(String raw) {
@@ -288,12 +322,22 @@ final class Routing {
 
     // The record fed to the engine as a custom context message after a routed command.
     static String contextText(String utterance, List<Prepared> calls, List<Result> results) {
+        boolean anyOk = false, allOk = calls != null && !calls.isEmpty();
+        if (calls != null) {
+            for (int i = 0; i < calls.size(); i++) {
+                Result r = results != null && i < results.size() ? results.get(i) : null;
+                if (r != null && r.ok) anyOk = true;
+                else allOk = false;
+            }
+        } else allOk = false;
         StringBuilder out = new StringBuilder();
-        out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
+        if (allOk) out.append("Spoken command already carried out by Agent Lab routing (context only; do not run it again).\n");
+        else if (anyOk) out.append("Spoken command partly carried out by Agent Lab routing (context only; do not repeat calls that succeeded).\n");
+        else out.append("Spoken command was not carried out by Agent Lab routing (context only).\n");
         out.append("The owner said: \"").append(utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim()).append("\"\n");
-        for (int i = 0; i < calls.size(); i++) {
+        if (calls != null) for (int i = 0; i < calls.size(); i++) {
             Prepared p = calls.get(i);
-            Result r = i < results.size() ? results.get(i) : null;
+            Result r = results != null && i < results.size() ? results.get(i) : null;
             out.append("- ").append(p.call.tool).append(' ').append(Grants.canonical(p.call.args));
             if (r == null) out.append(" -> no result");
             else if (r.ok) out.append(" -> ").append(r.message);

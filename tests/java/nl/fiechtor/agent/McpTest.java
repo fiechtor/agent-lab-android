@@ -448,6 +448,9 @@ public class McpTest {
             String method = message == null ? exchange.getRequestMethod() : String.valueOf(message.get("method"));
             seen.add(method + " " + exchange.getRequestHeaders().getFirst("Authorization") + " "
                 + exchange.getRequestHeaders().getFirst("Mcp-Session-Id"));
+            if (path.equals("/slow")) {
+                try { Thread.sleep(2000); } catch (InterruptedException ignored) {}
+            }
             if (path.equals("/redirect")) {
                 exchange.getResponseHeaders().add("Location", "/mcp");
                 exchange.sendResponseHeaders(307, -1);

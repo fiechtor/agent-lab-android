@@ -188,10 +188,92 @@ with tempfile.TemporaryDirectory() as tmp:
         until_route(lambda e:e.get("type")=="agent_settled")
         assert len(calls)==2,len(calls)
         assert route_text in json.dumps(calls[-1]["messages"]),calls[-1]
-        print("PASS: /agentlab-route appends hidden custom context without a turn, including while streaming, persists it and sends it to the next prompt.")
+        print("PASS: /agentlab-route appends hidden custom context without a turn, including while streaming, and sends it to the next prompt.")
     finally:
         script["delay"]=0
         route_proc.terminate();route_proc.wait(timeout=10)
+
+    # Session-file persistence: with an existing Pi session file /agentlab-route writes the
+    # custom message to disk; an app-materialized routed-only session (header + custom_message)
+    # resumes, sends that context to the provider, and appends later messages to the same file.
+    route_session_dir=path/"route-sessions"
+    route_session_dir.mkdir()
+    session_script_text="SESSION-ROUTE-MARKER-773"
+    session_context="Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: "+session_script_text
+    session_payload=json.dumps({"context":session_context,
+        "details":{"utterance":session_script_text,"calls":[],"answer":"Turned on Kitchen light."}})
+    session_cmd=[str(executable),"--mode","rpc","--provider","lab","--model","test-model",
+        "--session-dir",str(route_session_dir),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    calls.clear()
+    proc=subprocess.Popen(session_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    def collect():
+        for l in proc.stdout:
+            try: events.put(json.loads(l))
+            except ValueError: print("non-json:",l[:200])
+        events.put(None)
+    threading.Thread(target=collect,daemon=True).start()
+    def send_session(x): proc.stdin.write(json.dumps(x)+"\n"); proc.stdin.flush()
+    def wait_session(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("Engine stopped: "+proc.stderr.read())
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        send_session({"id":"boot","type":"get_state"})
+        state=wait_session(lambda e:e.get("id")=="boot")["data"]
+        session_file=pathlib.Path(state["sessionFile"])
+        send_session({"id":"p1","type":"prompt","message":"Say hello."})
+        wait_session(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1 and session_file.is_file(),(calls,session_file,list(route_session_dir.glob("*")))
+        send_session({"id":"r0","type":"prompt","message":"/agentlab-route "+session_payload})
+        response=wait_session(lambda e:e.get("id")=="r0")
+        assert response.get("success") and response["data"]["disposition"]=="handled",response
+        saved=session_file.read_text()
+        assert "agentlab-route" in saved and session_script_text in saved, saved[-1000:]
+        print("PASS: /agentlab-route persists its custom message in an existing Pi session file.")
+    finally:
+        proc.terminate();proc.wait(timeout=10)
+
+    # Materialized routed-only session format (RouteSessions.java writes this shape).
+    routed_file=route_session_dir/"2026-12-26T00-00-00-000Z_routed-only.jsonl"
+    routed_id="routed-only"
+    routed_marker="MATERIALIZED-ROUTED-MARKER-551"
+    routed_context="Spoken command already carried out by Agent Lab routing (context only; do not run it again).\nThe owner said: \""+routed_marker+"\""
+    import datetime
+    stamp="2026-12-26T00:00:00.000Z"
+    header={"type":"session","version":3,"id":routed_id,"timestamp":stamp,"cwd":str(path)}
+    custom={"type":"custom_message","customType":"agentlab-route","content":routed_context,"display":False,
+        "details":{"utterance":routed_marker,"calls":[],"answer":"Turned on Kitchen light."},
+        "id":"c0ffee01","parentId":None,"timestamp":stamp}
+    routed_file.write_text(json.dumps(header)+"\n"+json.dumps(custom)+"\n")
+    calls.clear()
+    resume_cmd=[str(executable),"--mode","rpc","--provider","lab","--model","test-model",
+        "--session-dir",str(route_session_dir),"--session",str(routed_file),
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates",
+        "-e",str(root/"assets/gate.js"),"-e",str(root/"assets/route.js"),
+        "--system-prompt","Reply briefly.","--append-system-prompt","MOBILE-VOICE-RULES"]
+    proc=subprocess.Popen(resume_cmd,cwd=tmp,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    events=queue.Queue()
+    threading.Thread(target=collect,daemon=True).start()
+    try:
+        send_session({"id":"boot","type":"get_state"})
+        wait_session(lambda e:e.get("id")=="boot")
+        send_session({"id":"p1","type":"prompt","message":"What did I say?"})
+        wait_session(lambda e:e.get("type")=="agent_settled")
+        assert len(calls)==1,routed_file.read_text()
+        assert routed_marker in json.dumps(calls[-1]["messages"]),calls[-1]["messages"]
+        lines=[json.loads(x) for x in routed_file.read_text().splitlines() if x.strip()]
+        assert lines[0]==header and any(x.get("customType")=="agentlab-route" for x in lines),lines
+        assert any(x.get("type")=="message" and x.get("message",{}).get("role")=="user" for x in lines),lines
+        print("PASS: an app-materialized routed-only Pi session resumes, reaches the model and appends a normal turn.")
+    finally:
+        proc.terminate();proc.wait(timeout=10)
 
     # Saved sessions: a run without --no-session writes a session file, and --continue resumes it.
     session_dir=path/"sessions"

@@ -6,6 +6,7 @@ import java.util.*;
 // Pure-Java notification wording and visibility decisions for running sessions.
 final class SessionNotices {
     static final String STATUS_WORKING = "Working…";
+    static final String STATUS_ROUTING = "Routing…";
     static final String STATUS_STOPPING = "Stopping…";
     static final String STATUS_CONFIRM = "Waiting for confirmation";
     static final String STATUS_QUEUED = "Waiting for a free slot";

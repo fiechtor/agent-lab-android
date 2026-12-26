@@ -85,6 +85,7 @@ final class SessionManager {
         if (app == null) {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
+            materializeAllRouted();
         }
         if (this.store == null || !storeLoaded) {
             this.store = store;
@@ -156,6 +157,43 @@ final class SessionManager {
 
     SessionIndex indexFor(String profileId) { return SessionIndex.load(indexFile(profileId)); }
     File sessionDirFor(String profileId) { return sessionDir(profileId); }
+
+    private File workspaceDir(String profileId) { return new File(profileDir(profileId), "workspace"); }
+
+    // App start after a kill: a routed-only session lives in its app-side journal, not yet
+    // in a Pi JSONL file. Materialize every pending journal so it is listed and can be resumed.
+    private void materializeAllRouted() {
+        File profiles = new File(app.getFilesDir(), "profiles");
+        File[] dirs = profiles.listFiles();
+        if (dirs == null) return;
+        for (File dir : dirs) {
+            if (dir == null || !dir.isDirectory()) continue;
+            File sessions = new File(dir, "sessions");
+            SessionIndex index = SessionIndex.load(new File(sessions, ".index"));
+            if (RouteSessions.materializeAll(dir, sessions, index).isEmpty()) continue;
+            try { index.save(new File(sessions, ".index")); } catch (IOException ignored) {}
+        }
+    }
+
+    void materializeRouted(SessionRuntime runtime) {
+        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        RouteSessions.Materialized m = RouteSessions.materializeResult(
+            profileDir(runtime.profileId), sessionDir(runtime.profileId), runtime.sessionPath);
+        if (m == null) return;
+        SessionIndex index = indexFor(runtime.profileId);
+        index.touch(m.file.getName(), m.title, m.time);
+        try { index.save(indexFile(runtime.profileId)); } catch (IOException ignored) {}
+    }
+
+    // A routed command completed before Pi wrote a session file: keep it in the app journal
+    // until the runtime closes or the next app start materializes it as a Pi session.
+    void recordRoutedSession(SessionRuntime runtime, String sessionId, String utterance,
+            String context, Map<String,Object> details) {
+        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        RouteSessions.record(profileDir(runtime.profileId), sessionDir(runtime.profileId),
+            runtime.sessionPath, sessionId, workspaceDir(runtime.profileId).getAbsolutePath(),
+            utterance, context, details, System.currentTimeMillis());
+    }
 
     void recordTitle(SessionRuntime runtime, String prompt) {
         if (runtime == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
@@ -369,16 +407,25 @@ final class SessionManager {
 
     // Starts routing a spoken command when its profile has routing on; it may run while the
     // session is busy with the LLM. False means the caller should send it to the LLM as before.
-    boolean routeSpokenIfEnabled(SessionRuntime runtime, String text) {
+    boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken) {
         if (runtime == null || runtime.closed || !runtime.ready || store == null) return false;
         Store.Profile profile = store.findProfile(runtime.profileId);
         if (profile == null || !profile.routeSimpleCommands) return false;
-        runtime.routeSpoken(text);
+        runtime.routeSpoken(text, spoken);
         return true;
     }
 
     void routedFinished(SessionRuntime runtime, String spoken, boolean handled) {
         if (observer != null) observer.routedFinished(runtime, spoken, handled);
+        syncServiceAndProgress();
+        notifySessions();
+    }
+
+    // Once an unfocused runtime finished its routed work, close it without losing its journaled
+    // session; focus changes normally do this when picking another session.
+    void pruneIdle(SessionRuntime runtime) {
+        if (runtime == null || runtime.closed || runtime.id.equals(focusedId) || runtime.isActive()) return;
+        if (runtimes.get(runtime.id) == runtime) removeRuntimes(Collections.singletonList(runtime), false, true, null);
     }
 
     void stop(SessionRuntime runtime) {
@@ -438,7 +485,7 @@ final class SessionManager {
         boolean looked = isLookingAt(runtime);
         boolean finishNotice = SessionNotices.notifyFinished(appVisible, looked);
         String next = queue.isRunning(runtime.id) ? queue.finish(runtime.id) : null;
-        boolean keep = runtime.id.equals(focusedId) && !runtime.configStale;
+        boolean keep = (runtime.id.equals(focusedId) && !runtime.configStale) || runtime.hasRoutedWork();
         if (keep) {
             if (finishNotice) notifier.notifyFinished(runtime, failed);
             notifyRuntime(runtime);
@@ -455,6 +502,7 @@ final class SessionManager {
             String key = sessionKey(runtime.profileId, runtime.sessionPath);
             Engine engine = runtime.detachEngine();
             Runnable afterClose = () -> {
+                materializeRouted(runtime);
                 if (finishNotice) notifier.notifyFinished(runtime, failed);
                 if (next != null) promoteNext(next);
                 syncServiceAndProgress();
@@ -484,7 +532,8 @@ final class SessionManager {
                     Engine engine = next.detachEngine();
                     if (engine != null)
                         closeEnginesAndThen(Collections.singletonList(engine),
-                            key == null ? Collections.<String>emptyList() : Collections.singletonList(key), () -> {});
+                            key == null ? Collections.<String>emptyList() : Collections.singletonList(key),
+                            () -> materializeRouted(next));
                 } else {
                     if (observer != null) observer.runtimeChanged(next);
                 }
@@ -577,6 +626,7 @@ final class SessionManager {
         }
         final ArrayList<String> startList = promoted;
         Runnable finish = () -> {
+            for (SessionRuntime r : list) materializeRouted(r);
             for (String id : startList) promoteNext(id);
             syncServiceAndProgress();
             syncConfirmNotifications();

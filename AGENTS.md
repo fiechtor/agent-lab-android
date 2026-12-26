@@ -22,6 +22,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Router.java`: pure-Java intent routing of one spoken command: the decision and extraction questions from the home's areas and devices, and from their answers the Home Assistant calls with their time, or the LLM.
   - `Routing.java`: pure-Java glue for routed commands: reading `GetLiveContext` (names, aliases, domains and areas only), mapping router calls to MCP engine tool names and grants, and turning MCP results into chat, spoken and context text.
+  - `RouteSessions.java`: pure-Java journal for completed routed records in a session Pi has not written yet and materialization into a valid Pi JSONL session on runtime close or app start.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and calling one.
@@ -91,7 +92,7 @@ tools/smoke.sh          # tests/test_rpc.py against the pinned Pi-Bolt, download
 tests/java-tests.sh
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume, plus that `/agentlab-route` appends hidden context without a turn while streaming, persists in an existing session file, and an app-materialized routed-only session resumes and reaches the model. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
