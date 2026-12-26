@@ -457,6 +457,7 @@ final class Engine {
         CatalogRun result=new CatalogRun();
         File test=null;
         Process p=null;
+        Thread errReader=null,outReader=null;
         try{
             prepare();
             test=java.nio.file.Files.createTempDirectory(app.getCacheDir().toPath(),"pi-catalog-").toFile();
@@ -474,12 +475,14 @@ final class Engine {
             final java.util.concurrent.LinkedBlockingQueue<String> lines=new java.util.concurrent.LinkedBlockingQueue<>();
             final StringBuilder stderr=new StringBuilder();
             final Process proc=p;
-            new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getErrorStream(),StandardCharsets.UTF_8))){
+            errReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getErrorStream(),StandardCharsets.UTF_8))){
                 String line;while((line=r.readLine())!=null)synchronized(stderr){if(stderr.length()<3500)stderr.append(line).append('\n');}
-            }catch(IOException ignored){}},"pi-catalog-stderr").start();
-            new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getInputStream(),StandardCharsets.UTF_8))){
+            }catch(IOException ignored){}},"pi-catalog-stderr");
+            errReader.setDaemon(true);errReader.start();
+            outReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getInputStream(),StandardCharsets.UTF_8))){
                 String line;while((line=r.readLine())!=null)lines.offer(line);
-            }catch(IOException ignored){}},"pi-catalog-out").start();
+            }catch(IOException ignored){}},"pi-catalog-out");
+            outReader.setDaemon(true);outReader.start();
             synchronized(w){w.write(object("id","boot","type","get_state").toString()+"\n");w.flush();}
             long deadline=System.currentTimeMillis()+(waitRefresh?18000:12000);
             boolean booted=false,refreshed=!waitRefresh,sent=false,gotProviders=false,gotModels=!wantAvailable;
@@ -514,6 +517,8 @@ final class Engine {
             result.error="Could not load provider lists ("+e.getClass().getSimpleName()+").";
         }finally{
             if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(1,TimeUnit.SECONDS);}}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+            if(errReader!=null)try{errReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            if(outReader!=null)try{outReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
             if(test!=null)removeTree(test);
         }
         return result;
