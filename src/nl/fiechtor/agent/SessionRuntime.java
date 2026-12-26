@@ -231,9 +231,14 @@ final class SessionRuntime {
         engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
     }
 
+    // Explicit Stop (chat button or ongoing-notification action): stops the LLM reply and
+    // cancels routed planning, pending routed confirmations and queued routed commands.
     void requestStop() {
         boolean stopQueued = queued;
-        if (stopQueued) manager.cancelQueued(this);
+        if (stopQueued) {
+            manager.cancelQueued(this);
+            chat.notice("Stopped before it ran.");
+        }
         boolean stopRunning = running && !stopping;
         if (!stopQueued && !stopRunning && !hasRoutedWork() && !confirmations.hasPending()) return;
         String reason = stopRunning ? "The owner stopped this reply." : "The owner stopped this command.";
@@ -252,19 +257,47 @@ final class SessionRuntime {
         manager.notifyRuntime(this);
     }
 
+    // Voice mic tap: stops only the LLM reply (or queued prompt); routed work is left alone,
+    // and routed confirmations stay pending while LLM confirmations are refused.
+    void requestReplyStop() {
+        if (queued) {
+            manager.cancelQueued(this);
+            chat.notice("Stopped before it ran.");
+            return;
+        }
+        if (!running || stopping) return;
+        stopping = true;
+        status = SessionNotices.STATUS_STOPPING;
+        if (confirmations.hasPending()) confirmations.denyUnrouted("The owner stopped this reply.");
+        manager.phoneAccess.cancel(this);
+        if (asks.hasPending()) asks.cancel();
+        if (engine != null) engine.abort();
+        manager.confirmationChanged(this);
+        if (asks.hasPending()) manager.askChanged(this);
+        manager.notifyRuntime(this);
+    }
+
+    private String stoppedBeforeNotice(String utterance) {
+        String shown = utterance == null ? "" : utterance.replaceAll("\\s+", " ").trim();
+        if (shown.length() > 120) shown = shown.substring(0, 119) + "…";
+        return "Stopped before it ran." + (shown.isEmpty() ? "" : " \"" + shown + "\"");
+    }
+
     // STOP on the ongoing notification cancels the active routed planning/confirmations and
     // every queued route; pending routed confirmations become refused and nothing is sent.
     private void cancelRoutedWork(String reason) {
         boolean changed = false;
         if (!routeQueue.isEmpty()) {
+            for (RoutedRequest req : routeQueue) chat.notice(stoppedBeforeNotice(req.utterance));
             routeQueue.clear();
-            chat.notice("Stopped before it ran.");
             changed = true;
         }
         if (activeRoute != null && routedCalls.isEmpty()) {
+            RoutedRequest req = activeRoute;
             activeRoute = null;
             chat.clearRouteNotice();
-            manager.routedFinished(this, "", false);
+            chat.notice(stoppedBeforeNotice(req.utterance));
+            manager.routedFinished(this, "", true);
             changed = true;
         }
         if (confirmations.hasPending()) {
@@ -284,14 +317,6 @@ final class SessionRuntime {
 
     void tickAsk() {
         if (asks.hasPending() && asks.tick()) manager.askChanged(this);
-    }
-
-    void markQueuedStopped() {
-        queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        status = "Engine ready";
-        chat.notice("Stopped before it ran.");
     }
 
     void failQueued(String reason) {
