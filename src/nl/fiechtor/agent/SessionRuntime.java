@@ -74,7 +74,7 @@ final class SessionRuntime {
         final boolean anyTimed;
         final ArrayList<TimedCommands.Entry> scheduledEntries = new ArrayList<>();
         final String[] undoIds, undoSummaries;
-        final boolean[] undoCancelled, undoSettled;
+        final boolean[] undoCancelled, undoSettled, started;
         int remaining;
         boolean finished, enqueuing, applied;
         RoutedJob(RoutedRequest request, String serverId, int serverRevision, String serverUrl, String sessionId,
@@ -93,6 +93,7 @@ final class SessionRuntime {
             undoSummaries = new String[calls.size()];
             undoCancelled = new boolean[calls.size()];
             undoSettled = new boolean[calls.size()];
+            started = new boolean[calls.size()];
             remaining = calls.size();
         }
     }
@@ -635,6 +636,7 @@ final class SessionRuntime {
             return;
         }
         routed.started = true;
+        job.started[routed.index] = true;
         journalRoutedSnapshot(job);
         final Routing.Prepared prepared = job.calls.get(routed.index);
         chat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
@@ -658,8 +660,11 @@ final class SessionRuntime {
                 : done.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED;
             manager.main.post(() -> {
                 if (closed) {
+                    if (job.undoIds[routed.index] == null) return;
                     Routing.Result settled = settleUndo(job, routed.index, done);
-                    reportClosedPrimary(job, routed.index, settled, System.currentTimeMillis());
+                    job.results[routed.index] = settled;
+                    job.states[routed.index] = endState;
+                    reportClosedPrimary(job, routed.index, settled, endState, System.currentTimeMillis());
                     return;
                 }
                 finishRoutedCall(routed, done, endState);
@@ -799,6 +804,7 @@ final class SessionRuntime {
                 finishRoutedCall(rc, new Routing.Result(true, msg, msg), ChatModel.State.SCHEDULED);
             } else if (!rc.started) {
                 rc.started = true;
+                job.started[i] = true;
                 if (job.undoIds[i] != null) TimedCommandService.primaryStarted(job.undoIds[i]);
                 chat.routedCall(job.turn, rc.part, ChatModel.State.RUNNING, "", "");
                 journalRoutedSnapshot(job);
@@ -877,16 +883,22 @@ final class SessionRuntime {
     }
 
     // The session closed (restart or removal) while a duration primary was in flight. Its undo
-    // was settled above; replace the job's journal snapshot with the result and notify.
-    private void reportClosedPrimary(RoutedJob job, int index, Routing.Result result, long now) {
+    // was settled and its result put into the job above; rebuild the full snapshot (other
+    // in-flight calls stay unknown and scheduled entries stay listed), journal it, and notify.
+    private void reportClosedPrimary(RoutedJob job, int index, Routing.Result result, ChatModel.State state, long now) {
         if (index < 0 || index >= job.calls.size()) return;
-        Routing.Prepared prepared = job.calls.get(index);
         Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
         if (profile == null) return;
+        LinkedHashMap<String,Object> payload = snapshotPayload(job);
+        @SuppressWarnings("unchecked")
+        Map<String,Object> details = (Map<String,Object>) payload.get("details");
+        manager.recordRoutedSession(this, sessionId, job.request.utterance,
+            (String) payload.get("context"), details);
+        Routing.Prepared prepared = job.calls.get(index);
         TimedCommands.Result r = new TimedCommands.Result();
         r.id = "primary-" + UUID.randomUUID().toString();
         r.profileId = profileId;
-        r.profileName = profile == null || profile.name == null ? "" : profile.name;
+        r.profileName = profile.name == null ? "" : profile.name;
         r.sessionPath = sessionPath == null ? "" : sessionPath;
         r.sessionId = sessionId == null ? "" : sessionId;
         r.utterance = job.request.utterance;
@@ -895,15 +907,12 @@ final class SessionRuntime {
         r.args = new LinkedHashMap<>(prepared.call.args);
         r.canonical = new LinkedHashMap<>(prepared.canonical);
         r.display = new LinkedHashMap<>(prepared.display);
-        r.state = (result.ok ? ChatModel.State.DONE
-            : result.maybeHappened ? ChatModel.State.UNKNOWN : ChatModel.State.FAILED).name();
+        r.state = (state == null ? ChatModel.State.FAILED : state).name();
         r.message = result.message;
         r.maybeHappened = result.maybeHappened;
         r.partial = result.partial;
         r.dueAt = job.inverseDueAt[index] > 0 ? job.inverseDueAt[index] : now;
         r.finishedAt = now;
-        LinkedHashMap<String,Object> details = r.details(job.routeId);
-        manager.recordRoutedSession(this, sessionId, r.utterance, Routing.timedResultContextText(r), details);
         manager.notifyTimedResult(r);
     }
 
@@ -971,8 +980,7 @@ final class SessionRuntime {
                     : job.states[i];
                 continue;
             }
-            RoutedCall active = job.parts[i] == null ? null : routedCalls.get(job.parts[i].callId);
-            if (active != null && active.started) {
+            if (job.started[i]) {
                 results[i] = new Routing.Result(false, false, true, "", Routing.UNKNOWN_OUTCOME);
                 states[i] = ChatModel.State.UNKNOWN;
             } else {
