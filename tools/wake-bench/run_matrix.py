@@ -137,6 +137,7 @@ def generate(dir):
         save("enroll_a%d.wav" % i, tts(dir, A, text, "enroll_a%d" % i))
     # B speech before A's wake phrase, within the pipeline's 2.5 second pre-roll.
     b_before = tts(dir, B, "hello there friend", "b_before", 150)
+    save("b_before.wav", b_before)
     save("b_before_a.wav", silence(150) + b_before + silence(300) + wake_a + silence(80) + cmd_a + silence(1400))
     # Owner wake phrase followed by voice B's command, with a clear gap.
     save("a_wake_b_command.wav", silence(300) + wake_a + silence(400) + cmd_b + silence(1400))
@@ -204,6 +205,10 @@ def main():
             {"name": "near_miss_hey_horse", "wav": "near_miss_hey_horse.wav", "transcript": "hey horse turn off the lights", "vad": True},
             {"name": "near_miss_hey_there", "wav": "near_miss_hey_there.wav", "transcript": "hey there turn off the lights", "vad": True},
             {"name": "noise_only", "wav": "wake_noise_only.wav", "transcript": "", "vad": True},
+            {"name": "feed_starts_at_wake", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False},
+            {"name": "transcript_dropped_phrase", "wav": "one_breath.wav", "transcript": "turn off the lights", "vad": False},
+            {"name": "transcript_misheard_phrase", "wav": "one_breath.wav", "transcript": "hey hows turn off the lights", "vad": False},
+            {"name": "transcript_misheard_only", "wav": "wake_only.wav", "transcript": "hey hows", "vad": False},
         ]
     }
     speaker = {
@@ -218,6 +223,10 @@ def main():
             {"name": "owner_only_a", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_reject", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_before_a_reject", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
+            {"name": "anyone_enrolled_owner_unlocked", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "anyone", "locked": False},
+            {"name": "anyone_enrolled_stranger_unlocked", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "anyone", "locked": False},
+            {"name": "owner_enrolled_owner_unlocked", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner", "locked": False},
+            {"name": "owner_enrolled_stranger_unlocked", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner", "locked": False},
         ]
     }
     personalized = {
@@ -261,6 +270,13 @@ def main():
     basic_case("phrase_only", True, None)
     for n in ("other_speech", "near_miss_hey_mouse", "near_miss_hey_honey", "near_miss_hey_horse", "near_miss_hey_there", "noise_only"):
         basic_case(n, False)
+    basic_case("feed_starts_at_wake", True, "turn off the lights", "NOT_TRAINED")
+    basic_case("transcript_dropped_phrase", True, "turn off the lights", "NOT_TRAINED")
+    basic_case("transcript_misheard_phrase", True, "turn off the lights", "NOT_TRAINED")
+    c = by.get("transcript_misheard_only", {})
+    expect(c.get("matched") is True and c.get("command") is None,
+        "transcript_misheard_only matched=%s command=%r speaker=%s diagnostics=%s" % (
+            c.get("matched"), c.get("command"), c.get("speaker"), c.get("diagnostics")))
 
     # Verify the fed audio contains the whole command from its first word.
     cap = dir / "capture-one_breath_vad_off.wav"
@@ -277,6 +293,28 @@ def main():
         expect(pos >= 0 and pos % 2 == 0, "fed-audio capture contains the whole command from its first word (captureSamples=%d, matchByteOffset=%d)" % (len(captured), pos))
         note = "transcription verified by on-device recognizer" if recognizer_available else "emulator has no on-device recognizer; transcription unverified"
         print("  capture=%s %s" % (cap, note))
+
+    feed_cap = dir / "capture-feed_starts_at_wake.wav"
+    r = adb("pull", DEVICE_DIR + "/capture-feed_starts_at_wake.wav", str(feed_cap), timeout=30)
+    if r.returncode:
+        expect(False, "feed start capture pulled")
+    else:
+        captured = read_wav(feed_cap)
+        earlier = wavs["b_before.wav"]
+        original = wavs["b_before_a.wav"]
+        cmd = wavs["cmd_a.wav"]
+        cb = array.array("h", captured).tobytes()
+        eb = array.array("h", earlier).tobytes()
+        kb = array.array("h", cmd).tobytes()
+        earlier_pos = cb.find(eb)
+        cmd_pos = cb.find(kb)
+        print("feed start capture: capturedSamples=%d originalSamples=%d earlierSamples=%d earlierFound=%s cmdOffset=%s" % (
+            len(captured), len(original), len(earlier), earlier_pos >= 0, cmd_pos), flush=True)
+        expect(earlier_pos < 0, "recognizer feed excludes earlier speech before the wake phrase")
+        expect(len(captured) < len(original) - len(earlier),
+            "recognizer feed starts after the pre-roll (captured=%d original=%d earlier=%d)" % (
+                len(captured), len(original), len(earlier)))
+        expect(cmd_pos >= 0 and cmd_pos % 2 == 0, "recognizer feed still contains the command from its first word")
 
     r = run_job("pipeline", "pipeline-speaker.json", "result-speaker.json")
     enroll = r.get("enrollment", {})
@@ -298,6 +336,10 @@ def main():
     speaker_case("owner_only_a", True, "MATCH", "turn off the lights")
     speaker_case("owner_only_b_reject", False)
     speaker_case("owner_only_b_before_a_reject", False)
+    speaker_case("anyone_enrolled_owner_unlocked", True, "MATCH", "turn off the lights")
+    speaker_case("anyone_enrolled_stranger_unlocked", True, "MISMATCH", "turn off the lights")
+    speaker_case("owner_enrolled_owner_unlocked", True, "MATCH", "turn off the lights")
+    speaker_case("owner_enrolled_stranger_unlocked", False)
 
     r = run_job("pipeline", "pipeline-personalized.json", "result-personalized.json")
     pc = {c.get("name"): c for c in r.get("cases", [])}

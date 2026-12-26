@@ -63,6 +63,8 @@ def generate(dir):
     write_wav(dir / "one_breath_a.wav", silence(300) + wake_a + silence(80) + cmd_a + silence(1600))
     write_wav(dir / "one_breath_b.wav", silence(300) + wake_b + silence(80) + cmd_b + silence(1600))
     write_wav(dir / "unrouted_a.wav", silence(300) + wake_a + silence(80) + unrouted + silence(1600))
+    b_before = tts(dir, B, "hello there friend", "b_before", 150)
+    write_wav(dir / "b_before_a.wav", silence(150) + b_before + silence(300) + wake_a + silence(80) + cmd_a + silence(1600))
     for i, text in enumerate([
         "Agent Lab, this is my voice.",
         "Agent Lab, remember my voice.",
@@ -70,7 +72,7 @@ def generate(dir):
     ], 1):
         write_wav(dir / ("enroll_a%d.wav" % i), tts(dir, A, text, "enroll_a%d" % i))
     return {
-        "one_breath_a.wav", "one_breath_b.wav", "unrouted_a.wav",
+        "one_breath_a.wav", "one_breath_b.wav", "unrouted_a.wav", "b_before_a.wav",
         "enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav",
     }
 
@@ -190,6 +192,10 @@ def main():
         print("dummy provider:", log_since(logpath, 0).strip().splitlines()[0], flush=True)
 
         adb_ok("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+        overlay = adb("shell", "appops", "set", PKG, "SYSTEM_ALERT_WINDOW", "allow")
+        print("overlay appop rc=%s %s" % (overlay.returncode, (overlay.stdout or overlay.stderr).strip()), flush=True)
+        if overlay.returncode:
+            raise RuntimeError("could not grant overlay appop: %s %s" % (overlay.stdout, overlay.stderr))
         push(dir, wavs)
         # Clear any old PIN, set the bench PIN, and keep the phone unlocked for the pending case.
         adb("shell", "locksettings", "clear", "--old", "1234")
@@ -201,6 +207,50 @@ def main():
             unlocked = unlock_device()
             print("initial unlock:", unlocked, flush=True)
             if not unlocked: raise RuntimeError("could not unlock before screen-off pending case")
+
+        # Unlocked wake delivery: the real sink starts MainActivity and the command takes the
+        # normal route/LLM path, not the restricted headless path.
+        unlocked_job = {"profileName": "WakeUnlocked", "grant": "allow", "wav": "unrouted_a.wav",
+                        "transcript": "hey house what is the weather", "speakerPolicy": "anyone"}
+        (dir / "unlocked.json").write_text(json.dumps(unlocked_job))
+        push(dir, {"unlocked.json"})
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        time.sleep(0.8)
+        unlocked_offset = logpath.stat().st_size if logpath.exists() else 0
+        adb("shell", "logcat", "-c")
+        unlocked_result = run_job("unlocked", "unlocked.json", "unlocked-result.json", 30)
+        print("unlocked result: %s" % json.dumps(unlocked_result), flush=True)
+        unlocked_log = wait_log(logpath, unlocked_offset, "REQUEST /v1/chat/completions", 30)
+        time.sleep(1.5)
+        unlocked_log = log_since(logpath, unlocked_offset)
+        print("unlocked log: %r" % unlocked_log[-600:], flush=True)
+        expect(unlocked_result.get("matched") is True and unlocked_result.get("command") == "what is the weather",
+               "unlocked delivery detected the command")
+        expect(unlocked_result.get("lockedAtDetection") is False and unlocked_result.get("lockedNow") is False,
+               "unlocked delivery ran with real unlocked state")
+        expect(unlocked_result.get("action") == "LAUNCH" and unlocked_result.get("deliveredToSink") is True
+               and unlocked_result.get("overlay") is True,
+               "unlocked delivery used the normal launch path (action=%s sink=%s overlay=%s)" % (
+                   unlocked_result.get("action"), unlocked_result.get("deliveredToSink"), unlocked_result.get("overlay")))
+        expect("DECISIONS" in unlocked_log and "MCP CALL homeassistant__GetLiveContext" in unlocked_log,
+               "unlocked command took the normal routed path")
+        expect("REQUEST /v1/chat/completions" in unlocked_log,
+               "unlocked unrouted command reached the LLM")
+        expect("hello" in unlocked_log.lower() or "what is the weather" in unlocked_log,
+               "LLM request carried the unlocked command")
+        unlocked_top = top_activity()
+        expect("nl.fiechtor.probe" in unlocked_top,
+               "unlocked wake launched Agent Lab (%s)" % (unlocked_top or "none"))
+        wake_log = adb("shell", "logcat", "-d", "-s", "AgentLabWake:I").stdout
+        expect("Restricted wake command declined" not in wake_log,
+               "unlocked delivery took no restricted decline path")
+        session_files = adb("shell", "run-as", PKG, "find",
+                            "files/profiles/%s/sessions" % unlocked_result.get("profileId"),
+                            "-name", "*.jsonl", "-type", "f").stdout.strip()
+        print("unlocked session files: %r" % session_files, flush=True)
+        expect(bool(session_files), "unlocked wake command saved a normal session")
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        time.sleep(0.8)
 
         # A wake command pending while the phone is unlocked must be latched restricted by
         # the screen-off event and stay restricted when it is delivered after unlocking again.
@@ -285,6 +335,11 @@ def main():
              "wav": "unrouted_a.wav", "transcript": "hey house what is the weather",
              "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
              "expectSpeaker": "MATCH", "expectAction": False, "expectWarning": False},
+            {"name": "anyone_pre_roll_stranger", "profileName": "WakeAnyonePreRoll", "grant": "allow",
+             "wav": "b_before_a.wav", "transcript": "hey house turn on the kitchen light",
+             "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
+             "speakerPolicy": "anyone", "expectSpeaker": "MISMATCH", "expectAction": False,
+             "expectWarning": False, "expectNoRequests": True},
         ]
         results = {}
         for c in cases:
@@ -306,6 +361,7 @@ def main():
                        "saved profile has session history, todo task and session files before command")
             job = {k: c[k] for k in ("profileName", "grant", "wav", "transcript")}
             job["enroll"] = c["enroll"]
+            if c.get("speakerPolicy"): job["speakerPolicy"] = c["speakerPolicy"]
             if c.get("savedSession"): job["savedSession"] = True
             job_name = "locked-%s.json" % c["name"]
             out_name = "locked-result-%s.json" % c["name"]
@@ -347,12 +403,13 @@ def main():
                 expect("MCP CALL intent__HassTurnOn" not in text and "MCP CALL intent__HassTurnOff" not in text,
                        "ask action tool did not run")
                 expect("REQUEST /v1/chat/completions" not in text, "ask made no chat-completion request")
-            elif c["name"] == "mismatch":
+            elif c.get("expectNoRequests") or c["name"] == "mismatch":
                 time.sleep(3.0)
                 text = log_since(logpath, offset)
                 expect("DECISIONS" not in text and "MCP CALL" not in text,
-                       "mismatch made no decisions or MCP requests")
-                expect("REQUEST /v1/chat/completions" not in text, "mismatch made no chat-completion request")
+                       "%s made no decisions or MCP requests" % c["name"])
+                expect("REQUEST /v1/chat/completions" not in text,
+                       "%s made no chat-completion request" % c["name"])
             elif c["name"] == "unrouted":
                 text = wait_log(logpath, offset, "DECISIONS")
                 time.sleep(2.5)
@@ -392,6 +449,62 @@ def main():
             top_after = top_activity()
             expect("nl.fiechtor.probe" not in top_after,
                    "%s top resumed activity is not Agent Lab (%s)" % (c["name"], top_after or "none"))
+
+        # Two overlapping restricted commands: the second is refused busy before any runtime,
+        # decision request or MCP call of its own.
+        overlap_job = {"profileA": "WakeOverlapOn", "profileB": "WakeOverlapOff",
+                       "first": "turn on the kitchen light", "second": "turn off the kitchen light"}
+        (dir / "overlap.json").write_text(json.dumps(overlap_job))
+        push(dir, {"overlap.json"})
+        overlap_offset = logpath.stat().st_size if logpath.exists() else 0
+        adb("shell", "logcat", "-c")
+        overlap_result = run_job("overlap", "overlap.json", "overlap-result.json", 30)
+        print("overlap result: %s" % json.dumps(overlap_result), flush=True)
+        overlap_text = wait_log(logpath, overlap_offset, "MCP CALL intent__HassTurnOn", 25)
+        time.sleep(1.5)
+        overlap_text = log_since(logpath, overlap_offset)
+        print("overlap log: %r" % overlap_text[-400:], flush=True)
+        overlap_wake_log = adb("shell", "logcat", "-d", "-s", "AgentLabWake:I").stdout
+        expect(overlap_result.get("firstRestricted") is True and overlap_result.get("secondRestricted") is True,
+               "overlap both requests began as restricted wake commands")
+        expect("Restricted wake command declined: busy" in overlap_wake_log,
+               "second overlapping restricted command was refused busy")
+        expect("DECISIONS" in overlap_text and overlap_text.count("DECISIONS") == 1,
+               "only one overlapping command reached decisions (count=%d)" % overlap_text.count("DECISIONS"))
+        expect("MCP CALL intent__HassTurnOn" in overlap_text and "MCP CALL intent__HassTurnOff" not in overlap_text,
+               "only the first overlapping command ran its Home Assistant action")
+        expect("REQUEST /v1/chat/completions" not in overlap_text,
+               "overlapping restricted commands made no chat-completion request")
+        overlap_files = adb("shell", "run-as", PKG, "find", "files/profiles", "-type", "f").stdout
+        for pid in (overlap_result.get("profileA"), overlap_result.get("profileB")):
+            session = adb("shell", "run-as", PKG, "find",
+                          "files/profiles/%s/sessions" % pid, "-name", "*.jsonl", "-type", "f").stdout.strip()
+            expect(not session, "overlap profile %s saved no restricted session" % pid)
+        overlap_top = top_activity()
+        expect("nl.fiechtor.probe" not in overlap_top,
+               "overlapping restricted commands started no Activity (%s)" % (overlap_top or "none"))
+
+        # A restricted engine that never becomes ready must be refused by the deadline.
+        deadline_job = {"profileName": "WakeDeadline", "utterance": "turn on the kitchen light"}
+        (dir / "deadline.json").write_text(json.dumps(deadline_job))
+        push(dir, {"deadline.json"})
+        deadline_offset = logpath.stat().st_size if logpath.exists() else 0
+        adb("shell", "logcat", "-c")
+        deadline_started = time.time()
+        deadline_result = run_job("deadline", "deadline.json", "deadline-result.json", 35)
+        deadline_elapsed_ms = int((time.time() - deadline_started) * 1000)
+        print("deadline result: %s wallMs=%d" % (json.dumps(deadline_result), deadline_elapsed_ms), flush=True)
+        txt = log_since(logpath, deadline_offset)
+        deadline_wake_log = adb("shell", "logcat", "-d", "-s", "AgentLabWake:I").stdout
+        expect(deadline_result.get("stoppedPids", 0) > 0,
+               "deadline test suspended the real engine child (%s pid(s))" % deadline_result.get("stoppedPids"))
+        expect(deadline_result.get("deadlineMs") == 15000 and deadline_elapsed_ms >= 15000,
+               "restricted command waited for the 15000 ms engine readiness deadline")
+        expect(deadline_result.get("ready") is False and
+               "Restricted wake command declined: engine_not_ready" in deadline_wake_log,
+               "unready restricted engine was refused engine_not_ready at the deadline")
+        expect("DECISIONS" not in txt and "MCP CALL" not in txt and "REQUEST /v1/chat/completions" not in txt,
+               "deadline refusal made no decisions, MCP or chat-completion requests")
 
         after_files = adb("shell", "run-as", PKG, "find", "files/profiles", "-type", "f")
         print("profile files before:", before_files.stdout.strip().replace("\n", ", "), flush=True)

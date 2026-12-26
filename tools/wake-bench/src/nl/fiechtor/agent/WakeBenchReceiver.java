@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.provider.Settings;
+import android.system.Os;
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor;
 import java.io.*;
 import java.lang.reflect.Method;
@@ -71,6 +73,9 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("pipeline".equals(mode)) return runPipeline(app, job);
         if ("personalization".equals(mode)) return runPersonalization(app, job);
         if ("locked".equals(mode)) return runLocked(app, job);
+        if ("unlocked".equals(mode)) return runUnlocked(app, job);
+        if ("overlap".equals(mode)) return runOverlap(app, job);
+        if ("deadline".equals(mode)) return runDeadline(app, job);
         if ("screenlatch-check".equals(mode)) return runScreenLatchCheck(app);
         if ("timed".equals(mode)) return runTimed(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
@@ -293,6 +298,198 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         }
         out.put("cases", results);
         return out;
+    }
+
+    // Runs the real pipeline and real sink while the phone is unlocked, so the command must take
+    // the normal MainActivity launch/route/LLM path rather than the restricted headless path.
+    private static JSONObject runUnlocked(Context app, JSONObject job) throws Exception {
+        File modelDir = ModelFiles.dir(app);
+        Map<String,String> dict = ModelFiles.dictionary(app);
+        Setup setup = setup(app, job.optString("profileName", "WakeUnlocked"),
+            job.optString("grant", Store.GRANT_ALLOW));
+        Store.Profile profile = setup.profile;
+        MapBytes base = new MapBytes();
+        SpeakerProfile speakerProfile = enrollSpeaker(app, job.optJSONArray("enroll"), base);
+        WakeStore wakeStore = new WakeStore(base);
+        WakeStore.WakeWord word = new WakeStore.WakeWord("w1");
+        word.phrase = job.optString("phrase", "hey house");
+        word.variants = true;
+        word.profileId = profile.id;
+        word.mode = Voice.MODE_VOICE;
+        word.speaker = job.optString("speakerPolicy", WakeStore.SPEAKER_ANYONE);
+        wakeStore.addWakeWord(word);
+        WakeStore.Settings settings = wakeStore.settings();
+        settings.enabled = true;
+        settings.vad = job.optBoolean("vad", false);
+        wakeStore.saveSettings(settings);
+
+        File wavFile = new File(benchDir(app), job.getString("wav"));
+        WakeBenchCaptureSpeech speech = new WakeBenchCaptureSpeech(job.optString("transcript", ""));
+        WakePipeline pipeline = new WakePipeline(modelDir, new WavAudioSource(wavFile), wakeStore,
+            Collections.singletonList(word), settings, dict, speech, () -> keyguardLocked(app), false,
+            Voice.DEFAULT_LANGUAGE);
+        WakePipeline.Result r = pipeline.run();
+        boolean lockedNow = keyguardLocked(app);
+        WakeDeliveryPolicy.Action action = WakeDeliveryPolicy.action(r.lockedAtDetection, lockedNow, r.command);
+        JSONObject result = new JSONObject();
+        result.put("profileId", profile.id);
+        result.put("profileName", profile.name);
+        result.put("matched", r.matched());
+        result.put("command", nullable(r.command));
+        result.put("speaker", r.speaker == null ? "NOT_TRAINED" : r.speaker.name());
+        result.put("speakerProfileReady", speakerProfile != null && speakerProfile.ready());
+        result.put("lockedAtDetection", r.lockedAtDetection);
+        result.put("lockedNow", lockedNow);
+        result.put("action", action == null ? null : action.name());
+        result.put("overlay", Settings.canDrawOverlays(app));
+        result.put("error", nullable(r.error));
+        if (r.matched() && action == WakeDeliveryPolicy.Action.LAUNCH) {
+            new AndroidWakeSink(app, wakeStore).deliver(r.word, r.command, r.speaker, r.lockedAtDetection);
+            result.put("deliveredToSink", true);
+        } else {
+            result.put("deliveredToSink", false);
+        }
+        return result;
+    }
+
+    // Starts two restricted commands back to back. The first owns a restricted runtime; the
+    // second must be refused busy before it opens another runtime or reaches decisions/MCP.
+    private static JSONObject runOverlap(Context app, JSONObject job) throws Exception {
+        Setup first = setup(app, job.optString("profileA", "WakeOverlapOn"), Store.GRANT_ALLOW);
+        Setup second = setup(app, job.optString("profileB", "WakeOverlapOff"), Store.GRANT_ALLOW);
+        final SessionManager manager = first.manager;
+        final WakeGuard.Facts facts = new WakeGuard.Facts(true, WakeGuard.Speaker.MATCH,
+            manager::phoneLockedNow);
+        final WakeGuard.Start[] starts = new WakeGuard.Start[2];
+        onMain(() -> {
+            starts[0] = manager.wakeCommand(app, first.profile.id, job.optString("first", "turn on the kitchen light"), facts);
+            starts[1] = manager.wakeCommand(app, second.profile.id, job.optString("second", "turn off the kitchen light"), facts);
+            return null;
+        });
+        JSONObject out = new JSONObject();
+        out.put("lockedNow", keyguardLocked(app));
+        out.put("profileA", first.profile.id);
+        out.put("profileB", second.profile.id);
+        out.put("firstName", first.profile.name);
+        out.put("secondName", second.profile.name);
+        out.put("firstRestricted", starts[0] != null && starts[0].restricted());
+        out.put("secondRestricted", starts[1] != null && starts[1].restricted());
+        out.put("firstUtterance", job.optString("first", "turn on the kitchen light"));
+        out.put("secondUtterance", job.optString("second", "turn off the kitchen light"));
+        return out;
+    }
+
+    // Opens a restricted runtime and suspends its engine child before the gate can report ready.
+    // The restricted deadline must refuse the queued command as engine_not_ready.
+    private static JSONObject runDeadline(Context app, JSONObject job) throws Exception {
+        Setup setup = setup(app, job.optString("profileName", "WakeDeadline"), Store.GRANT_ALLOW);
+        final SessionManager manager = setup.manager;
+        final Store.Profile profile = setup.profile;
+        final WakeGuard.Session guard = WakeGuard.begin(new WakeGuard.Facts(true,
+            WakeGuard.Speaker.MATCH, manager::phoneLockedNow)).session();
+        final SessionRuntime[] holder = new SessionRuntime[1];
+        final ArrayList<Integer> stopped = new ArrayList<>();
+        final long started = System.currentTimeMillis();
+        onMain(() -> {
+            SessionRuntime runtime = manager.openRestricted(profile.id);
+            holder[0] = runtime;
+            if (runtime != null) {
+                stopped.addAll(suspendEngine(runtime));
+                runtime.routeSpokenRestricted(job.optString("utterance", "turn on the kitchen light"), guard);
+            }
+            return null;
+        });
+        SessionRuntime runtime = holder[0];
+        if (runtime == null) throw new IllegalStateException("Could not open restricted runtime");
+        long waitMs = WakeGuard.RESTRICTED_START_DEADLINE_MS + 3500L;
+        Thread.sleep(waitMs);
+        resumeStopped(stopped);
+        JSONObject out = new JSONObject();
+        out.put("profileId", profile.id);
+        out.put("profileName", profile.name);
+        out.put("deadlineMs", WakeGuard.RESTRICTED_START_DEADLINE_MS);
+        out.put("waitedMs", System.currentTimeMillis() - started);
+        out.put("stoppedPids", stopped.size());
+        out.put("ready", runtime.ready);
+        out.put("closed", runtime.closed);
+        out.put("status", runtime.status);
+        return out;
+    }
+
+    private static List<Integer> readChildren(int pid) {
+        ArrayList<Integer> out = new ArrayList<>();
+        try {
+            String text = readText(new File("/proc/" + pid + "/task/" + pid + "/children")).trim();
+            if (text.isEmpty()) return out;
+            for (String token : text.split("\\s+")) {
+                try {
+                    int child = Integer.parseInt(token);
+                    if (child > 0) out.add(child);
+                } catch (NumberFormatException ignored) {}
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static int processPid(Process process) {
+        if (process == null) return -1;
+        try {
+            java.lang.reflect.Field field = process.getClass().getDeclaredField("pid");
+            field.setAccessible(true);
+            return field.getInt(process);
+        } catch (Throwable ignored) {
+            try {
+                Method method = process.getClass().getMethod("pid");
+                Object value = method.invoke(process);
+                return value instanceof Number ? ((Number) value).intValue() : -1;
+            } catch (Throwable ignoredAgain) { return -1; }
+        }
+    }
+
+    private static List<Integer> suspendEngine(SessionRuntime runtime) {
+        ArrayList<Integer> stopped = new ArrayList<>();
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (System.currentTimeMillis() < deadline) {
+            LinkedHashSet<Integer> pids = new LinkedHashSet<>();
+            try {
+                java.lang.reflect.Field ef = SessionRuntime.class.getDeclaredField("engine");
+                ef.setAccessible(true);
+                Object engine = ef.get(runtime);
+                if (engine != null) {
+                    java.lang.reflect.Field pf = engine.getClass().getDeclaredField("process");
+                    pf.setAccessible(true);
+                    Object process = pf.get(engine);
+                    if (process instanceof Process) {
+                        int pid = processPid((Process) process);
+                        if (pid > 0) pids.add(pid);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (pids.isEmpty()) {
+                ArrayDeque<Integer> queue = new ArrayDeque<>();
+                queue.add(android.os.Process.myPid());
+                while (!queue.isEmpty()) {
+                    int parent = queue.poll();
+                    for (int child : readChildren(parent)) {
+                        if (pids.add(child)) queue.add(child);
+                    }
+                }
+            }
+            if (!pids.isEmpty()) {
+                for (int pid : pids) {
+                    try { Os.kill(pid, 19); stopped.add(pid); } catch (Throwable ignored) {}
+                }
+                if (!stopped.isEmpty()) return stopped;
+            }
+            try { Thread.sleep(2); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        return stopped;
+    }
+
+    private static void resumeStopped(List<Integer> pids) {
+        for (int pid : pids) {
+            try { Os.kill(pid, 18); } catch (Throwable ignored) {}
+        }
     }
 
     private static boolean keyguardLocked(Context app) {
