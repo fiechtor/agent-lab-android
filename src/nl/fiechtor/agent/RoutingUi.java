@@ -19,7 +19,9 @@ final class RoutingUi {
         ui().note(form, "Spoken commands can skip the LLM.",
             "App-wide decision and extraction models on the provider's /decisions endpoint. Spoken commands use them when a profile turns routing on.");
         SettingsDraft.Part part = ui().draft().part("routing", "");
-        part.sync("ha", app.store.homeAssistantServerId);
+        String ha = part.sync("ha", app.store.homeAssistantServerId);
+        // A server picked here and then deleted is no longer picked.
+        if (!ha.isEmpty() && app.store.findServer(ha) == null) part.reset("ha");
         part.sync("decisionProvider", app.store.decisionProviderId);
         part.sync("decisionModel", app.store.decisionModel);
         part.sync("extractionProvider", app.store.extractionProviderId);

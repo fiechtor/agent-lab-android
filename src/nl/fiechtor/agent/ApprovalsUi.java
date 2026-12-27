@@ -290,8 +290,8 @@ final class ApprovalsUi {
             // A cold start from the notification has nothing drawn yet.
             if (app.inSettings()) ui().refresh();
             else {
-                app.showChat();
                 if (app.runtime == null) app.openCurrentSelection();
+                app.showChat();
             }
             return;
         }

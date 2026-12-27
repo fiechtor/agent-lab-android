@@ -311,7 +311,6 @@ final class ProfilesUi {
             }));
         String cache = part.get("provider") + "\n" + model;
         if (provider != null && !provider.custom() && !model.isEmpty() && !levels.containsKey(cache) && !failed.contains(cache)) {
-            final View screen = app.frame;
             app.loadModels(provider, false, model, (models, error) -> {
                 List<String> found = null;
                 if (error == null && models != null)
@@ -320,7 +319,8 @@ final class ProfilesUi {
                 if (app.isDestroyed()) return;
                 if (error != null) failed.add(cache);
                 else levels.put(cache, found);
-                if (ui().showing(screen)) ui().refresh();
+                // Also when the page was redrawn while loading.
+                if (ui().at("profile:" + part.id + "/model")) ui().refresh();
             });
         }
         boolean unknown = failed.contains(cache) || levels.containsKey(cache) && levels.get(cache) == null;

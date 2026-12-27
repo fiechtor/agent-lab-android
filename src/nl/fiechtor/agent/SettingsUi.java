@@ -133,15 +133,17 @@ final class SettingsUi {
         if (top.leave != null) top.leave.run();
     }
     private void leave() {
-        String scope = scope(top());
+        // Closing Settings asks about every draft, also one kept from before a notification.
+        boolean unsaved = false;
+        for (String scope : drafts.keySet()) unsaved |= changes(scope) > 0;
         Runnable out = () -> {
-            if (scope != null) drafts.remove(scope);
+            drafts.clear();
             Screen gone = stack.isEmpty() ? null : stack.get(stack.size() - 1);
             stack.clear();
             if (gone != null && gone.leave != null) gone.leave.run();
             app.showChat();
         };
-        if (scope != null && changes(scope) > 0) askDiscard(out);
+        if (unsaved) askDiscard(out);
         else out.run();
     }
     private void askDiscard(Runnable then) {
