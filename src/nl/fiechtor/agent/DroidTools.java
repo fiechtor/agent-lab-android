@@ -122,7 +122,9 @@ public final class DroidTools {
             String name = PhoneTools.PREFIX + tool.getString("name");
             if (!granted.contains(name)) continue;
             JSONObject schema = tool.has("parameters") ? tool.getJSONObject("parameters") : tool.getJSONObject("inputSchema");
-            String description = PhoneTools.rewriteDescription(tool.optString("description"));
+            // phone_web_search runs WebSearch; droid-mcp only supplies its arguments.
+            String description = name.equals(PhoneTools.PREFIX + "web_search") ? WebSearch.DESCRIPTION
+                : PhoneTools.rewriteDescription(tool.optString("description"));
             rewriteDescriptions(schema);
             out.put(new JSONObject().put("name", name).put("description", description).put("parameters", schema));
         }
@@ -155,6 +157,7 @@ public final class DroidTools {
     static String call(Context app, String name, Map<String,Object> args) throws Exception {
         if ((PhoneTools.PREFIX + "invoke_notification_action").equals(name))
             return invokeAction(app, args == null ? Collections.<String,Object>emptyMap() : args);
+        if ((PhoneTools.PREFIX + "web_search").equals(name)) return String.valueOf(JSONObject.wrap(WebSearch.search(args)));
         final DroidMcp tools = mcp(app);
         final String droidName = name.substring(PhoneTools.PREFIX.length());
         Function2<CoroutineScope,Continuation<? super ToolResult>,Object> block =
