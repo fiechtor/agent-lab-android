@@ -192,6 +192,64 @@ def unlock_device():
         if not is_locked(): return True
     return False
 
+def bench(dir, mode, job, timeout=30):
+    (dir / (mode + ".json")).write_text(json.dumps(job))
+    push(dir, {mode + ".json"})
+    return run_job(mode, mode + ".json", mode + "-result.json", timeout)
+
+def voice_lock(dir, locked):
+    got = bench(dir, "voicelock", {})
+    print("voicelock result: %s" % json.dumps(got), flush=True)
+    word = "locked" if locked else "unlocked"
+    expect(got.get("lockedNow") is locked, "voice mode check ran %s" % word)
+    expect(got.get("listens") == (0 if locked else 1), "voice mode %s the microphone while %s" % ("leaves" if locked else "opens", word))
+    expect(got.get("replySpoken") == (0 if locked else 1) and got.get("allSpoken") == (0 if locked else 2),
+           "voice mode reads %s aloud while %s" % ("nothing" if locked else "the reply and the routed result", word))
+
+# A wake command that has to wait for a free session slot. If the phone locks before the slot is
+# free, also if it is unlocked again, it never starts and leaves nothing.
+def queued_cases(dir, logpath):
+    for name, routing, lock in (("qcontrol", True, ""), ("qrouted", True, "locked"),
+                                ("qdirect", False, "locked"), ("qunlocked", False, "unlocked again")):
+        filled = bench(dir, "fillslots", {}, 120)
+        expect(filled.get("running") == 3, "%s: three sessions are running (%s)" % (name, filled))
+        said = "what is the weather " + name
+        profile = "Wake" + name
+        offset = logpath.stat().st_size
+        started = bench(dir, "unlocked", {"profileName": profile, "grant": "allow", "wav": "unrouted_a.wav",
+            "routing": routing, "transcript": "hey house " + said, "speakerPolicy": "anyone"})
+        pid = started.get("profileId")
+        expect(started.get("deliveredToSink") is True and started.get("lockedAtDetection") is False,
+               "%s: command began while unlocked" % name)
+        state = bench(dir, "queuestate", {"profileName": profile, "waitMs": 25000}, 45)
+        expect(state.get("queued") is True, "%s: the prompt waits for a free slot" % name)
+        expect(("DECISIONS" in log_since(logpath, offset)) is routing,
+               "%s: %s" % (name, "the router handed it over" if routing else "routing is off"))
+        adb("shell", "logcat", "-c")
+        if lock:
+            lock_device()
+            expect(is_locked(), "%s: phone locked while the prompt waits" % name)
+            if lock == "unlocked again": expect(unlock_device(), "%s: phone unlocked again before the slot is free" % name)
+        bench(dir, "freeslots", {})
+        time.sleep(10)
+        text = log_since(logpath, offset)
+        asked = any("REQUEST /v1/chat/completions" in ln and said in ln for ln in text.splitlines())
+        if is_locked(): expect(unlock_device(), "%s: phone unlocked afterwards" % name)
+        time.sleep(2)
+        show_chat()
+        found, shown = files_with(said, pid), said in screen_text()
+        declined = "Restricted wake command declined" in adb("shell", "logcat", "-d", "-s", "AgentLabWake:I").stdout
+        after = any("REQUEST /v1/chat/completions" in ln and said in ln for ln in log_since(logpath, offset).splitlines())
+        if lock:
+            expect(not asked and not after, "%s: never reached the chat LLM" % name)
+            expect(not found and not shown, "%s: no chat entry, title or session holds it (%s, shown=%s)" % (name, found, shown))
+            expect(declined, "%s: dropped with refusal feedback" % name)
+        else:
+            expect(asked, "%s: reached the chat LLM once a slot was free" % name)
+            expect(bool(found) and shown and not declined, "%s: recorded and shown in the chat (%s, shown=%s)" % (name, found, shown))
+        adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        time.sleep(0.8)
+
 def main():
     dir = pathlib.Path(tempfile.mkdtemp(prefix="wake-locked-"))
     print("generated locked WAVs in", dir, flush=True)
@@ -320,6 +378,22 @@ def main():
             adb("shell", "input", "keyevent", "KEYCODE_HOME")
             time.sleep(0.8)
 
+        queued_cases(dir, logpath)
+
+        # A follow-up gets the routed command before it; a restricted one gets no earlier content.
+        said = ["turn on the kitchen light one", "turn on the kitchen light two", "turn on the kitchen light three"]
+        offset = logpath.stat().st_size
+        followup = bench(dir, "followup", {"utterances": said}, 90)
+        states = [ln for ln in log_since(logpath, offset).splitlines() if "DECISIONS" in ln]
+        expect(followup.get("finished") is True and len(states) == 3, "follow-up: three commands were routed (%d)" % len(states))
+        states += [""] * 3
+        expect("carried out): none" in states[0], "follow-up: the first command has no previous one")
+        expect("carried out): " + said[0] in states[1], "follow-up: an unlocked command gets the previous one")
+        expect("carried out): none" in states[2] and said[2] in states[2], "follow-up: a restricted command does not")
+
+        adb_ok("shell", "pm", "grant", PKG, "android.permission.RECORD_AUDIO")
+        voice_lock(dir, False)
+
         # A wake command pending while the phone is unlocked must be latched restricted by
         # the screen-off event and stay restricted when it is delivered after unlocking again.
         screen_job = {"profileName": "WakeScreenPending", "grant": "ask", "wav": "one_breath_a.wav",
@@ -374,6 +448,8 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_HOME")
         time.sleep(1)
         print("locked screen:", lock_device(), flush=True)
+
+        voice_lock(dir, True)
 
         before_files = adb("shell", "run-as", PKG, "find", "files/profiles", "-type", "f")
 
@@ -581,9 +657,10 @@ def main():
         after_files = adb("shell", "run-as", PKG, "find", "files/profiles", "-type", "f")
         print("profile files before:", before_files.stdout.strip().replace("\n", ", "), flush=True)
         print("profile files after:", after_files.stdout.strip().replace("\n", ", "), flush=True)
-        listed = adb("shell", "run-as", PKG, "sh", "-c",
-                     "grep -R -l -E 'kitchen light|what is the weather|Turned on the kitchen|HassTurnOn' files/profiles 2>/dev/null || true")
-        expect(not listed.stdout.strip(), "no restricted command text saved in profile/session files (%s)" % listed.stdout.strip())
+        pids = [r.get("profileId") for r in results.values()] + [overlap_result.get("profileA"),
+                overlap_result.get("profileB"), deadline_result.get("profileId")]
+        listed = [f for pid in pids for text in ("kitchen light", "what is the weather", "HassTurnOn") for f in files_with(text, pid)]
+        expect(all(pids) and not listed, "no restricted command text saved in profile/session files (%s)" % listed)
 
         # Existing timed routed command confirmed while unlocked still fires after the phone is locked.
         unlocked = unlock_device() if is_locked() else True

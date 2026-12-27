@@ -78,6 +78,11 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("deadline".equals(mode)) return runDeadline(app, job);
         if ("screenlatch-check".equals(mode)) return runScreenLatchCheck(app);
         if ("timed".equals(mode)) return runTimed(app, job);
+        if ("fillslots".equals(mode)) return runFillSlots(app, job);
+        if ("freeslots".equals(mode)) return runFreeSlots();
+        if ("queuestate".equals(mode)) return runQueueState(app, job);
+        if ("followup".equals(mode)) return runFollowup(app, job);
+        if ("voicelock".equals(mode)) return runVoiceLock(app);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
 
@@ -319,6 +324,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         Setup setup = setup(app, job.optString("profileName", "WakeUnlocked"),
             job.optString("grant", Store.GRANT_ALLOW));
         Store.Profile profile = setup.profile;
+        setup.store.setRouteSimpleCommands(profile.id, job.optBoolean("routing", true));
         MapBytes base = new MapBytes();
         SpeakerProfile speakerProfile = enrollSpeaker(app, job.optJSONArray("enroll"), base);
         WakeStore wakeStore = new WakeStore(base);
@@ -896,6 +902,167 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         out.put("engineTool", entry.engineTool);
         out.put("canScheduleExact", manager.canScheduleExactAlarms());
         return out;
+    }
+
+    private static SessionRuntime openReady(SessionManager manager, String profileId) throws Exception {
+        final SessionRuntime runtime = onMain(() -> manager.openNew(profileId));
+        if (runtime == null) throw new IllegalStateException("Could not open a session");
+        long deadline = System.currentTimeMillis() + 40000L;
+        while (System.currentTimeMillis() < deadline) {
+            if (onMain(() -> runtime.closed || (runtime.ready && runtime.historyLoaded))) break;
+            Thread.sleep(100);
+        }
+        if (!onMain(() -> !runtime.closed && runtime.ready && runtime.historyLoaded))
+            throw new IllegalStateException("Session did not become ready");
+        return runtime;
+    }
+
+    private static final ArrayList<SessionRuntime> slots = new ArrayList<>();
+
+    // Three sessions with a long reply, so the next prompt has to wait for a free slot.
+    private static JSONObject runFillSlots(Context app, JSONObject job) throws Exception {
+        slots.clear();
+        int running = 0;
+        for (int i = 0; i < RunQueue.MAX_RUNNING; i++) {
+            Setup setup = setup(app, "WakeSlot" + i, Store.GRANT_ALLOW);
+            final SessionRuntime runtime = openReady(setup.manager, setup.profile.id);
+            slots.add(runtime);
+            if (!onMain(() -> setup.manager.submitPrompt(runtime, "slow 300")) && onMain(() -> runtime.running)) running++;
+        }
+        JSONObject out = new JSONObject();
+        out.put("running", running);
+        return out;
+    }
+
+    private static JSONObject runFreeSlots() throws Exception {
+        for (SessionRuntime runtime : slots) onMain(() -> { SessionManager.INSTANCE.stop(runtime); return null; });
+        slots.clear();
+        JSONObject out = new JSONObject();
+        out.put("freed", true);
+        return out;
+    }
+
+    private static JSONObject runQueueState(Context app, JSONObject job) throws Exception {
+        final MainActivity activity = SessionManager.INSTANCE.activity;
+        long deadline = System.currentTimeMillis() + job.optLong("waitMs", 0);
+        boolean queued;
+        do {
+            queued = onMain(() -> {
+                SessionRuntime r = activity == null ? null : currentRuntime(activity);
+                return r != null && r.queued && job.getString("profileName").equals(r.profileName);
+            });
+            if (!queued) Thread.sleep(200);
+        } while (!queued && System.currentTimeMillis() < deadline);
+        JSONObject out = new JSONObject();
+        out.put("queued", queued);
+        out.put("lockedNow", keyguardLocked(app));
+        return out;
+    }
+
+    private static Object field(Object target, String name) throws Exception {
+        java.lang.reflect.Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(target);
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(target, value);
+    }
+
+    private static SessionRuntime currentRuntime(MainActivity activity) throws Exception {
+        return ((VoiceController.Host) field(field(activity, "voice"), "host")).currentRuntime();
+    }
+
+    // Three commands in one session: a follow-up gets the command before it, a restricted one does not.
+    private static JSONObject runFollowup(Context app, JSONObject job) throws Exception {
+        Setup setup = setup(app, "WakeFollowup", Store.GRANT_ALLOW);
+        final SessionManager manager = setup.manager;
+        final SessionRuntime runtime = openReady(manager, setup.profile.id);
+        JSONArray said = job.getJSONArray("utterances");
+        for (int i = 0; i < said.length(); i++) {
+            final String utterance = said.getString(i);
+            final WakeGuard.Session guard = WakeGuard.begin(new WakeGuard.Facts(false, WakeGuard.Speaker.MATCH,
+                manager::phoneLockedNow)).session();
+            if (guard.restricted()) throw new IllegalStateException("The phone is locked");
+            if (i == said.length() - 1) guard.latch();
+            onMain(() -> { runtime.routeSpoken(utterance, false, guard); return null; });
+            long deadline = System.currentTimeMillis() + 20000L;
+            while (System.currentTimeMillis() < deadline && onMain(runtime::hasRoutedWork)) Thread.sleep(100);
+        }
+        JSONObject out = new JSONObject();
+        out.put("finished", onMain(() -> !runtime.hasRoutedWork()));
+        return out;
+    }
+
+    private static final class FakeInput implements VoiceIO.Input {
+        boolean available = true;
+        int starts;
+        public boolean available() { return available; }
+        public void start(String language, Listener listener) { starts++; }
+        public void stop() {}
+        public void destroy() {}
+        public void checkModel(String language, ModelCallback callback) { callback.status(MODEL_READY, ""); }
+        public void requestModel(String language, ModelCallback callback) {}
+    }
+
+    private static final class FakeOutput implements VoiceIO.Output {
+        final JSONArray spoken = new JSONArray();
+        public void init() {}
+        public boolean ready() { return true; }
+        public void setEngine(String engine) {}
+        public void setLanguageVoice(String language, String voiceName) {}
+        public void speak(String text, VoiceIO.Input.SpeakDone done) { spoken.put(text); }
+        public void chime(VoiceIO.Input.SpeakDone done) { spoken.put("(chime)"); }
+        public void stop() {}
+        public void shutdown() {}
+        public List<String> voices(String language) { return Collections.emptyList(); }
+        public List<String[]> engines() { return Collections.emptyList(); }
+    }
+
+    // The real VoiceController with the open activity's own host and the real lock state; only the
+    // recognizer and speaker are fakes that count what would be heard. It is never told that the
+    // activity left, so silence can come only from the lock.
+    private static JSONObject runVoiceLock(Context app) throws Exception {
+        final MainActivity activity = SessionManager.INSTANCE.activity;
+        if (activity == null) throw new IllegalStateException("No open activity");
+        return onMain(() -> {
+            VoiceController.Host host = (VoiceController.Host) field(field(activity, "voice"), "host");
+            SessionRuntime runtime = host.currentRuntime();
+            if (runtime == null) throw new IllegalStateException("No open session");
+            SessionManager.INSTANCE.store.setRouteVoice(host.currentProfile().id, Store.ROUTE_SPEAK);
+            FakeInput input = new FakeInput();
+            FakeOutput output = new FakeOutput();
+            VoiceController voice = new VoiceController(activity, host);
+            ((VoiceIO.Output) field(voice, "output")).shutdown();
+            setField(voice, "input", input);
+            setField(voice, "output", output);
+            JSONObject out = new JSONObject();
+            out.put("lockedNow", keyguardLocked(app));
+            boolean spokenRun = runtime.lastRunSpoken;
+            try {
+                voice.openBar();
+                out.put("listens", input.starts);
+                voice.close();
+                input.available = false;
+                voice.openBar();
+                runtime.lastRunSpoken = true;
+                voice.onRunFinished(runtime);
+                out.put("replySpoken", output.spoken.length());
+                voice.close();
+                voice.openBar();
+                voice.onRoutedFinished(runtime, "Bench routed result", true);
+                out.put("allSpoken", output.spoken.length());
+                out.put("spoken", output.spoken);
+            } finally {
+                runtime.lastRunSpoken = spokenRun;
+                voice.close();
+                voice.destroy();
+                SessionManager.INSTANCE.store.setRouteVoice(host.currentProfile().id, Store.ROUTE_SILENCE);
+            }
+            return out;
+        });
     }
 
     private static JSONObject runPersonalization(Context app, JSONObject job) throws Exception {
