@@ -850,6 +850,7 @@ public class MainActivity extends Activity {
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
         stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
+        SlashUi.attach(this,bottom,bottom.indexOfChild(input),composer,()->runtime==null?null:runtime.slashCommands());
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
         root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
         if(voice!=null)voice.onRuntimeChanged();

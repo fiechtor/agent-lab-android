@@ -552,6 +552,8 @@ final class SkillLibrary {
             if (s == null || !s.approved()) continue;
             String label = s.name.isEmpty() ? "(unnamed)" : s.name;
             try {
+                // One saved before the prefix was reserved would clash with a built-in one.
+                BuiltinSkills.checkNotReserved(s.name);
                 File dir = Skills.skillDirOf(versionDir(s.id, s.currentVersion));
                 out.paths.add(dir.getAbsolutePath());
                 out.ids.add(s.id);

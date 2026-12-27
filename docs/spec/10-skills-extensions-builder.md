@@ -8,6 +8,14 @@
 - Approved code runs inside the engine process, so it is as trusted as the shell.
 - One shared list; profiles pick from it and are granted extension tools one by one, Ask by default.
 
+## Built-in skills and / commands (#130)
+
+- The app ships one skill per built-in tool area: `using-workspace`, `using-shell`, `using-asking`, `using-todo`, `using-sessions`, `using-alarms`, `using-location`, `using-phone-control`, `using-web`, `using-files`, `using-notifications`, `using-calendar`, `using-contacts`, `using-sms`. The texts are in `assets/skills/`. The Builder's own tools are not an area.
+- One is on exactly when the profile has a tool of its area (Ask or Allow). There is no switch of its own. A session's copy keeps only the lines about tools the profile has.
+- Skill names starting with `using-` are reserved: adding, submitting or importing one is refused.
+- The model sees a one-line description and reads the file when it needs it. A session with skills has the `read` tool even without the grant; it then opens only that session's skill copies. Those are read without a confirmation under any grant.
+- Typing `/` in the chat lists the session's skills, built-in and picked. Text after the name is sent with it, and the chat shows what was typed.
+
 ## Skills from MCP servers (#83)
 
 - A server's skills are imported into the shared list as reviewed copies, not loaded live. The tap that fetches its tools also lists its skills, each with **Import**; files download only after that tap. Owner only, not the Builder.

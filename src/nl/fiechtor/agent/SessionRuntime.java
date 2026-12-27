@@ -161,6 +161,8 @@ final class SessionRuntime {
 
     boolean usesServer(String serverId) { return config.mcp.servers.contains(serverId); }
     boolean usesSkill(String skillId) { return config != null && config.skillIds.contains(skillId); }
+    // The / commands: the skills this session's engine was started with.
+    List<Slash.Command> slashCommands() { return skillCopies == null ? Collections.<Slash.Command>emptyList() : skillCopies.commands; }
     boolean usesExtension(String extensionId) {
         if (config == null || extensionId == null) return false;
         for (ExtensionLibrary.Runtime ext : config.extensions) if (extensionId.equals(ext.id)) return true;
@@ -298,7 +300,7 @@ final class SessionRuntime {
         }
         routeFallbackPromptPending = routeFallback;
         if (routeFallback) engine.prompt(Routing.fallbackRouteCommand(text, lastRunSpoken));
-        else engine.prompt(Voice.enginePrompt(text, lastRunSpoken));
+        else engine.prompt(Voice.enginePrompt(Slash.engineText(text, slashCommands()), lastRunSpoken));
     }
 
     // Explicit Stop (chat button or ongoing-notification action): stops the LLM reply and

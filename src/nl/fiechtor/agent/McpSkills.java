@@ -86,6 +86,7 @@ final class McpSkills {
     private static void check(Entry e, Object resources) {
         if (!e.uri.endsWith(TAIL)) throw new IllegalArgumentException("Its address does not end in /SKILL.md.");
         Skills.checkName(e.name);
+        BuiltinSkills.checkNotReserved(e.name);
         Skills.checkDescription(e.description);
         String base = e.uri.substring(0, e.uri.length() - Skills.SKILL_FILE.length());
         String folder = base.substring(0, base.length() - 1);
