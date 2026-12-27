@@ -179,9 +179,9 @@ def lock_device():
     return " | ".join(lines[:4])
 
 def unlock_device():
-    for attempt in range(2):
+    for attempt in range(4):
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-        time.sleep(0.5)
+        time.sleep(1)
         if not is_locked(): return True
         adb("shell", "input", "swipe", "540", "2000", "540", "400", "250")
         time.sleep(0.8)
@@ -287,9 +287,11 @@ def main():
             else:
                 wait_log(logpath, offset, "MCP CALL homeassistant__GetLiveContext", 30)
                 time.sleep(3)
-            if name != "midrun":  # its action answers within seconds, so lock at once
+            if name == "control":
                 show_chat()
-                expect(said in screen_text(), "%s: command is in the open chat" % name)
+                expect(said in screen_text(), "control: command is in the open chat")
+            elif name == "midask":
+                expect("Deny" in screen_text(), "midask: confirmation is shown before the lock")
             called = "MCP CALL intent__HassTurnOn" in log_since(logpath, offset)
             expect(called is (grant == "allow"), "%s: action %s before the lock" % (name, "sent" if called else "not sent"))
             if lock:

@@ -92,7 +92,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         state = body.get("state", "")
         questions = body.get("questions") or {}
         hold = re.search(r"\bhold (\d+)\b", str(state))
-        if hold: ACTION_DELAY["action"] = int(hold.group(1))
+        ACTION_DELAY["action"] = int(hold.group(1)) if hold else 0
         self.log("DECISIONS model=%s state=%r questions=%s" % (body.get("model"), state, ",".join(questions.keys())))
         lowered = str(state).lower()
         unrouted = any(word in lowered for word in ("weather", "joke", "news", "capital of"))
