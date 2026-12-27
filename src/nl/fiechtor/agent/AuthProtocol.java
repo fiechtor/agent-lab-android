@@ -16,6 +16,14 @@ final class AuthProtocol {
     static final String TOKEN_SIGN_IN = "__agentlab_sign_in__";
     static final String TOKEN_RETRY_PREFIX = "__agentlab_retry__:";
 
+    // A failed login message that is only a cancellation (prompt cancelled, back/outside on a
+    // prompt, or the explicit sheet Cancel) must not be shown as a sign-in failure.
+    static boolean isCancellation(String message) {
+        if (message == null) return false;
+        return message.trim().toLowerCase(Locale.ROOT)
+            .matches("^(login|sign[- ]?in)(\\s+was)?\\s+cancell?ed\\.?$");
+    }
+
     // Login/refresh engines load only loginauth.js: no other extensions, tools, MCP, skills,
     // prompt templates or context files. Credentials are not placed in argv or env.
     static List<String> loginEngineArgs(String executable, String providerId, String scriptPath, String modelArg) {

@@ -41,8 +41,9 @@ final class Store {
         // Encrypted OAuth credential JSON (access, refresh, expiry and Pi extras). Never public.
         String credential = "";
         boolean keyError, loginError;
-        // In-memory revision, bumped on every credential change, so an in-flight login or
-        // refresh started before a sign-out/new key cannot commit its old result.
+        // In-memory owner revision, bumped only by owner changes (key/fields save, sign-out,
+        // new login) and never by background token refresh/rejection, so an owner login is
+        // not discarded when a session refreshes or rejects the old token meanwhile.
         long revision;
         Provider(String id, String preset, String base, String key) {
             this.id = id; this.preset = preset; this.base = base; this.key = key == null ? "" : key;
@@ -190,6 +191,7 @@ final class Store {
     final Bytes bytes;
     final Secrets secrets;
     final List<Provider> providers = new CopyOnWriteArrayList<>();
+    private long providerRevision;
     final ArrayList<Profile> profiles = new ArrayList<>();
     // Persistent profileId -> Documents/AgentLab folder. Entries stay after deletion so a
     // deleted profile's folder is not reused and restore gives the profile its own folder back.
@@ -885,6 +887,8 @@ final class Store {
         for (Provider p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
         return b.toString();
     }
+    private long nextProviderRevision() { return ++providerRevision; }
+
     private static String joinProfileIds(List<Profile> list) {
         StringBuilder b = new StringBuilder();
         for (Profile p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
@@ -952,6 +956,7 @@ final class Store {
         putProvider(w, provider);
         w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
         w.commit(bytes);
+        provider.revision = nextProviderRevision();
         providers.add(provider);
         return provider;
     }
@@ -971,6 +976,7 @@ final class Store {
         putProvider(w, provider);
         w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
         w.commit(bytes);
+        provider.revision = nextProviderRevision();
         providers.add(provider);
         return provider;
     }
@@ -1017,7 +1023,7 @@ final class Store {
         existing.loginError = false;
         existing.fields.clear();
         existing.fields.putAll(staged.fields);
-        existing.revision++;
+        existing.revision = nextProviderRevision();
     }
 
     synchronized void updateProvider(String id, String preset, String base, String key) throws Exception {
@@ -1059,12 +1065,7 @@ final class Store {
         boolean exists = existing != null;
         if (expected != null) {
             if (exists != expected.exists) return false;
-            if (exists && (expected.revision != existing.revision
-                    || !expected.authType.equals(existing.authType == null ? "" : existing.authType)
-                    || !expected.credential.equals(existing.credential == null ? "" : existing.credential)
-                    || !expected.key.equals(existing.key == null ? "" : existing.key)
-                    || !expected.preset.equals(existing.preset == null ? "" : existing.preset)))
-                return false;
+            if (exists && expected.revision != existing.revision) return false;
         }
         if (existing != null && existing.custom())
             throw new IllegalArgumentException("Custom providers do not support sign-in.");
@@ -1094,6 +1095,7 @@ final class Store {
         }
         w.commit(bytes);
         if (existing == null) {
+            staged.revision = nextProviderRevision();
             providers.add(staged);
         } else {
             existing.preset = staged.preset;
@@ -1106,7 +1108,7 @@ final class Store {
             existing.loginError = false;
             existing.fields.clear();
             existing.fields.putAll(staged.fields);
-            existing.revision++;
+            existing.revision = nextProviderRevision();
         }
         return true;
     }
@@ -1134,7 +1136,6 @@ final class Store {
         existing.authType = Provider.OAUTH;
         existing.credential = parsed.raw;
         existing.loginError = false;
-        existing.revision++;
         return true;
     }
 
@@ -1160,7 +1161,6 @@ final class Store {
         existing.key = "";
         existing.keyError = false;
         existing.loginError = false;
-        existing.revision++;
         return true;
     }
 
@@ -1185,7 +1185,7 @@ final class Store {
         existing.key = "";
         existing.keyError = false;
         existing.loginError = false;
-        existing.revision++;
+        existing.revision = nextProviderRevision();
     }
 
     synchronized void removeProvider(String id) {

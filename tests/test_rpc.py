@@ -1125,7 +1125,7 @@ export default function (pi) {
 
     # loginauth.js runs Pi's own login/refresh against a local fake OAuth server. The fetch fixture
     # is only for the test; the app's login/refresh engines load loginauth.js alone.
-    oauth_state={"reject":False,"status":0,"long_reject":False}
+    oauth_state={"reject":False,"status":0,"long_reject":False,"keys_error":False}
     class OAuthFake(http.server.BaseHTTPRequestHandler):
         def log_message(self,*a): pass
         def send_json(self,obj,status=200):
@@ -1134,7 +1134,10 @@ export default function (pi) {
             self.end_headers(); self.wfile.write(data)
         def do_POST(self):
             n=int(self.headers.get("Content-Length","0")); self.rfile.read(n)
-            if self.path=="/keys": self.send_json({"key":"fake-openrouter-key"})
+            if self.path=="/keys":
+                if oauth_state["keys_error"]:
+                    self.send_json({"error":("part "*80)+"END"},500); return
+                self.send_json({"key":"fake-openrouter-key"})
             else: self.send_json({"error":"not found"},404)
         def do_GET(self):
             if self.path=="/copilot_internal/v2/token":
@@ -1181,6 +1184,10 @@ export default function (pi) {
             lines.put(None)
         threading.Thread(target=rd,daemon=True).start()
         p.stdin.write(json.dumps({"id":"boot","type":"get_state"})+"\n"); p.stdin.flush()
+        def hit_callback(url):
+            time.sleep(0.1)
+            try: urllib.request.urlopen(url).read()
+            except Exception: pass
         events=[]; result=None; error=None; end=time.monotonic()+timeout
         while time.monotonic()<end:
             try: line=lines.get(timeout=max(.01,end-time.monotonic()))
@@ -1197,7 +1204,7 @@ export default function (pi) {
                         if payload.get("type")=="auth_url":
                             q=urllib.parse.parse_qs(urllib.parse.urlparse(payload["url"]).query)
                             cb=q["callback_url"][0]
-                            threading.Thread(target=lambda: (time.sleep(0.1), urllib.request.urlopen(cb+"?code=abc").read()),daemon=True).start()
+                            threading.Thread(target=lambda: hit_callback(cb+"?code=abc"),daemon=True).start()
                     elif msg.startswith("agentlab-auth:result:v1:"):
                         result=json.loads(msg[len("agentlab-auth:result:v1:"):]); break
                     elif msg.startswith("agentlab-auth:error:v1:"):
@@ -1216,7 +1223,12 @@ export default function (pi) {
         assert result and result.get("access")=="fake-openrouter-key",(events,result,error,err)
         assert any(e.get("type")=="auth_url" for e in events),events
         assert "fake-openrouter-key" not in err,err
-        print("PASS: loginauth.js runs Pi's OpenRouter loopback login, returns the credential in memory and writes no auth.json secret.")
+        oauth_state["keys_error"]=True
+        events,result,error,err=run_loginauth("login","openrouter")
+        oauth_state["keys_error"]=False
+        assert result is None and error and error.get("kind")=="login" and len(error.get("message",""))>240 \
+            and error.get("message","").rstrip().endswith("END"),(error,result,err)
+        print("PASS: loginauth.js runs Pi's OpenRouter loopback login, keeps the full redacted failure reason, returns the credential in memory and writes no auth.json secret.")
         cred=json.dumps({"type":"oauth","access":"old-copilot","refresh":"gho_fake","expires":1})
         events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
         assert result and result.get("access","").startswith("tid=fake;"),(result,error,err)
@@ -1239,7 +1251,7 @@ export default function (pi) {
         oauth_state["status"]=0
         events,result,error,err=run_loginauth("refresh","github-copilot",{"PROOF_NETWORK_FAIL":"1"},credential=cred)
         assert error and error.get("kind")=="retryable" and "gho_fake" not in json.dumps(error),(error,)
-        print("PASS: loginauth.js refresh returns rotated credentials, classifies invalid_grant/401 as rejected, 403/404/network failures as retryable and raw text before truncation.")
+        print("PASS: loginauth.js refresh returns rotated credentials, classifies invalid_grant/401 as rejected, 403/404/network failures as retryable and classifies raw error text before redaction.")
     finally: oauth_fake.shutdown()
 
 server.shutdown()

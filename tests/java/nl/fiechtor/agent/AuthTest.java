@@ -45,6 +45,8 @@ public class AuthTest {
         managerTokensAndRefresh();
         keySaveWaitsForRefreshCommit();
         loginStaleness();
+        backgroundAuthChangeDoesNotBlockLogin();
+        cancellationMessages();
         loginTempCleanup();
         loginEngineContract();
         System.out.println("PASS: AuthTest " + checks + " checks");
@@ -376,6 +378,54 @@ public class AuthTest {
         Store.Provider again = reloaded.findProvider("anthropic");
         check(again != null && !again.isOAuth() && "sk-new-key".equals(again.key),
             "new key survives a reload without the old credential");
+    }
+
+    static void backgroundAuthChangeDoesNotBlockLogin() throws Exception {
+        StoreTest.MapBytes bytes = new StoreTest.MapBytes();
+        StoreTest.FakeSecrets secrets = new StoreTest.FakeSecrets();
+        Store store = newStore(bytes, secrets);
+        AuthManager mgr = new AuthManager(store, (id, cred) -> AuthManager.Result.error("retryable", ""), () -> 1000L);
+        String first = credential("tok-a", "ref-a", 9000000000000L, null);
+        check(store.commitLoginCredential("openrouter", "openrouter", "OpenRouter", store.loginSnapshot("openrouter"), first),
+            "initial login stored");
+        Store.LoginSnapshot snap = mgr.beginLogin("openrouter");
+        String firstRaw = store.loginSnapshot("openrouter").credential;
+        String rotated = credential("tok-b", "ref-b", 9000000000000L, null);
+        check(store.commitRefreshedCredential("openrouter", firstRaw, rotated), "background refresh rotated token");
+        equal(snap.revision, store.loginSnapshot("openrouter").revision, "background refresh keeps owner revision");
+        check(mgr.commitLogin("openrouter", "openrouter", "OpenRouter", snap,
+            credential("tok-c", "ref-c", 9000000000000L, null)), "login succeeds after background refresh");
+        equal("tok-c", AuthCredential.parse(store.findProvider("openrouter").credential).access,
+            "fresh owner login replaced the refreshed token");
+
+        Store.LoginSnapshot afterLogin = mgr.beginLogin("openrouter");
+        String current = store.findProvider("openrouter").credential;
+        check(store.rejectLoginCredential("openrouter", current), "background refresh rejection cleared token");
+        equal(afterLogin.revision, store.loginSnapshot("openrouter").revision, "background rejection keeps owner revision");
+        check(mgr.commitLogin("openrouter", "openrouter", "OpenRouter", afterLogin,
+            credential("tok-d", "ref-d", 9000000000000L, null)), "login succeeds after background rejection");
+        equal("tok-d", AuthCredential.parse(store.findProvider("openrouter").credential).access,
+            "fresh owner login restored sign-in after rejection");
+
+        // Owner changes still block stale logins.
+        Store.LoginSnapshot beforeSignOut = mgr.beginLogin("openrouter");
+        mgr.signOut("openrouter");
+        check(!mgr.commitLogin("openrouter", "openrouter", "OpenRouter", beforeSignOut,
+            credential("late", "ref", 9000000000000L, null)), "sign-out still blocks stale login");
+        store.updateProvider("openrouter", "OpenRouter", "", "sk-owner", null);
+        Store.LoginSnapshot beforeKey = mgr.beginLogin("openrouter");
+        store.updateProvider("openrouter", "OpenRouter", "", "sk-owner-2", null);
+        check(!mgr.commitLogin("openrouter", "openrouter", "OpenRouter", beforeKey,
+            credential("late-2", "ref", 9000000000000L, null)), "new key still blocks stale login");
+    }
+
+    static void cancellationMessages() {
+        check(AuthProtocol.isCancellation("Login cancelled"), "login cancelled is cancellation");
+        check(AuthProtocol.isCancellation("Sign-in cancelled."), "sign-in cancelled is cancellation");
+        check(AuthProtocol.isCancellation("sign in was cancelled"), "was cancelled is cancellation");
+        check(!AuthProtocol.isCancellation("Token exchange failed"), "failure is not cancellation");
+        check(!AuthProtocol.isCancellation("Sign in failed."), "failed sign-in is not cancellation");
+        check(!AuthProtocol.isCancellation(null), "null is not cancellation");
     }
 
     static void loginTempCleanup() throws Exception {

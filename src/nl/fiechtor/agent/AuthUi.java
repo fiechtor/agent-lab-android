@@ -23,7 +23,7 @@ final class AuthUi {
         public void finished(String providerId, String displayName, boolean signedIn, boolean credentialChanged, String message) {
             render();
             boolean failure = !signedIn && !credentialChanged && message != null && !message.isEmpty()
-                && !"Sign-in cancelled.".equals(message);
+                && !AuthProtocol.isCancellation(message) && !"Sign-in cancelled.".equals(message);
             if (failure) showFailure(providerId, displayName, message);
             app.onAuthFinished(providerId, signedIn, credentialChanged, failure ? "" : message);
         }

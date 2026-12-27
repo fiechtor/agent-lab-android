@@ -20,7 +20,6 @@ function redactError(value) {
   text = text.replace(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[redacted]");
   text = text.replace(/[A-Za-z0-9_+/=-]{60,}/g, "[redacted]");
   text = text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
-  if (text.length > 240) text = text.slice(0, 240) + "…";
   return text || "Sign in failed.";
 }
 
@@ -71,7 +70,7 @@ export default function (pi) {
             };
             return new Promise((resolve, reject) => {
               let done = false;
-              const onAbort = () => finish(reject, new Error("Login cancelled"));
+              const onAbort = () => finish(reject, new Error("Sign-in cancelled."));
               const finish = (fn, value) => {
                 if (done) return;
                 done = true;
@@ -84,7 +83,7 @@ export default function (pi) {
               }
               ctx.ui.input(PROMPT_TAG, JSON.stringify(payload)).then(
                 (answer) => {
-                  if (typeof answer !== "string") finish(reject, new Error("Login cancelled"));
+                  if (typeof answer !== "string") finish(reject, new Error("Sign-in cancelled."));
                   else finish(resolve, answer);
                 },
                 (error) => finish(reject, error)

@@ -128,7 +128,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 - `Engine.start` must not pass `--no-context-files`, so the workspace's `AGENTS.md` loads the way Pi loads it.
 - Login and refresh engines must load `loginauth.js` only (`--no-extensions --no-skills --no-prompt-templates --no-context-files --no-tools --no-mcp`), with credentials sent over stdin, never env or argv, and stderr discarded. `AuthProtocol` tag strings must match `assets/auth.js` and `assets/loginauth.js`.
 - A session `agentlab-token:v1` answer is always for the session profile's own provider, regardless of the requested provider id, and carries only the access token, never the refresh token or extra credential fields.
-- LoginFlow/LoginService keep a sign-in process alive across backgrounding and Activity recreation; if Android kills the process nothing partial is saved. Store login snapshots/revisions discard stale login/refresh results after sign-out or a new key.
+- LoginFlow/LoginService keep a sign-in process alive across backgrounding and Activity recreation; if Android kills the process nothing partial is saved. Store login snapshots compare an owner-only revision (sign-out, key save, new login); background refresh/rejection does not bump it, so it discards stale logins after owner changes without losing a fresh sign-in after a background refresh. A cancelled prompt is normalized to "Sign-in cancelled." and never shown as a failure; login error text is fully redacted without a length cap.
 
 ## Git
 

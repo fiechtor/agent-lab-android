@@ -176,6 +176,10 @@ final class LoginFlow {
     private void handleError(int mySerial, String kind, String message) {
         if (!current(mySerial)) return;
         String shown = message == null || message.trim().isEmpty() ? "Sign in failed. Try again." : message;
+        if (AuthProtocol.isCancellation(shown)) {
+            finish(mySerial, false, false, "Sign-in cancelled.");
+            return;
+        }
         finish(mySerial, false, false, shown);
     }
 
