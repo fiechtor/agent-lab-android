@@ -160,6 +160,9 @@ def files_with(text, profile_id):
             "files/timed-commands.json")
     return r.stdout.split()
 
+def show_chat():
+    subprocess.run([sys.executable, str(ROOT / "tools/ui.py"), "tap", "Show chat"], capture_output=True, text=True)
+
 def screen_text():
     adb("shell", "uiautomator", "dump", "/sdcard/wake-e2e-ui.xml")
     out = adb("shell", "cat", "/sdcard/wake-e2e-ui.xml").stdout
@@ -269,7 +272,7 @@ def main():
         # after "hold" seconds) or waits for its confirmation (Ask): no chat entry, title or journal.
         # The control runs the same command without locking, so the search is known to find a record.
         for name, grant, lock in (("control", "allow", False), ("midrun", "allow", True), ("midask", "ask", True)):
-            said = "turn on the kitchen light hold 8 " + name
+            said = "turn on the kitchen light hold 6 " + name
             job = {"profileName": "WakeLock" + name, "grant": grant, "wav": "one_breath_a.wav",
                    "transcript": "hey house " + said, "speakerPolicy": "anyone"}
             (dir / "lockduring.json").write_text(json.dumps(job))
@@ -284,22 +287,22 @@ def main():
             else:
                 wait_log(logpath, offset, "MCP CALL homeassistant__GetLiveContext", 30)
                 time.sleep(3)
-            live = screen_text()
-            expect(said in live, "%s: command is in the open chat before the lock" % name)
+            if name != "midrun":  # its action answers within seconds, so lock at once
+                show_chat()
+                expect(said in screen_text(), "%s: command is in the open chat" % name)
             called = "MCP CALL intent__HassTurnOn" in log_since(logpath, offset)
             expect(called is (grant == "allow"), "%s: action %s before the lock" % (name, "sent" if called else "not sent"))
             if lock:
+                seen = time.time()
                 lock_device()
-                expect(is_locked(), "%s: phone locked during the command" % name)
-            time.sleep(11)
+                expect(is_locked() and (name != "midrun" or time.time() - seen < 5), "%s: phone locked during the command" % name)
+            time.sleep(14)
             if lock:
                 expect(unlock_device(), "%s: phone unlocked afterwards" % name)
                 time.sleep(2)
+                show_chat()
             if grant == "ask":
-                # Refused now, or on the owner's answer after unlocking; it must never run.
-                shown = screen_text()
-                print("%s: confirmation still shown after unlocking=%s" % (name, "Deny" in shown), flush=True)
-                time.sleep(1)
+                expect("Deny" not in screen_text(), "%s: no confirmation is left to answer after unlocking" % name)
             found = files_with(said, pid)
             shown = said in screen_text()
             text = log_since(logpath, offset)
