@@ -317,11 +317,12 @@ final class SessionNotifier {
         String profile = runtime.profileName;
         String path = runtime.sessionPath;
         PendingIntent content = openApp(runtime.profileId, path, finishedId(runtime.profileId, path));
-        String title = failed ? SessionNotices.failedTitle(profile) : SessionNotices.finishedTitle(profile);
+        String title = runtime.lastRunSignIn ? SessionNotices.signInTitle(profile)
+            : (failed ? SessionNotices.failedTitle(profile) : SessionNotices.finishedTitle(profile));
         Notification.Builder b = new Notification.Builder(app, CHANNEL_FINISHED)
             .setSmallIcon(smallIcon)
             .setContentTitle(title)
-            .setContentText(SessionNotices.finishedText(runtime.startMs))
+            .setContentText(runtime.lastRunSignIn ? SessionNotices.signInText() : SessionNotices.finishedText(runtime.startMs))
             .setWhen(runtime.startMs)
             .setShowWhen(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -330,7 +331,8 @@ final class SessionNotifier {
         Notification publicVersion = new Notification.Builder(app, CHANNEL_FINISHED)
             .setSmallIcon(smallIcon)
             .setContentTitle(SessionNotices.publicTitle())
-            .setContentText(failed ? SessionNotices.publicFailedText() : SessionNotices.publicText())
+            .setContentText(runtime.lastRunSignIn ? SessionNotices.publicSignInText()
+                : (failed ? SessionNotices.publicFailedText() : SessionNotices.publicText()))
             .build();
         b.setPublicVersion(publicVersion);
         nm.notify(finishedId(runtime.profileId, path), b.build());

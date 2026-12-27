@@ -3,6 +3,7 @@ package nl.fiechtor.agent;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 // Pure-Java record store for providers and profiles. Android supplies Bytes and Secrets;
 // desktop tests supply in-memory versions.
@@ -30,26 +31,38 @@ final class Store {
     static final String[] THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
 
     static final class Provider {
-        static final String CUSTOM = "Custom", API_KEY = "api_key";
+        static final String CUSTOM = "Custom", API_KEY = "api_key", OAUTH = "oauth";
         final String id;
         // "Custom" for a user endpoint; the engine provider id for a built-in provider.
         String preset, name, base, key;
         // Extra provider fields (Azure endpoint, Bedrock region, Cloudflare ids), kept encrypted.
         final LinkedHashMap<String,String> fields = new LinkedHashMap<>();
         String authType = API_KEY;
-        boolean keyError;
+        // Encrypted OAuth credential JSON (access, refresh, expiry and Pi extras). Never public.
+        String credential = "";
+        boolean keyError, loginError;
+        // In-memory owner revision, bumped only by owner changes (key/fields save, sign-out,
+        // new login) and never by background token refresh/rejection, so an owner login is
+        // not discarded when a session refreshes or rejects the old token meanwhile.
+        long revision;
         Provider(String id, String preset, String base, String key) {
             this.id = id; this.preset = preset; this.base = base; this.key = key == null ? "" : key;
             this.name = CUSTOM.equals(preset) ? CUSTOM : preset;
         }
         boolean custom() { return CUSTOM.equals(preset); }
         String engineId() { return custom() ? "" : preset; }
+        boolean isOAuth() { return OAUTH.equals(authType); }
+        boolean hasLogin() { return isOAuth() && !loginError && credential != null && !credential.isEmpty(); }
+        boolean needsSignIn() { return isOAuth() && !hasLogin(); }
         // Custom endpoints are told apart by their URL wherever a provider is named.
         String label() {
             if (custom()) return base == null || base.isEmpty() ? CUSTOM : CUSTOM + " · " + base;
             return name == null || name.isEmpty() ? id : name;
         }
         String decisionBase() { return custom() ? base : ModelCatalog.decisionBase(engineId()); }
+        String decisionBaseFor(String accessToken) {
+            return ModelCatalog.decisionBaseFor(engineId(), custom(), base, accessToken);
+        }
         boolean decisionAllowed() { return ModelCatalog.decisionProviderAllowed(engineId(), custom()); }
     }
     static final class Rule {
@@ -177,7 +190,8 @@ final class Store {
 
     final Bytes bytes;
     final Secrets secrets;
-    final ArrayList<Provider> providers = new ArrayList<>();
+    final List<Provider> providers = new CopyOnWriteArrayList<>();
+    private long providerRevision;
     final ArrayList<Profile> profiles = new ArrayList<>();
     // Persistent profileId -> Documents/AgentLab folder. Entries stay after deletion so a
     // deleted profile's folder is not reused and restore gives the profile its own folder back.
@@ -253,6 +267,9 @@ final class Store {
     private static String keyIv(String id) { return field(id, "key_iv"); }
     private static String keyData(String id) { return field(id, "key_data"); }
     private static String keyErrorKey(String id) { return field(id, "key_error"); }
+    private static String loginIv(String id) { return field(id, "login_iv"); }
+    private static String loginData(String id) { return field(id, "login_data"); }
+    private static String loginErrorKey(String id) { return field(id, "login_error"); }
     private static String fieldsIv(String id) { return field(id, "fields_iv"); }
     private static String fieldsData(String id) { return field(id, "fields_data"); }
     private static String grantsKey(String id) { return "profile." + id + ".grants"; }
@@ -407,6 +424,21 @@ final class Store {
             } else {
                 p.key = "";
                 p.keyError = marker;
+            }
+            String login = bytes.get(loginData(id), "");
+            if (!login.isEmpty()) {
+                try {
+                    String raw = secrets.decrypt(bytes.get(loginIv(id), ""), login);
+                    AuthCredential.parse(raw);
+                    p.credential = raw;
+                    p.loginError = false;
+                } catch (Exception e) {
+                    p.credential = "";
+                    p.loginError = true;
+                }
+            } else {
+                p.credential = "";
+                p.loginError = "1".equals(bytes.get(loginErrorKey(id), ""));
             }
             String fields = bytes.get(fieldsData(id), "");
             if (!fields.isEmpty()) {
@@ -663,13 +695,16 @@ final class Store {
         provider.keyError = false;
     }
 
-    // Persists key-error state so a failure survives restarts.
+    // Persists credential-error state so a failure survives restarts.
     private void persistKeyErrors() {
         Write w = new Write();
         for (Provider p : providers) {
             String marker = bytes.get(keyErrorKey(p.id), "");
             if (p.keyError && !"1".equals(marker)) w.put(keyErrorKey(p.id), "1");
             else if (!p.keyError && "1".equals(marker)) w.remove(keyErrorKey(p.id));
+            String loginMarker = bytes.get(loginErrorKey(p.id), "");
+            if (p.loginError && !"1".equals(loginMarker)) w.put(loginErrorKey(p.id), "1");
+            else if (!p.loginError && "1".equals(loginMarker)) w.remove(loginErrorKey(p.id));
         }
         w.commit(bytes);
     }
@@ -690,7 +725,7 @@ final class Store {
 
     private void removeProviderFields(Write w, String id) {
         for (String name : new String[]{"preset", "name", "base", "auth", "key_iv", "key_data", "key_error",
-                "fields_iv", "fields_data"})
+                "login_iv", "login_data", "login_error", "fields_iv", "fields_data"})
             w.remove(field(id, name));
     }
 
@@ -722,6 +757,14 @@ final class Store {
             w.put(keyIv(p.id), pair[0]);
             w.put(keyData(p.id), pair[1]);
         }
+        if (p.credential == null || p.credential.isEmpty()) {
+            w.remove(loginIv(p.id));
+            w.remove(loginData(p.id));
+        } else {
+            String[] pair = secrets.encrypt(p.credential);
+            w.put(loginIv(p.id), pair[0]);
+            w.put(loginData(p.id), pair[1]);
+        }
         if (p.fields.isEmpty()) {
             w.remove(fieldsIv(p.id));
             w.remove(fieldsData(p.id));
@@ -732,6 +775,8 @@ final class Store {
         }
         if (p.keyError) w.put(keyErrorKey(p.id), "1");
         else w.remove(keyErrorKey(p.id));
+        if (p.loginError) w.put(loginErrorKey(p.id), "1");
+        else w.remove(loginErrorKey(p.id));
     }
 
     // Schema 5 -> 6: OpenRouter/OpenCode Go entries become built-in providers keyed by engine id;
@@ -842,13 +887,15 @@ final class Store {
         for (Provider p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
         return b.toString();
     }
+    private long nextProviderRevision() { return ++providerRevision; }
+
     private static String joinProfileIds(List<Profile> list) {
         StringBuilder b = new StringBuilder();
         for (Profile p : list) { if (b.length() > 0) b.append(','); b.append(p.id); }
         return b.toString();
     }
 
-    Provider findProvider(String id) {
+    synchronized Provider findProvider(String id) {
         for (Provider p : providers) if (p.id.equals(id)) return p;
         return null;
     }
@@ -886,7 +933,7 @@ final class Store {
         return k;
     }
 
-    private Provider addBuiltInProvider(String engineId, String name, String base, String key,
+    private synchronized Provider addBuiltInProvider(String engineId, String name, String base, String key,
             Map<String,String> fields) throws Exception {
         String id = engineId == null ? "" : engineId.trim();
         if (id.isEmpty() || id.length() > 80 || !id.matches("[A-Za-z0-9._-]+"))
@@ -909,6 +956,7 @@ final class Store {
         putProvider(w, provider);
         w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
         w.commit(bytes);
+        provider.revision = nextProviderRevision();
         providers.add(provider);
         return provider;
     }
@@ -917,7 +965,7 @@ final class Store {
         return addBuiltInProvider(engineId, name, "", key, fields);
     }
 
-    Provider addCustomProvider(String base, String key) throws Exception {
+    synchronized Provider addCustomProvider(String base, String key) throws Exception {
         String b = normalizeBase(base);
         String k = cleanKey(key);
         Provider provider = new Provider(UUID.randomUUID().toString(), Provider.CUSTOM, b, k);
@@ -928,6 +976,7 @@ final class Store {
         putProvider(w, provider);
         w.put("provider_ids", joinProviderIds(providers).isEmpty() ? provider.id : joinProviderIds(providers) + "," + provider.id);
         w.commit(bytes);
+        provider.revision = nextProviderRevision();
         providers.add(provider);
         return provider;
     }
@@ -940,7 +989,7 @@ final class Store {
         return addCustomProvider(base, key);
     }
 
-    void updateProvider(String id, String name, String base, String key, Map<String,String> fields) throws Exception {
+    synchronized void updateProvider(String id, String name, String base, String key, Map<String,String> fields) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         Provider staged;
@@ -959,7 +1008,9 @@ final class Store {
             staged.fields.putAll(ModelCatalog.normalizeFields(existing.engineId(), fields));
         }
         staged.keyError = false;
-        staged.authType = existing.authType == null || existing.authType.isEmpty() ? Provider.API_KEY : existing.authType;
+        staged.authType = Provider.API_KEY;
+        staged.credential = "";
+        staged.loginError = false;
         Write w = new Write();
         putProvider(w, staged);
         w.commit(bytes);
@@ -967,18 +1018,177 @@ final class Store {
         existing.base = staged.base;
         existing.key = staged.key;
         existing.keyError = false;
+        existing.authType = staged.authType;
+        existing.credential = "";
+        existing.loginError = false;
         existing.fields.clear();
         existing.fields.putAll(staged.fields);
+        existing.revision = nextProviderRevision();
     }
 
-    void updateProvider(String id, String preset, String base, String key) throws Exception {
+    synchronized void updateProvider(String id, String preset, String base, String key) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         if (existing.custom()) updateProvider(id, Provider.CUSTOM, base, key, Collections.<String,String>emptyMap());
         else updateProvider(id, existing.name, base == null || base.trim().isEmpty() ? existing.base : base, key, existing.fields);
     }
 
-    void removeProvider(String id) {
+    // Snapshot used to abandon an in-flight login if the provider changed meanwhile.
+    static final class LoginSnapshot {
+        final boolean exists;
+        final String authType, credential, key, preset;
+        final long revision;
+        LoginSnapshot(boolean exists, String authType, String credential, String key, String preset, long revision) {
+            this.exists = exists; this.authType = authType == null ? "" : authType;
+            this.credential = credential == null ? "" : credential;
+            this.key = key == null ? "" : key; this.preset = preset == null ? "" : preset;
+            this.revision = revision;
+        }
+    }
+
+    synchronized LoginSnapshot loginSnapshot(String id) {
+        Provider p = findProvider(id);
+        return p == null ? new LoginSnapshot(false, "", "", "", "", -1)
+            : new LoginSnapshot(true, p.authType, p.credential, p.key, p.preset, p.revision);
+    }
+
+    // Commits a login credential only after the login succeeded, replacing any saved API key
+    // atomically. Returns false (and writes nothing) when the provider changed while login ran.
+    synchronized boolean commitLoginCredential(String id, String engineId, String name,
+            LoginSnapshot expected, String credentialJson) throws Exception {
+        AuthCredential parsed = AuthCredential.parse(credentialJson);
+        String providerId = id == null ? "" : id.trim();
+        if (providerId.isEmpty() || providerId.length() > 80 || !providerId.matches("[A-Za-z0-9._-]+")
+            || Provider.CUSTOM.equals(providerId))
+            throw new IllegalArgumentException("Unknown provider.");
+        Provider existing = findProvider(providerId);
+        boolean exists = existing != null;
+        if (expected != null) {
+            if (exists != expected.exists) return false;
+            if (exists && expected.revision != existing.revision) return false;
+        }
+        if (existing != null && existing.custom())
+            throw new IllegalArgumentException("Custom providers do not support sign-in.");
+        String display = existing != null ? existing.name : (name == null || name.trim().isEmpty() ? providerId : name.trim());
+        if (display == null || display.length() > 120 || display.indexOf('\n') >= 0 || display.indexOf('\r') >= 0)
+            throw new IllegalArgumentException("Enter a shorter provider name.");
+        Provider staged;
+        if (existing == null) {
+            String preset = engineId == null || engineId.trim().isEmpty() ? providerId : engineId.trim();
+            staged = new Provider(providerId, preset, "", "");
+            staged.name = display;
+        } else {
+            staged = new Provider(existing.id, existing.preset, existing.base, "");
+            staged.name = existing.name;
+            staged.fields.putAll(existing.fields);
+        }
+        staged.authType = Provider.OAUTH;
+        staged.credential = parsed.raw;
+        staged.key = "";
+        staged.keyError = false;
+        staged.loginError = false;
+        Write w = new Write();
+        putProvider(w, staged);
+        if (existing == null) {
+            String ids = joinProviderIds(providers);
+            w.put("provider_ids", ids.isEmpty() ? staged.id : ids + "," + staged.id);
+        }
+        w.commit(bytes);
+        if (existing == null) {
+            staged.revision = nextProviderRevision();
+            providers.add(staged);
+        } else {
+            existing.preset = staged.preset;
+            existing.name = staged.name;
+            existing.base = staged.base;
+            existing.key = "";
+            existing.keyError = false;
+            existing.authType = Provider.OAUTH;
+            existing.credential = parsed.raw;
+            existing.loginError = false;
+            existing.fields.clear();
+            existing.fields.putAll(staged.fields);
+            existing.revision = nextProviderRevision();
+        }
+        return true;
+    }
+
+    // Replaces a rotated credential only if it is still the one that was refreshed.
+    synchronized boolean commitRefreshedCredential(String id, String oldCredential, String newCredentialJson) throws Exception {
+        AuthCredential parsed = AuthCredential.parse(newCredentialJson);
+        Provider existing = findProvider(id);
+        if (existing == null || !existing.isOAuth()) return false;
+        String old = oldCredential == null ? "" : oldCredential;
+        if (!old.equals(existing.credential == null ? "" : existing.credential)) return false;
+        Provider staged = new Provider(existing.id, existing.preset, existing.base, "");
+        staged.name = existing.name;
+        staged.fields.putAll(existing.fields);
+        staged.authType = Provider.OAUTH;
+        staged.credential = parsed.raw;
+        staged.key = "";
+        staged.keyError = false;
+        staged.loginError = false;
+        Write w = new Write();
+        putProvider(w, staged);
+        w.commit(bytes);
+        existing.key = "";
+        existing.keyError = false;
+        existing.authType = Provider.OAUTH;
+        existing.credential = parsed.raw;
+        existing.loginError = false;
+        return true;
+    }
+
+    // A rejected refresh leaves the provider entry needing sign-in; only a new login restores it.
+    synchronized boolean rejectLoginCredential(String id, String expectedCredential) {
+        Provider existing = findProvider(id);
+        if (existing == null || !existing.isOAuth()) return false;
+        String expected = expectedCredential == null ? "" : expectedCredential;
+        if (!expected.equals(existing.credential == null ? "" : existing.credential)) return false;
+        Provider staged = new Provider(existing.id, existing.preset, existing.base, "");
+        staged.name = existing.name;
+        staged.fields.putAll(existing.fields);
+        staged.authType = Provider.OAUTH;
+        staged.credential = "";
+        staged.key = "";
+        staged.keyError = false;
+        staged.loginError = false;
+        Write w = new Write();
+        try { putProvider(w, staged); }
+        catch (Exception e) { throw new IllegalStateException("Could not save sign-in state.", e); }
+        w.commit(bytes);
+        existing.credential = "";
+        existing.key = "";
+        existing.keyError = false;
+        existing.loginError = false;
+        return true;
+    }
+
+    // Signing out removes only the credential; the provider entry and its profiles remain.
+    synchronized void signOutProvider(String id) {
+        Provider existing = findProvider(id);
+        if (existing == null) throw new IllegalArgumentException("Provider not found.");
+        Provider staged = new Provider(existing.id, existing.preset, existing.base, "");
+        staged.name = existing.name;
+        staged.fields.putAll(existing.fields);
+        staged.authType = Provider.OAUTH;
+        staged.credential = "";
+        staged.key = "";
+        staged.keyError = false;
+        staged.loginError = false;
+        Write w = new Write();
+        try { putProvider(w, staged); }
+        catch (Exception e) { throw new IllegalStateException("Could not save sign-in state.", e); }
+        w.commit(bytes);
+        existing.authType = Provider.OAUTH;
+        existing.credential = "";
+        existing.key = "";
+        existing.keyError = false;
+        existing.loginError = false;
+        existing.revision = nextProviderRevision();
+    }
+
+    synchronized void removeProvider(String id) {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
         for (Profile p : profiles)
@@ -2328,6 +2538,12 @@ final class Store {
     }
 
     // Reuses a saved key only for the same endpoint; a changed URL must not receive the old key.
+    static String loginReplacesKeyNote() {
+        return "Signing in replaces the saved API key only after sign-in succeeds.";
+    }
+    static String keyReplacesLoginNote() {
+        return "Saving an API key replaces the saved sign-in only after the key is saved.";
+    }
     static String keyForEdit(Provider existing, boolean custom, String typed, String base,
             Map<String,String> fields, boolean removeKey) {
         String k = typed == null ? "" : typed.trim();

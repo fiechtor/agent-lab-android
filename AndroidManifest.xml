@@ -67,6 +67,9 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps running agent sessions alive while the app is in the background or the screen is off, with an ongoing notification and a Stop action."/>
     </service>
     <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone|location"/>
+    <service android:name=".LoginService" android:exported="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a provider sign-in alive in the background while the owner completes sign-in in their browser."/>
+    </service>
     <service android:name=".TimedCommandService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Runs one scheduled home command at its time, retries an unreachable Home Assistant for up to two minutes, and posts its result."/>
     </service>

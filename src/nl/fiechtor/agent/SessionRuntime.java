@@ -32,7 +32,10 @@ final class SessionRuntime {
     String queuedPrompt;
     boolean queuedSpoken, lastRunSpoken, queuedRouteFallback, routeFallbackPromptPending;
     boolean lastRunFailed;
+    boolean lastRunSignIn;
     boolean configStale;
+    private boolean pendingSignIn;
+    private String pendingTokenError;
     private Engine.Config config;
     // MCP servers and skills this session started without. Kept apart so loading the history keeps them.
     private final ArrayList<String> mcpNotices = new ArrayList<>();
@@ -258,6 +261,9 @@ final class SessionRuntime {
         runNumber++;
         stopping = false;
         lastRunFailed = false;
+        lastRunSignIn = false;
+        pendingSignIn = false;
+        pendingTokenError = null;
         startMs = System.currentTimeMillis();
         status = SessionNotices.STATUS_WORKING;
         sendPromptToEngine(text, routeFallback);
@@ -479,8 +485,10 @@ final class SessionRuntime {
         final Store.Provider decisionProvider = store.decisionProvider();
         final String decisionModel = store.decisionModel;
         final String decisionBase = decisionProvider == null ? "" : decisionProvider.decisionBase();
-        if (decisionProvider == null || decisionProvider.keyError || !decisionProvider.decisionAllowed()
-                || decisionBase == null || decisionBase.isEmpty() || decisionProvider.key == null) {
+        if (decisionProvider == null || decisionProvider.keyError || decisionProvider.needsSignIn()
+                || !decisionProvider.decisionAllowed()
+                || decisionBase == null || decisionBase.isEmpty()
+                || (!decisionProvider.isOAuth() && decisionProvider.key == null)) {
             fallbackOnMain(req, "decision_provider_unavailable");
             return;
         }
@@ -492,22 +500,65 @@ final class SessionRuntime {
         final String extractionModel = store.extractionModel;
         final String extractionBase = extractionProvider == null ? "" : extractionProvider.decisionBase();
         final boolean hasExtraction = extractionProvider != null && !extractionProvider.keyError
+            && !extractionProvider.needsSignIn()
             && extractionProvider.decisionAllowed()
-            && extractionBase != null && !extractionBase.isEmpty() && extractionProvider.key != null
+            && extractionBase != null && !extractionBase.isEmpty()
+            && (extractionProvider.isOAuth() || extractionProvider.key != null)
             && extractionModel != null && !extractionModel.trim().isEmpty();
         final String decBase = decisionBase, decKey = decisionProvider.key;
+        final boolean decOAuth = decisionProvider.isOAuth();
+        final String decProviderId = decisionProvider.id, decEngine = decisionProvider.engineId();
+        final boolean decCustom = decisionProvider.custom();
         final String extBase = hasExtraction ? extractionBase : null;
         final String extKey = hasExtraction ? extractionProvider.key : null;
+        final boolean extOAuth = hasExtraction && extractionProvider.isOAuth();
+        final String extProviderId = hasExtraction ? extractionProvider.id : "";
+        final String extEngine = hasExtraction ? extractionProvider.engineId() : "";
+        final boolean extCustom = hasExtraction && extractionProvider.custom();
         final String serverUrl = server.url;
         final LinkedHashMap<String,String> serverHeaders = new LinkedHashMap<>(server.headers);
-        new Thread(() -> runRoute(req, serverUrl, serverHeaders, decBase, decKey, decisionModel.trim(),
-            extBase, extKey, hasExtraction ? extractionModel.trim() : null), "route-command").start();
+        new Thread(() -> runRoute(req, serverUrl, serverHeaders,
+            decOAuth, decProviderId, decEngine, decCustom, decBase, decKey, decisionModel.trim(),
+            extOAuth, extProviderId, extEngine, extCustom, extBase, extKey, hasExtraction ? extractionModel.trim() : null), "route-command").start();
     }
 
     private void runRoute(RoutedRequest req, String serverUrl,
-            LinkedHashMap<String,String> headers, String decBase, String decKey, String decModel,
-            String extBase, String extKey, String extModel) {
+            LinkedHashMap<String,String> headers,
+            boolean decOAuth, String decProviderId, String decEngine, boolean decCustom,
+            String decBaseIn, String decKeyIn, String decModel,
+            boolean extOAuth, String extProviderId, String extEngine, boolean extCustom,
+            String extBaseIn, String extKeyIn, String extModel) {
         try {
+            String resolvedDecKey = decKeyIn, resolvedDecBase = decBaseIn;
+            if (decOAuth) {
+                try {
+                    resolvedDecKey = manager.auth.accessToken(decProviderId);
+                    resolvedDecBase = ModelCatalog.decisionBaseFor(decEngine, decCustom, decBaseIn, resolvedDecKey);
+                } catch (AuthManager.AuthError e) {
+                    fallbackFromWorker(req, "decision_provider_unavailable");
+                    return;
+                }
+                if (resolvedDecBase == null || resolvedDecBase.isEmpty()) {
+                    fallbackFromWorker(req, "decision_provider_unavailable");
+                    return;
+                }
+            }
+            String resolvedExtKey = extKeyIn, resolvedExtBase = extBaseIn;
+            if (extOAuth) {
+                try {
+                    resolvedExtKey = manager.auth.accessToken(extProviderId);
+                    resolvedExtBase = ModelCatalog.decisionBaseFor(extEngine, extCustom, extBaseIn, resolvedExtKey);
+                } catch (AuthManager.AuthError e) {
+                    resolvedExtBase = null;
+                    resolvedExtKey = null;
+                }
+                if (resolvedExtBase == null || resolvedExtBase.isEmpty()) {
+                    resolvedExtBase = null;
+                    resolvedExtKey = null;
+                }
+            }
+            final String decBase = resolvedDecBase, decKey = resolvedDecKey;
+            final String extBase = resolvedExtBase, extKey = resolvedExtKey;
             final long routeDeadline = System.currentTimeMillis() + ROUTE_TOTAL_BUDGET_MS;
             Routing.LiveContextRead read = Routing.readLiveContext(
                 (timeoutMs, totalMs) -> McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
@@ -1581,6 +1632,18 @@ final class SessionRuntime {
                 if (message != null && "user".equals(message.optString("role"))) routeFallbackPromptPending = false;
             }
         }
+        if ("message_end".equals(type)) {
+            JSONObject msg = e.optJSONObject("message");
+            if (msg != null && "assistant".equals(msg.optString("role"))
+                    && !msg.optString("errorMessage", "").isEmpty()) {
+                if (pendingSignIn) {
+                    try { msg.put("errorMessage", AuthManager.SIGN_IN_AGAIN); } catch (JSONException ignored) {}
+                    lastRunSignIn = true;
+                } else if (pendingTokenError != null && !pendingTokenError.isEmpty()) {
+                    try { msg.put("errorMessage", pendingTokenError); } catch (JSONException ignored) {}
+                }
+            }
+        }
         boolean changed = chat.event((Map<?,?>) plain(e));
         if ("message_update".equals(type)) {
             if (changed) manager.notifyDelta(this);
@@ -1640,6 +1703,51 @@ final class SessionRuntime {
             List<String> problems = McpServers.startupProblems(e.optString("message"));
             for (String problem : problems) addMcpNotice(redact(problem));
             if (!problems.isEmpty()) manager.notifyRuntime(this);
+            return;
+        }
+        if ("input".equals(method) && AuthProtocol.TOKEN_TAG.equals(e.optString("title"))) {
+            final String requestId = e.optString("id");
+            if (config == null || !config.oauth) {
+                if (engine != null) engine.cancelExtension(requestId);
+                return;
+            }
+            final String requested = e.optString("placeholder", "");
+            final String providerId = Engine.providerId(config);
+            final int run = runNumber;
+            final boolean runActive = running && !stopping;
+            new Thread(() -> {
+                String answer;
+                int errKind = 0;
+                String errMessage = null;
+                try {
+                    answer = manager.auth == null
+                        ? failToken()
+                        : manager.auth.sessionToken(providerId, requested);
+                } catch (AuthManager.AuthError ex) {
+                    errKind = ex.kind;
+                    errMessage = ex.getMessage();
+                    answer = ex.kind == AuthManager.KIND_SIGN_IN
+                        ? AuthProtocol.TOKEN_SIGN_IN
+                        : AuthProtocol.TOKEN_RETRY_PREFIX + (errMessage == null ? "" : errMessage);
+                } catch (RuntimeException ex) {
+                    errKind = AuthManager.KIND_RETRY;
+                    errMessage = "Could not refresh sign-in. Try again.";
+                    answer = AuthProtocol.TOKEN_RETRY_PREFIX + errMessage;
+                }
+                final String reply = answer;
+                final int kind = errKind;
+                final String failure = errMessage;
+                manager.main.post(() -> {
+                    if (closed) return;
+                    if (kind != 0) {
+                        if (kind == AuthManager.KIND_SIGN_IN) pendingSignIn = true;
+                        else pendingTokenError = failure;
+                        if (runActive && run == runNumber && kind == AuthManager.KIND_SIGN_IN)
+                            lastRunSignIn = true;
+                    }
+                    if (engine != null) engine.respondExtension(requestId, reply);
+                });
+            }, "session-token").start();
             return;
         }
         boolean phone = PhoneTools.CALL_TAG.equals(e.optString("title"));
@@ -2057,6 +2165,10 @@ final class SessionRuntime {
                 if (!closed && engine != null) engine.respondExtension(extensionId, value);
             });
         }, "session-tool").start();
+    }
+
+    private static String failToken() throws AuthManager.AuthError {
+        throw new AuthManager.AuthError(AuthManager.KIND_SIGN_IN, AuthManager.SIGN_IN_AGAIN);
     }
 
     private static Object plain(Object value) {

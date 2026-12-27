@@ -35,6 +35,8 @@ final class SessionManager {
     Context app;
     Store store;
     boolean storeLoaded;
+    AuthManager auth;
+    LoginFlow loginFlow;
     TimedCommands timed;
     SkillLibrary skills;
     ExtensionLibrary extensions;
@@ -106,6 +108,7 @@ final class SessionManager {
             skills = new SkillLibrary(this.store, new File(app.getFilesDir(), "skills"));
             extensions = new ExtensionLibrary(this.store, new File(app.getFilesDir(), "extensions"));
         }
+        initAuth(context);
         syncApprovals();
     }
 
@@ -158,8 +161,28 @@ final class SessionManager {
         storeLoaded = true;
         skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
         extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+        initAuth(context);
         syncApprovals();
         return true;
+    }
+
+    private void initAuth(Context context) {
+        final Context appContext = context.getApplicationContext();
+        if (auth == null)
+            auth = new AuthManager(store, new AuthManager.Refresher() {
+                public AuthManager.Result refresh(String providerId, String credentialJson) {
+                    return AuthEngine.refreshBlocking(appContext, providerId, credentialJson);
+                }
+            }, null);
+        else auth.setStore(store);
+        AuthEngine.cleanupStale(appContext);
+        if (loginFlow == null) loginFlow = new LoginFlow(appContext, auth);
+        else loginFlow.setAuth(auth);
+        loginFlow.setCredentialChanged(new LoginFlow.CredentialChanged() {
+            public void providerChanged(final String providerId) {
+                main.post(() -> applyProviderChange(providerId, null));
+            }
+        });
     }
 
     boolean canScheduleExactAlarms() {
@@ -464,11 +487,13 @@ final class SessionManager {
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession, boolean noSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
-        if (provider == null || provider.keyError || profile.model == null || profile.model.isEmpty()) return null;
+        if (provider == null || provider.keyError || provider.needsSignIn()
+                || profile.model == null || profile.model.isEmpty()) return null;
         Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
         config.noSession = noSession;
+        config.oauth = provider.isOAuth();
         config.providerFields.putAll(provider.fields);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
         if (EngineFiles.profileAssetsAllowed(noSession)) {
@@ -495,7 +520,8 @@ final class SessionManager {
         Store.Profile profile = store.findProfile(profileId);
         if (profile == null) return false;
         Store.Provider provider = store.providerFor(profile);
-        return provider != null && !provider.keyError && profile.model != null && !profile.model.isEmpty();
+        return provider != null && !provider.keyError && !provider.needsSignIn()
+            && profile.model != null && !profile.model.isEmpty();
     }
 
     private static String sessionKey(String profileId, String sessionPath) {
@@ -985,6 +1011,25 @@ final class SessionManager {
         ArrayList<SessionRuntime> idle = new ArrayList<>();
         for (SessionRuntime r : runtimes.values()) {
             if (!profileId.equals(r.profileId)) continue;
+            if (r.isActive()) r.configStale = true;
+            else idle.add(r);
+        }
+        if (!idle.isEmpty()) removeRuntimes(idle, false, true, after);
+        else if (after != null) main.post(after);
+    }
+
+    // A saved login, sign-out or new key affects every profile on that provider: idle sessions
+    // are closed and restarted on the next open, and a running/queued reply finishes on the old
+    // engine but is not kept afterwards.
+    void applyProviderChange(String providerId, final Runnable after) {
+        if (providerId == null || providerId.isEmpty() || store == null) {
+            if (after != null) main.post(after);
+            return;
+        }
+        ArrayList<SessionRuntime> idle = new ArrayList<>();
+        for (SessionRuntime r : runtimes.values()) {
+            Store.Profile profile = store.findProfile(r.profileId);
+            if (profile == null || !providerId.equals(profile.providerId)) continue;
             if (r.isActive()) r.configStale = true;
             else idle.add(r);
         }
