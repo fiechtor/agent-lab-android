@@ -459,6 +459,12 @@ public class BuilderTest {
             change("set_grant", "profile", work.id, "tool", "bash", "level", "allow")));
         check(Proposals.risk(bashAsk.changes.get(0), store).contains("trusted"), "bash grant warns shell is trusted");
         check(Proposals.risk(bashAllow.changes.get(0), store).contains("trusted"), "bash Allow warns shell is trusted");
+        store.setGrant(work.id, "write", "ask");
+        store.addRule(work.id, "write", Collections.singletonMap("path", "\"a.txt\""));
+        store.setGrant(work.id, "write", "off");
+        Proposals.Proposal thaw = Proposals.create(store, "Write again", Arrays.<Object>asList(
+            change("set_grant", "profile", work.id, "tool", "write", "level", "ask")));
+        check(Proposals.risk(thaw.changes.get(0), store).contains("saved rules"), "Ask warns that frozen rules work again");
     }
 
     static LinkedHashSet<Integer> setWithout(LinkedHashSet<Integer> source, int skip) {
