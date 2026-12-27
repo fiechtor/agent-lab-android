@@ -850,7 +850,7 @@ public class MainActivity extends Activity {
         send=button("Send ↑",true,this::sendPrompt);marginLeft(input,send,8);
         stop=button("Stop",false,this::stopCurrent);marginLeft(input,stop,8);
         bottom.addView(input);space(bottom,6);
-        SlashUi.attach(this,bottom,bottom.indexOfChild(input),composer,()->runtime==null?null:runtime.slashCommands());
+        slashRefresh=SlashUi.attach(this,bottom,bottom.indexOfChild(input),composer,()->runtime==null?null:runtime.slashCommands());
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
         root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
         if(voice!=null)voice.onRuntimeChanged();
@@ -905,8 +905,10 @@ public class MainActivity extends Activity {
         LinearLayout card=column();pad(card,16,16);card.setBackground(shape(PANEL,LINE,14));card.addView(text("Tools are granted per profile",16,GREEN,true));space(card,6);card.addView(text("Open a profile to switch on its tool areas. Reading defaults to Allow; changes default to Ask.",14,MUTED,false));chatList.addView(card);
         if(runtime==null){space(chatList,16);chatList.addView(button("Configure inference →",true,this::showSettings));}
     }
+    private Runnable slashRefresh;
     private void updateControls(){
         if(settings||send==null)return;
+        if(slashRefresh!=null)slashRefresh.run();
         boolean active=runtime!=null&&(runtime.running||runtime.queued);
         send.setVisibility(active?View.GONE:View.VISIBLE);stop.setVisibility(active?View.VISIBLE:View.GONE);
         send.setAlpha(runtime!=null&&runtime.ready?1f:.5f);

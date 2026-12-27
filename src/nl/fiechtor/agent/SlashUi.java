@@ -7,6 +7,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -16,7 +17,8 @@ final class SlashUi {
 
     private SlashUi() {}
 
-    static void attach(MainActivity app, LinearLayout parent, int index, EditText composer,
+    // Returns what to run when the session's commands may have changed.
+    static Runnable attach(MainActivity app, LinearLayout parent, int index, EditText composer,
             Supplier<List<Slash.Command>> commands) {
         final LinearLayout list = app.column();
         final ScrollView scroll = new ScrollView(app) {
@@ -29,8 +31,16 @@ final class SlashUi {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = app.dp(6);
         parent.addView(scroll, index, params);
+        scroll.setVisibility(View.GONE);
+        final ArrayList<String> shown = new ArrayList<>();
         Runnable show = () -> {
             List<Slash.Command> found = Slash.matches(composer.getText().toString(), commands.get());
+            ArrayList<String> names = new ArrayList<>();
+            for (Slash.Command command : found) names.add(command.name);
+            // Session updates arrive while a row is being tapped; rows stay unless the list changes.
+            if (names.equals(shown)) return;
+            shown.clear();
+            shown.addAll(names);
             list.removeAllViews();
             for (Slash.Command command : found) {
                 LinearLayout row = app.column();
@@ -54,5 +64,6 @@ final class SlashUi {
             public void afterTextChanged(Editable s) { show.run(); }
         });
         show.run();
+        return show;
     }
 }
