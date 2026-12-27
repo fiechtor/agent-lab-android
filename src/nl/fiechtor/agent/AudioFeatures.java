@@ -43,10 +43,16 @@ final class AudioFeatures {
         if(end-start<1600)return null;
         return new int[]{start,end};
     }
-    /** Active speech duration in ms, excluding the 80 ms boundary padding. */
+    /** Active speech in ms: the sum of the active 20 ms frames, not the span between them. */
     static int activeDurationMs(short[] pcm){
-        int[] bounds=activeBounds(pcm);if(bounds==null)return 0;
-        return Math.max(0,Math.round((bounds[1]-bounds[0])*1000f/SAMPLE_RATE)-160);
+        if(activeBounds(pcm)==null)return 0;
+        int active=0;
+        for(int off=0;off<pcm.length;off+=ENERGY){
+            int n=Math.min(ENERGY,pcm.length-off);double sum=0;
+            for(int i=0;i<n;i++){double x=pcm[off+i]/32768.0;sum+=x*x;}
+            if(Math.sqrt(sum/n)>=SPEECH_FLOOR)active+=n;
+        }
+        return active*1000/SAMPLE_RATE;
     }
     /** 12 mean-normalized MFCCs at 10 ms hop for the active part of a 16 kHz mono clip. */
     static float[][] mfcc(short[] pcm){

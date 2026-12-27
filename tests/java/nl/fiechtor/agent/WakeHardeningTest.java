@@ -145,9 +145,8 @@ public class WakeHardeningTest {
         List<SpeakerSegments.Segment> quietSegments = SpeakerSegments.segments(quiet);
         equal(1, quietSegments.size(), "quiet speech above the absolute floor is segmented");
         equal(1000, quietSegments.get(0).speechMs, "quiet segment speech duration");
-        check(SpeakerSegments.enoughCommandSpeech(quiet), "1000 ms quiet command has enough speech");
-        short[] tooShort = Arrays.copyOf(quiet, AudioFeatures.SAMPLE_RATE * 400 / 1000);
-        check(!SpeakerSegments.enoughCommandSpeech(tooShort), "400 ms command is too little speech");
+        equal(1000, AudioFeatures.activeDurationMs(quiet), "quiet active speech");
+        equal(400, AudioFeatures.activeDurationMs(pcm(200, 800, 200, 0, 0)), "active speech leaves out the pause between");
 
         short[] loudThenQuiet = new short[AudioFeatures.SAMPLE_RATE];
         for (int i = 0; i < 1600; i++) loudThenQuiet[i] = 16000;

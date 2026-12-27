@@ -2,8 +2,9 @@ package nl.fiechtor.agent;
 
 import java.util.*;
 
-// Energy-based speech segments for speaker verification. Every segment must verify; segments
-// with under 600 ms of speech merge with the nearest neighbour inside one command span.
+// Energy-based speech segments and keyword timing. Segments with under 600 ms of speech merge
+// with the nearest neighbour, which suits personalization templates and the Enrolled owner wake
+// check but would hide another voice in a command: those are checked by SpeakerCheck.
 // Only a low absolute floor is used so quiet speech is not skipped after a louder phrase.
 final class SpeakerSegments {
     static final int FRAME = AudioFeatures.SAMPLE_RATE / 50; // 20 ms
@@ -205,11 +206,6 @@ final class SpeakerSegments {
         if (boundaryAbs < 0) return Arrays.copyOf(recent, recent.length);
         long end = wakeEndSample(recent, historyEndSample, boundaryAbs);
         return Arrays.copyOf(recent, commandStart(recent, historyEndSample, end));
-    }
-
-    static boolean enoughCommandSpeech(short[] pcm) {
-        return pcm != null && pcm.length > 0
-            && AudioFeatures.activeDurationMs(pcm) >= SpeakerFacts.MIN_SPEECH_MS;
     }
 
     static boolean allMatch(short[] pcm, Matcher matcher) {

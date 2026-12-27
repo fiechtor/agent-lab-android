@@ -44,6 +44,13 @@ public class SpeakerProfileTest {
             mismatch = true;
         }
         check(mismatch, "dimension mismatch accepted");
+        List<float[]> two = samples.subList(0, 2);
+        check(SpeakerProfile.same(null, null), "no training is unchanged");
+        check(!SpeakerProfile.same(null, profile) && !SpeakerProfile.same(profile, null), "training added or reset is a change");
+        check(SpeakerProfile.same(profile, new SpeakerProfile(2, profile.threshold, samples, 99)), "the same samples read twice are unchanged");
+        check(!SpeakerProfile.same(new SpeakerProfile(2, profile.threshold, two, 1), profile), "one more sample is a change");
+        List<float[]> retrained = new ArrayList<>(two); retrained.add(new float[]{0.1f, 1f});
+        check(!SpeakerProfile.same(new SpeakerProfile(2, profile.threshold, retrained, 1), profile), "retraining with as many samples is a change");
         System.out.println("SpeakerProfileTest: " + checks + " checks passed.");
     }
 }

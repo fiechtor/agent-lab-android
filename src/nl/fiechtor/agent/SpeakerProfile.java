@@ -22,6 +22,13 @@ final class SpeakerProfile {
     }
     int count(){return samples.size();}
     boolean ready(){return samples.size()>=MIN_READY_SAMPLES;}
+    // Whether two reads of the stored profile are the same voice training.
+    static boolean same(SpeakerProfile a,SpeakerProfile b){
+        if(a==null||b==null)return a==b;
+        if(a.dim!=b.dim||a.threshold!=b.threshold||a.count()!=b.count())return false;
+        for(int i=0;i<a.count();i++)if(!Arrays.equals(a.samples.get(i),b.samples.get(i)))return false;
+        return true;
+    }
     static float[] normalize(float[] value){
         if(value==null)return null;
         double norm=0;for(float x:value)norm+=(double)x*x;norm=Math.sqrt(norm);
