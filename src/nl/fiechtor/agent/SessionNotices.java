@@ -52,6 +52,13 @@ final class SessionNotices {
         return "Reply failed · " + safe(profileName);
     }
 
+    static String signInTitle(String profileName) {
+        return "Sign in again · " + safe(profileName);
+    }
+
+    static String signInText() { return "Tap to sign in again and retry."; }
+    static String publicSignInText() { return "Sign in again"; }
+
     // The lock screen only sees this public version; the profile name and start stay hidden.
     static String publicTitle() { return "Agent Lab"; }
     static String publicText() { return "Reply finished"; }

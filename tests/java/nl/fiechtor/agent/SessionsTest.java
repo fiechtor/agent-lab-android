@@ -215,6 +215,10 @@ public class SessionsTest {
         check(SessionNotices.finishedTitle("Default").contains("Reply finished"), "finished title says finished");
         check(SessionNotices.finishedText(start).startsWith("Started "), "finished text includes the reply start");
         check(SessionNotices.failedTitle("Default").contains("Default"), "failed title names the profile");
+        check(SessionNotices.signInTitle("Default").contains("Default")
+            && SessionNotices.signInTitle("Default").contains("Sign in again"), "sign-in notification names the profile");
+        equal("Sign in again", SessionNotices.publicSignInText(), "public sign-in notice hides profile");
+        check(SessionNotices.signInText().contains("Tap"), "sign-in notice says to tap");
         check(!SessionNotices.publicTitle().contains("Default"), "public title hides the profile");
         check(!SessionNotices.publicText().contains("Reply finished ·"), "public text hides the full notice");
         check(SessionNotices.confirmTitle("Default").contains("Default"), "confirmation title names the profile");

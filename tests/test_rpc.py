@@ -1006,4 +1006,252 @@ export default function (pi) {
     assert run.returncode==0 and len(calls)==1,(run.stdout,run.stderr,calls)
     assert calls[0].get("reasoning")=={"effort":"none"},calls[0]
     print("PASS: a Custom models.json model counts as listed and keeps its off setting.")
+
+    # Provider OAuth: auth.js session mode asks the app for only the access token, sends it,
+    # and reports Sign in again when the app refuses the token request. auth.json stays empty.
+    import urllib.parse, urllib.request
+    sess_dir=path/"oauth-session"; sess_agent=sess_dir/"home/.pi/agent"; sess_work=sess_dir/"workspace"
+    sess_agent.mkdir(parents=True); sess_work.mkdir(parents=True)
+    (sess_agent/"models.json").write_text(json.dumps({"providers":{"openrouter":{"baseUrl":f"http://127.0.0.1:{server.server_port}/v1"}}}))
+    sess_env=dict(env,HOME=str(sess_dir/"home"),PI_CODING_AGENT_DIR=str(sess_agent),PI_OFFLINE="1",
+        AGENT_LAB_PROVIDER="openrouter",AGENT_LAB_AUTH="oauth",AGENT_LAB_SESSION="1")
+    sess_env.pop("AGENT_LAB_KEY",None); sess_env.pop("AGENT_LAB_THINKING",None)
+    auth_headers.clear()
+    proc=subprocess.Popen([str(executable),"--mode","rpc","--provider","openrouter","--model","openai/gpt-4.1-mini",
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+        "-e",str(root/"assets/auth.js")],cwd=str(sess_work),env=sess_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    sess_events=queue.Queue()
+    def collect_sess():
+        for l in proc.stdout:
+            try: sess_events.put(json.loads(l))
+            except ValueError: pass
+        sess_events.put(None)
+    threading.Thread(target=collect_sess,daemon=True).start()
+    sess_seen=[]; token_answers=["oauth-token-1","__agentlab_sign_in__"]; token_requests=[]
+    def until_sess(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=sess_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("engine stopped: "+proc.stderr.read())
+            sess_seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-token:v1":
+                token_requests.append(e.get("placeholder"))
+                answer=token_answers.pop(0) if token_answers else "oauth-token-1"
+                proc.stdin.write(json.dumps({"type":"extension_ui_response","id":e["id"],"value":answer})+"\n")
+                proc.stdin.flush()
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        proc.stdin.write(json.dumps({"id":"boot","type":"get_state"})+"\n"); proc.stdin.flush()
+        until_sess(lambda e:e.get("id")=="boot")
+        proc.stdin.write(json.dumps({"id":"p1","type":"prompt","message":"Say OK"})+"\n"); proc.stdin.flush()
+        until_sess(lambda e:e.get("type")=="agent_settled")
+        assert auth_headers[-1]=="Bearer oauth-token-1",auth_headers
+        assert token_requests and all(x=="openrouter" for x in token_requests),token_requests
+        auth_file=sess_agent/"auth.json"
+        assert not auth_file.exists() or auth_file.read_text().strip() in ("","{}"),auth_file.read_text()
+        proc.stdin.write(json.dumps({"id":"p2","type":"prompt","message":"Say OK again"})+"\n"); proc.stdin.flush()
+        until_sess(lambda e:e.get("type")=="agent_settled")
+        assert any(e.get("type")=="message_end" and e.get("message",{}).get("role")=="assistant"
+            and "Sign in again" in e.get("message",{}).get("errorMessage","") for e in sess_seen),sess_seen[-5:]
+        headers_before=len(auth_headers)
+        token_answers.append("__agentlab_retry__:The sign-in could not be refreshed. Try again.")
+        p3_start=len(sess_seen)
+        proc.stdin.write(json.dumps({"id":"p3","type":"prompt","message":"Say OK once more"})+"\n"); proc.stdin.flush()
+        until_sess(lambda e:e.get("type")=="agent_settled")
+        p3_errors=[e for e in sess_seen[p3_start:] if e.get("type")=="message_end"
+            and e.get("message",{}).get("role")=="assistant"
+            and "The sign-in could not be refreshed. Try again." in e.get("message",{}).get("errorMessage","")]
+        assert len(p3_errors)==1,p3_errors
+        assert len(auth_headers)==headers_before,("a refresh failure must not retry the provider",auth_headers)
+        print("PASS: auth extension asks the app for only an access token, stops with Sign in again when refused and reports a refresh failure once without retrying.")
+    finally: proc.terminate();proc.wait(timeout=10)
+
+    # Catalog mode: account model metadata filters the provider list without auth.json or refresh tokens.
+    cat_dir=path/"oauth-catalog"; cat_agent=cat_dir/"home/.pi/agent"; cat_work=cat_dir/"workspace"
+    cat_agent.mkdir(parents=True); cat_work.mkdir(parents=True)
+    cat_env=dict(env,HOME=str(cat_dir/"home"),PI_CODING_AGENT_DIR=str(cat_agent),PI_OFFLINE="1",
+        AGENT_LAB_PROVIDER="github-copilot",AGENT_LAB_AUTH="oauth-catalog")
+    cat_env.pop("AGENT_LAB_KEY",None); cat_env.pop("AGENT_LAB_THINKING",None)
+    proc=subprocess.Popen([str(executable),"--mode","rpc","--provider","github-copilot","--model","claude-sonnet-4.6",
+        "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+        "-e",str(root/"assets/auth.js")],cwd=str(cat_work),env=cat_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+    cat_events=queue.Queue()
+    def collect_cat():
+        for l in proc.stdout:
+            try: cat_events.put(json.loads(l))
+            except ValueError: pass
+        cat_events.put(None)
+    threading.Thread(target=collect_cat,daemon=True).start()
+    cat_seen=[]; catalog_ready={"value":False}
+    def until_cat(pred,timeout=45):
+        stop=time.monotonic()+timeout
+        while time.monotonic()<stop:
+            e=cat_events.get(timeout=max(.01,stop-time.monotonic()))
+            if e is None: raise RuntimeError("engine stopped: "+proc.stderr.read())
+            cat_seen.append(e)
+            if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-catalog:v1":
+                assert e.get("placeholder")=="github-copilot",e
+                payload={"type":"oauth","access":"catalog-access","refresh":"","expires":9007199254740991,
+                    "availableModelIds":["claude-sonnet-4.6"],"availableClassifierModelIds":["gpt-6-luna-decisions"]}
+                proc.stdin.write(json.dumps({"type":"extension_ui_response","id":e["id"],"value":json.dumps(payload)})+"\n")
+                proc.stdin.flush()
+            if e.get("type")=="extension_ui_request" and e.get("method")=="notify" and e.get("message")=="agentlab-catalog:ready":
+                catalog_ready["value"]=True
+            if pred(e): return e
+        raise RuntimeError("timed out")
+    try:
+        proc.stdin.write(json.dumps({"id":"boot","type":"get_state"})+"\n"); proc.stdin.flush()
+        until_cat(lambda e:e.get("id")=="boot")
+        if not catalog_ready["value"]:
+            until_cat(lambda e:catalog_ready["value"])
+        proc.stdin.write(json.dumps({"id":"providers","type":"get_providers"})+"\n")
+        proc.stdin.write(json.dumps({"id":"models","type":"get_available_models"})+"\n"); proc.stdin.flush()
+        got={}
+        while "providers" not in got or "models" not in got:
+            e=until_cat(lambda e:e.get("id") in ("providers","models"))
+            got[e["id"]]=e["data"]
+        prov=got["providers"]["providers"]
+        gh=[x for x in prov if x["id"]=="github-copilot"][0]
+        assert gh.get("configured") is True,gh
+        assert "claude-sonnet-4.6" in gh.get("available",[]) and "claude-opus-4.8" not in gh.get("available",[]),gh.get("available")
+        models_resp=got["models"]["models"]
+        gh_models=[m["id"] for m in models_resp if m.get("provider")=="github-copilot"]
+        assert "claude-sonnet-4.6" in gh_models and "claude-opus-4.8" not in gh_models,gh_models
+        auth_file=cat_agent/"auth.json"
+        assert not auth_file.exists() or auth_file.read_text().strip() in ("","{}"),auth_file.read_text()
+        print("PASS: logged-in catalog mode filters Copilot models by account metadata without auth.json.")
+    finally: proc.terminate();proc.wait(timeout=10)
+
+    # loginauth.js runs Pi's own login/refresh against a local fake OAuth server. The fetch fixture
+    # is only for the test; the app's login/refresh engines load loginauth.js alone.
+    oauth_state={"reject":False,"status":0,"long_reject":False,"keys_error":False}
+    class OAuthFake(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*a): pass
+        def send_json(self,obj,status=200):
+            data=json.dumps(obj).encode(); self.send_response(status)
+            self.send_header("Content-Type","application/json"); self.send_header("Content-Length",str(len(data)))
+            self.end_headers(); self.wfile.write(data)
+        def do_POST(self):
+            n=int(self.headers.get("Content-Length","0")); self.rfile.read(n)
+            if self.path=="/keys":
+                if oauth_state["keys_error"]:
+                    self.send_json({"error":("part "*80)+"END"},500); return
+                self.send_json({"key":"fake-openrouter-key"})
+            else: self.send_json({"error":"not found"},404)
+        def do_GET(self):
+            if self.path=="/copilot_internal/v2/token":
+                if oauth_state["status"]:
+                    status=int(oauth_state["status"])
+                    self.send_json({"message":"rate limit exceeded" if status==403 else "temporary failure"},status); return
+                if oauth_state["long_reject"]:
+                    self.send_json({"error":("x"*300)+" invalid_grant"},400); return
+                if oauth_state["reject"]: self.send_json({"error":"invalid_grant"},400); return
+                tok="tid=fake;exp=%d;proxy-ep=proxy.individual.githubcopilot.com;" % (int(time.time())+3600)
+                self.send_json({"token":tok,"expires_at":int(time.time())+3600,"refresh_in":1800,"sku":"copilot"})
+            elif self.path.startswith("/models"):
+                self.send_json({"data":[{"id":"claude-sonnet-4.6","type":"chat","model_picker_enabled":True,
+                    "policy":{"state":"enabled"},"capabilities":{"type":"chat","supports":{"tool_calls":True}}}]})
+            else: self.send_json({"error":"not found"},404)
+    oauth_fake=http.server.ThreadingHTTPServer(("127.0.0.1",0),OAuthFake)
+    threading.Thread(target=oauth_fake.serve_forever,daemon=True).start()
+    fixture=(path/"oauth-fixture.js")
+    fixture.write_text("export default function(){}\nconst base='http://127.0.0.1:%d';\nconst orig=globalThis.fetch.bind(globalThis);\n"
+        "const map=(u)=>u==='https://openrouter.ai/api/v1/auth/keys'?base+'/keys':"
+        "u==='https://github.com/login/device/code'?base+'/device/code':"
+        "u==='https://github.com/login/oauth/access_token'?base+'/oauth/access_token':"
+        "u==='https://api.github.com/copilot_internal/v2/token'?base+'/copilot_internal/v2/token':"
+        "u.startsWith('https://api.individual.githubcopilot.com/')?base+u.slice('https://api.individual.githubcopilot.com'.length):null;\n"
+        "globalThis.fetch=async(input,init)=>{if(process.env.PROOF_NETWORK_FAIL==='1')throw new TypeError('fetch failed');"
+        "let u=String(input);const m=map(u);if(m)u=m;if(u.startsWith('http://127.0.0.1'))return orig(u,init);throw new TypeError('blocked '+String(input));};\n"
+        % oauth_fake.server_port)
+    def run_loginauth(action,provider,extra=None,credential=None,timeout=30):
+        d=path/("login-"+action); agent=d/"home/.pi/agent"; work=d/"workspace"
+        agent.mkdir(parents=True,exist_ok=True); work.mkdir(parents=True,exist_ok=True)
+        e=dict(env,HOME=str(d/"home"),PI_CODING_AGENT_DIR=str(agent),PI_OFFLINE="1",
+            AGENT_LAB_AUTH_ACTION=action,AGENT_LAB_PROVIDER=provider,
+            AGENT_LAB_DEVICE_ID="00000000-0000-4000-8000-000000000001")
+        e.pop("AGENT_LAB_KEY",None); e.pop("AGENT_LAB_THINKING",None)
+        if extra: e.update(extra)
+        p=subprocess.Popen([str(executable),"--mode","rpc","--no-session",
+            "--no-extensions","--no-skills","--no-prompt-templates","--no-context-files",
+            "--no-tools","--no-mcp","-e",str(root/"assets/loginauth.js"),"-e",str(fixture),
+            "--provider",provider,"--model","test-model"],cwd=str(work),env=e,
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+        lines=queue.Queue()
+        def rd():
+            for l in p.stdout: lines.put(l)
+            lines.put(None)
+        threading.Thread(target=rd,daemon=True).start()
+        p.stdin.write(json.dumps({"id":"boot","type":"get_state"})+"\n"); p.stdin.flush()
+        def hit_callback(url):
+            time.sleep(0.1)
+            try: urllib.request.urlopen(url).read()
+            except Exception: pass
+        events=[]; result=None; error=None; end=time.monotonic()+timeout
+        while time.monotonic()<end:
+            try: line=lines.get(timeout=max(.01,end-time.monotonic()))
+            except queue.Empty: break
+            if line is None: break
+            try: ev=json.loads(line)
+            except ValueError: continue
+            if ev.get("type")=="extension_ui_request":
+                m=ev.get("method")
+                if m=="notify":
+                    msg=ev.get("message","")
+                    if msg.startswith("agentlab-auth:event:v1:"):
+                        payload=json.loads(msg[len("agentlab-auth:event:v1:"):]); events.append(payload)
+                        if payload.get("type")=="auth_url":
+                            q=urllib.parse.parse_qs(urllib.parse.urlparse(payload["url"]).query)
+                            cb=q["callback_url"][0]
+                            threading.Thread(target=lambda: hit_callback(cb+"?code=abc"),daemon=True).start()
+                    elif msg.startswith("agentlab-auth:result:v1:"):
+                        result=json.loads(msg[len("agentlab-auth:result:v1:"):]); break
+                    elif msg.startswith("agentlab-auth:error:v1:"):
+                        error=json.loads(msg[len("agentlab-auth:error:v1:"):]); break
+                elif m=="input" and ev.get("title")=="agentlab-auth:credential:v1":
+                    p.stdin.write(json.dumps({"type":"extension_ui_response","id":ev["id"],"value":credential or ""})+"\n"); p.stdin.flush()
+        p.terminate()
+        try: out,err=p.communicate(timeout=5)
+        except subprocess.TimeoutExpired: p.kill(); out,err=p.communicate()
+        auth_file=agent/"auth.json"
+        auth_text=auth_file.read_text() if auth_file.exists() else ""
+        assert auth_text.strip() in ("","{}"),auth_text
+        return events,result,error,err
+    try:
+        events,result,error,err=run_loginauth("login","openrouter")
+        assert result and result.get("access")=="fake-openrouter-key",(events,result,error,err)
+        assert any(e.get("type")=="auth_url" for e in events),events
+        assert "fake-openrouter-key" not in err,err
+        oauth_state["keys_error"]=True
+        events,result,error,err=run_loginauth("login","openrouter")
+        oauth_state["keys_error"]=False
+        assert result is None and error and error.get("kind")=="login" and len(error.get("message",""))>240 \
+            and error.get("message","").rstrip().endswith("END"),(error,result,err)
+        print("PASS: loginauth.js runs Pi's OpenRouter loopback login, keeps the full redacted failure reason, returns the credential in memory and writes no auth.json secret.")
+        cred=json.dumps({"type":"oauth","access":"old-copilot","refresh":"gho_fake","expires":1})
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert result and result.get("access","").startswith("tid=fake;"),(result,error,err)
+        assert "gho_fake" not in err,(err,)
+        oauth_state["reject"]=True
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
+        oauth_state["reject"]=False
+        oauth_state["long_reject"]=True
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
+        oauth_state["long_reject"]=False
+        for code in (403,404):
+            oauth_state["status"]=code
+            events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+            assert error and error.get("kind")=="retryable" and error.get("message")!="Sign in again",(code,error,result,err)
+        oauth_state["status"]=401
+        events,result,error,err=run_loginauth("refresh","github-copilot",credential=cred)
+        assert error and error.get("kind")=="rejected" and error.get("message")=="Sign in again",(error,result,err)
+        oauth_state["status"]=0
+        events,result,error,err=run_loginauth("refresh","github-copilot",{"PROOF_NETWORK_FAIL":"1"},credential=cred)
+        assert error and error.get("kind")=="retryable" and "gho_fake" not in json.dumps(error),(error,)
+        print("PASS: loginauth.js refresh returns rotated credentials, classifies invalid_grant/401 as rejected, 403/404/network failures as retryable and classifies raw error text before redaction.")
+    finally: oauth_fake.shutdown()
+
 server.shutdown()

@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     final RoutingUi routingUi=new RoutingUi(this);
     final ExtensionsUi extensionsUi=new ExtensionsUi(this);
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
+    final AuthUi authUi=new AuthUi(this);
     private LinearLayout root,chatList,bannerRow;
     private ScrollView scroll;
     private TextView status,modelLabel,send,stop,bannerLabel;
@@ -57,7 +58,10 @@ public class MainActivity extends Activity {
     interface ModelPick { void picked(String modelId, List<String> thinkingLevels); }
     interface ModelsLoaded { void done(List<ModelCatalog.Model> models, String error); }
     private List<ModelCatalog.Provider> engineProviderList;
-    private final HashMap<String,List<ModelCatalog.Model>> modelCache = new HashMap<>();
+    private boolean loadingEngineProviders;
+    private String providerLoadError;
+    private final ArrayList<Runnable> providerWaiters=new ArrayList<>();
+    final HashMap<String,List<ModelCatalog.Model>> modelCache = new HashMap<>();
     private Engine catalogEngine;
     private SessionRuntime bannerRuntime;
     private Quarantine quarantine;
@@ -219,6 +223,7 @@ public class MainActivity extends Activity {
             launchProcessed=true;
         }
         scheduleShortcuts();
+        authUi.attach();
     }
     private static boolean launchedFromHistory(Intent intent){
         return intent!=null&&(intent.getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0;
@@ -567,7 +572,7 @@ public class MainActivity extends Activity {
             if(runtime.status!=null&&!runtime.status.isEmpty())return runtime.status;
             return runtime.ready?"Engine ready":(runtime.starting?"Starting engine…":"Engine");
         }
-        if(activeKeyUnavailable())return KEY_WARNING;
+        if(activeKeyUnavailable())return activeNeedsSignIn()?"Needs sign-in — configure again":KEY_WARNING;
         return state;
     }
     private void updateStatus(){
@@ -584,6 +589,10 @@ public class MainActivity extends Activity {
     void applyProfileChange(String profileId,boolean restartRunning,Runnable after){
         deleting=true;resetConfirmUiState();
         sessions.applyProfileChange(profileId,restartRunning,()->afterSessionChange(after));
+    }
+    void applyProviderChange(String providerId,Runnable after){
+        deleting=true;resetConfirmUiState();
+        sessions.applyProviderChange(providerId,()->afterSessionChange(after));
     }
     void applyServerChange(String serverId,Runnable after){
         deleting=true;resetConfirmUiState();
@@ -714,11 +723,23 @@ public class MainActivity extends Activity {
         else sessions.focus(runtime);
         if(after!=null)after.run();
     }
+    private String providerStatus(Store.Provider p){
+        if(p==null)return "";
+        if(p.keyError)return "Key unavailable";
+        if(p.needsSignIn())return "Needs sign-in";
+        if(p.isOAuth())return "Signed in";
+        return p.custom()?"Custom endpoint":"API key saved";
+    }
+    private boolean activeNeedsSignIn(){
+        if(store==null)return false;
+        Store.Provider provider=store.providerFor(store.activeProfile());
+        return provider!=null&&provider.needsSignIn();
+    }
     private boolean activeKeyUnavailable(){
         if(store==null)return false;
         Store.Profile active=store.activeProfile();
         Store.Provider provider=store.providerFor(active);
-        return provider!=null&&provider.keyError;
+        return provider!=null&&(provider.keyError||provider.needsSignIn());
     }
     void showChat(){
         settings=false;base();
@@ -821,6 +842,7 @@ public class MainActivity extends Activity {
         if(p==null)return "Add a profile first.";
         Store.Provider provider=store.providerFor(p);
         if(provider==null)return "Choose a provider for "+p.name+".";
+        if(provider.needsSignIn())return "Sign in to "+provider.label()+" in Settings.";
         if(provider.keyError)return "The key for "+provider.label()+" is unavailable. Update the provider in Settings.";
         if(p.model==null||p.model.isEmpty())return "Choose a model for "+p.name+".";
         return "This profile is not ready. Check its provider and model in Settings.";
@@ -1000,8 +1022,8 @@ public class MainActivity extends Activity {
         else for(Store.Provider p:store.providers){
             LinearLayout c=card();
             c.addView(text(p.label(),16,WHITE,true));space(c,4);
-            String subText=p.keyError?"Key unavailable":(p.custom()?"Custom endpoint":"API key saved");
-            TextView sub=text(subText,12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
+            String subText=providerStatus(p);
+            TextView sub=text(subText,12,p.keyError||p.needsSignIn()?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);c.addView(sub);
             c.setOnClickListener(v->showProviderForm(p.id,null));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(c,lp);
         }
@@ -1013,7 +1035,7 @@ public class MainActivity extends Activity {
             LinearLayout r=row();pad(r,15,13);r.setBackground(shape(PANEL,LINE,12));
             LinearLayout col=column();
             col.addView(text(p.name,16,WHITE,true));space(col,4);
-            col.addView(text((provider==null?"No provider":provider.label())+" · "+(p.model==null||p.model.isEmpty()?"No model":p.model),12,MUTED,false));
+            col.addView(text(provider==null?"No provider":(provider.needsSignIn()?provider.label()+" · needs sign-in":provider.label()+" · "+(p.model==null||p.model.isEmpty()?"No model":p.model)),12,MUTED,false));
             expand(r,col);
             r.setOnClickListener(v->showProfileEditor(p.id));
             boolean builtin=Builder.isBuiltin(p);
@@ -1140,9 +1162,67 @@ public class MainActivity extends Activity {
         return catalogEngine;
     }
 
+    ModelCatalog.Provider engineProviderInfo(String id){
+        if(engineProviderList==null||id==null)return null;
+        for(ModelCatalog.Provider p:engineProviderList)if(id.equals(p.id))return p;
+        return null;
+    }
+
+    String providerLoadError(){return providerLoadError;}
+
+    void loadEngineProviders(final Runnable done){
+        if(engineProviderList!=null){if(done!=null)done.run();return;}
+        if(loadingEngineProviders){if(done!=null)providerWaiters.add(done);return;}
+        loadingEngineProviders=true;providerLoadError=null;
+        if(done!=null)providerWaiters.add(done);
+        catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+            loadingEngineProviders=false;
+            if(!isDestroyed()){
+                if(error==null&&providers!=null)engineProviderList=providers;
+                else providerLoadError=error==null?"Could not load providers.":error;
+            }
+            ArrayList<Runnable> waiters=new ArrayList<>(providerWaiters);providerWaiters.clear();
+            for(Runnable r:waiters)r.run();
+        }));
+    }
+
+    void onAuthFinished(String providerId,boolean signedIn,boolean credentialChanged,String message){
+        if(message!=null&&!message.isEmpty())toast(message);
+        if(credentialChanged){
+            modelCache.remove(providerId);
+            applyProviderChange(providerId,()->{
+                if(isDestroyed())return;
+                if(settings)showSettings();
+                else{updateStatus();updateControls();}
+            });
+        }else if(settings){
+            showSettings();
+        }else{
+            updateStatus();updateControls();
+        }
+        if(runtime!=null)sessions.notifyRuntime(runtime);
+    }
+
     private void loadModels(final Store.Provider provider,final boolean refresh,final String modelHint,final ModelsLoaded callback){
         if(provider==null){callback.done(null,"Choose a provider.");return;}
         if(provider.custom()){callback.done(new ArrayList<ModelCatalog.Model>(),null);return;}
+        if(provider.isOAuth()){
+            if(provider.needsSignIn()){callback.done(null,"Sign in again.");return;}
+            final Store.Provider snapshot=provider;
+            new Thread(()->{
+                try{
+                    final String payload=sessions.auth==null?null:sessions.auth.catalogPayload(snapshot.id);
+                    catalogEngine().listModelsOAuth(snapshot.engineId(),payload,modelHint,refresh,(models,error)->runOnUiThread(()->{
+                        if(isDestroyed())return;
+                        if(error==null)modelCache.put(snapshot.id,models);
+                        callback.done(models,error);
+                    }));
+                }catch(AuthManager.AuthError ex){
+                    runOnUiThread(()->{if(!isDestroyed())callback.done(null,ex.getMessage());});
+                }
+            },"pi-models-login").start();
+            return;
+        }
         catalogEngine().listModels(provider.engineId(),provider.base,provider.key,provider.fields,modelHint,refresh,(models,error)->runOnUiThread(()->{
             if(isDestroyed())return;
             if(error==null)modelCache.put(provider.id,models);
@@ -1187,13 +1267,13 @@ public class MainActivity extends Activity {
             String q=search.getText().toString().trim();
             int count=0;
             for(ModelCatalog.Provider info:engineProviderList){
-                if(!info.canSignInWithKey())continue;
                 if(store.findProvider(info.id)!=null)continue;
                 if(!ModelCatalog.matches(info.name+" "+info.id,q))continue;
                 count++;
                 LinearLayout row=column();pad(row,14,11);row.setBackground(shape(PANEL,LINE,10));row.setClickable(true);
                 row.addView(text(info.name,15,WHITE,true));space(row,2);
-                row.addView(text(info.id,12,MUTED,false));
+                String methods=(info.hasApiKey?"API key":"")+(info.hasApiKey&&info.hasOAuth?" · ":"")+(info.hasOAuth?"sign in (untested)":"");
+                row.addView(text(info.id+(methods.isEmpty()?"":" · "+methods),12,MUTED,false));
                 row.setOnClickListener(v->showProviderForm(null,info));
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(row,lp);
             }
@@ -1205,7 +1285,7 @@ public class MainActivity extends Activity {
                 row.setOnClickListener(v->showProviderForm(null,null));
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(6);list.addView(row,lp);
             }
-            status.setTextColor(MUTED);status.setText(count==0?"No matching providers.":"Tap a provider to enter a key.");
+            status.setTextColor(MUTED);status.setText(count==0?"No matching providers.":"Tap a provider to enter a key or sign in.");
         };
         search.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -1213,11 +1293,11 @@ public class MainActivity extends Activity {
             public void afterTextChanged(android.text.Editable s){render[0].run();}
         });
         render[0].run();
-        if(engineProviderList==null)catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+        if(engineProviderList==null)loadEngineProviders(()->{
             if(isDestroyed()||frame!=screen)return;
-            if(error!=null){status.setTextColor(RED);status.setText(error);return;}
-            engineProviderList=providers;render[0].run();
-        }));
+            if(providerLoadError()!=null){status.setTextColor(RED);status.setText(providerLoadError());return;}
+            render[0].run();
+        });
     }
 
     void showModelSelector(String title,final Store.Provider provider,String currentModel,boolean typedOnly,final ModelPick callback){
@@ -1350,19 +1430,43 @@ public class MainActivity extends Activity {
         Store.Provider existing=id==null?null:store.findProvider(id);
         final boolean custom=existing!=null?existing.custom():(info==null);
         final String engineId=existing!=null?existing.engineId():(info!=null?info.id:"");
+        final String storedName=existing!=null?existing.name:(info!=null?info.name:engineId);
         final String displayName=existing!=null?existing.label():(info!=null?info.name:"Custom");
+        final View screen=frame;
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text(existing==null?"Add provider":"Provider",22,WHITE,true));bar.addView(button("Done",false,this::showSettings));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         form.addView(text(displayName,24,WHITE,true));space(form,5);
-        form.addView(text("Keys stay in the Android Keystore. The provider key is never written to a project file or shown again after saving.",14,MUTED,false));space(form,18);
+        form.addView(text("Keys and sign-ins stay in the Android Keystore. They are never written to a project file or shown again after saving.",14,MUTED,false));space(form,18);
+        final LinearLayout signInBox=column();form.addView(signInBox);
+        final LinearLayout keyBox=column();form.addView(keyBox);
+        boolean showKey=custom||(existing!=null&&existing.custom())||(info!=null?info.hasApiKey:(existing!=null&&!existing.isOAuth()));
+        keyBox.setVisibility(showKey?View.VISIBLE:View.GONE);
+        if(existing!=null&&existing.hasLogin()){
+            keyBox.addView(text(Store.keyReplacesLoginNote(),12,MUTED,false));space(keyBox,8);
+        }
         EditText urlField=null;
-        if(custom)urlField=field(form,"Base URL","https://api.example.com/v1",existing==null?"":existing.base,false);
+        if(custom)urlField=field(keyBox,"Base URL","https://api.example.com/v1",existing==null?"":existing.base,false);
         final EditText url=urlField;
-        String keyHint=existing==null?(custom?"Leave blank for a keyless endpoint"
-            :(info!=null?info.apiKeyLabel:"Paste your provider key"))
-            :(existing.keyError?"Enter the key again":"Saved; leave blank to keep it (a changed endpoint needs the key again)");
-        final EditText key=field(form,"API key",keyHint,"",true);
-        if(existing!=null&&existing.keyError){form.addView(text("Stored key is unavailable. Enter it again to repair the provider.",12,RED,false));space(form,10);}
+        String keyHint;
+        String keyHelp="";
+        if(existing==null){
+            if(custom){keyHint="Optional";keyHelp="Leave blank for a keyless endpoint.";}
+            else keyHint=info!=null?info.apiKeyLabel:"Paste your provider key";
+        }else if(existing.keyError){
+            keyHint="Enter the key again";
+        }else if(existing.hasLogin()){
+            keyHint="Optional";
+            keyHelp="Enter a new API key to replace the saved sign-in.";
+        }else if(existing.key!=null&&!existing.key.isEmpty()){
+            keyHint="Leave blank to keep";
+            if(custom)keyHelp="A changed base URL needs the key entered again.";
+        }else{
+            keyHint=existing.isOAuth()?"Enter an API key":"Optional";
+            if(custom)keyHelp="Leave blank for a keyless endpoint.";
+        }
+        final EditText key=field(keyBox,"API key",keyHint,"",true);
+        if(!keyHelp.isEmpty()){keyBox.addView(text(keyHelp,12,MUTED,false));space(keyBox,8);}
+        if(existing!=null&&existing.keyError){keyBox.addView(text("Stored key is unavailable. Enter it again to repair the provider.",12,RED,false));space(keyBox,10);}
         final CheckBox removeKeyBox;
         if(existing!=null&&custom){
             removeKeyBox=new CheckBox(this);
@@ -1370,15 +1474,15 @@ public class MainActivity extends Activity {
             removeKeyBox.setTextColor(MUTED);
             removeKeyBox.setTextSize(13);
             removeKeyBox.setOnCheckedChangeListener((v,on)->{if(on)key.setText("");key.setEnabled(!on);key.setAlpha(on?.5f:1f);});
-            form.addView(removeKeyBox);
+            keyBox.addView(removeKeyBox);
         }else removeKeyBox=null;
         final LinkedHashMap<String,EditText> extraInputs=new LinkedHashMap<>();
         for(ModelCatalog.Field extra:ModelCatalog.fieldsFor(engineId)){
-            EditText e=field(form,extra.label,extra.hint,existing==null?"":(existing.fields.containsKey(extra.key)?existing.fields.get(extra.key):""),false);
+            EditText e=field(keyBox,extra.label,extra.hint,existing==null?"":(existing.fields.containsKey(extra.key)?existing.fields.get(extra.key):""),false);
             extraInputs.put(extra.key,e);
         }
-        form.addView(text("Extra fields and keys are encrypted with the Android Keystore.",12,MUTED,false));space(form,18);
-        form.addView(button("Save provider",true,()->{
+        keyBox.addView(text("Extra fields and keys are encrypted with the Android Keystore.",12,MUTED,false));space(keyBox,18);
+        keyBox.addView(button("Save provider",true,()->{
             try{
                 Map<String,String> input=new LinkedHashMap<>();
                 for(Map.Entry<String,EditText> e:extraInputs.entrySet())input.put(e.getKey(),e.getValue().getText().toString());
@@ -1387,6 +1491,7 @@ public class MainActivity extends Activity {
                 final boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
                 final String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
                 final boolean dropping=Store.dropsSavedKey(existing,custom,base,fields,k,removeKey);
+                final boolean replacingLogin=existing!=null&&existing.hasLogin();
                 final Runnable saveNow=()->{
                     try{
                         Store.Provider saved;
@@ -1399,10 +1504,7 @@ public class MainActivity extends Activity {
                         }
                         modelCache.remove(saved.id);
                         hideKeyboardIfAny();
-                        Store.Profile active=store.activeProfile();
-                        boolean affects=active!=null&&saved.id.equals(active.providerId);
-                        if(affects)applyProfileChange(active.id,false,this::showSettings);
-                        else showSettings();
+                        applyProviderChange(saved.id,this::showSettings);
                     }catch(Exception ex){alert("Provider error",ex.getMessage());}
                 };
                 if(dropping){
@@ -1415,7 +1517,7 @@ public class MainActivity extends Activity {
                 }else saveNow.run();
             }catch(Exception ex){alert("Provider error",ex.getMessage());}
         }));
-        space(form,12);
+        space(keyBox,12);
         final String[] testModelChoice={null};
         final TextView[] testModelButton={null};
         final Runnable updateTestModelLabel=()->{
@@ -1440,8 +1542,10 @@ public class MainActivity extends Activity {
             });
         });
         updateTestModelLabel.run();
-        form.addView(testModelButton[0]);space(form,6);
-        TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
+        keyBox.addView(testModelButton[0]);space(keyBox,6);
+        TextView authStatus=text(existing!=null&&existing.isOAuth()
+            ?"Tests the saved sign-in when the key field is blank, or the typed API key, without saving. Makes one small inference request."
+            :"Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
         TextView[] testButton=new TextView[1];
         final Runnable resetTest=()->{
             authTesting=false;
@@ -1455,18 +1559,18 @@ public class MainActivity extends Activity {
                 Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
                 String base=custom?Store.normalizeBase(url.getText().toString()):"";
                 boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                String typedKey=key.getText().toString().trim();
                 String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
                 String model=testModelChoice[0];
                 if(model==null||model.isEmpty()){
                     model=testModelForProvider(existing==null?null:existing.id,custom?null:engineId,custom);
                     if(model==null&&!custom&&engineProviderList==null){
                         authStatus.setTextColor(MUTED);authStatus.setText("Loading models…");
-                        catalogEngine().listProviders((providers,error)->runOnUiThread(()->{
+                        loadEngineProviders(()->{
                             if(isDestroyed())return;
-                            if(error!=null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(error);return;}
-                            engineProviderList=providers;
+                            if(engineProviderInfo(engineId)==null){resetTest.run();authStatus.setTextColor(RED);authStatus.setText(providerLoadError()==null?"Could not load providers.":providerLoadError());return;}
                             startTest[0].run();
-                        }));
+                        });
                         return;
                     }
                     if(model==null)throw new IllegalArgumentException("No chat models are listed for this provider.");
@@ -1475,22 +1579,61 @@ public class MainActivity extends Activity {
                 final String testedName=custom?"Custom · "+base
                     :(("azure".equals(engineId)&&fields.containsKey("endpoint"))?displayName+" · "+fields.get("endpoint"):displayName);
                 final String testModel=model;
-                Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
+                final Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
                 if(!custom)draft.providerFields.putAll(fields);
+                final Runnable runEngineTest=()->{
+                    authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+(draft.oauth?" with the saved sign-in":"")+"…");
+                    Engine test=new Engine(this,new Engine.Listener(){
+                        public void event(JSONObject e){}
+                        public void status(String msg){}
+                        public void failure(String msg){}
+                        public void skills(SkillCopies copies){}
+                        public void extensions(ExtensionCopies copies){}
+                    });
+                    test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
+                        if(finished)resetTest.run();
+                        if(isDestroyed())return;
+                        authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
+                        authStatus.setText(testedName+" · "+testModel+"\n"+message);
+                    }));
+                };
+                boolean oauthExisting=existing!=null&&existing.isOAuth();
+                if(oauthExisting&&!removeKey&&typedKey.isEmpty()){
+                    if(!existing.hasLogin()){
+                        resetTest.run();
+                        authStatus.setTextColor(RED);authStatus.setText("Sign in first, then test the saved sign-in.");
+                        return;
+                    }
+                    authStatus.setTextColor(MUTED);authStatus.setText("Checking the saved sign-in…");
+                    new Thread(()->{
+                        try{
+                            AuthManager auth=SessionManager.INSTANCE.auth;
+                            final String token=auth==null?null:auth.accessToken(existing.id);
+                            if(token==null||token.isEmpty())
+                                throw new AuthManager.AuthError(AuthManager.KIND_SIGN_IN,AuthManager.SIGN_IN_AGAIN);
+                            runOnUiThread(()->{
+                                if(isDestroyed()){resetTest.run();return;}
+                                draft.oauth=true;draft.oauthTestToken=token;
+                                runEngineTest.run();
+                            });
+                        }catch(final AuthManager.AuthError ex){
+                            runOnUiThread(()->{
+                                resetTest.run();
+                                if(isDestroyed())return;
+                                authStatus.setTextColor(RED);authStatus.setText(ex.getMessage());
+                            });
+                        }catch(Exception ex){
+                            runOnUiThread(()->{
+                                resetTest.run();
+                                if(isDestroyed())return;
+                                authStatus.setTextColor(RED);authStatus.setText("Could not use the saved sign-in. Try again.");
+                            });
+                        }
+                    },"pi-auth-token").start();
+                    return;
+                }
                 authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+"…");
-                Engine test=new Engine(this,new Engine.Listener(){
-                    public void event(JSONObject e){}
-                    public void status(String msg){}
-                    public void failure(String msg){}
-                    public void skills(SkillCopies copies){}
-                    public void extensions(ExtensionCopies copies){}
-                });
-                test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
-                    if(finished)resetTest.run();
-                    if(isDestroyed())return;
-                    authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
-                    authStatus.setText(testedName+" · "+testModel+"\n"+message);
-                }));
+                runEngineTest.run();
             }catch(Exception e){
                 resetTest.run();
                 authStatus.setTextColor(RED);authStatus.setText(e.getMessage());
@@ -1503,7 +1646,13 @@ public class MainActivity extends Activity {
             authStatus.setTextColor(MUTED);authStatus.setText("Checking…");
             startTest[0].run();
         });
-        form.addView(testButton[0]);space(form,9);form.addView(authStatus);
+        keyBox.addView(testButton[0]);space(keyBox,9);keyBox.addView(authStatus);
+        authUi.renderProviderSignIn(signInBox,existing,engineId,storedName,displayName,custom,info,screen);
+        if(!custom&&info==null)loadEngineProviders(()->{
+            if(isDestroyed()||frame!=screen)return;
+            ModelCatalog.Provider loaded=engineProviderInfo(engineId);
+            if(loaded!=null)keyBox.setVisibility(loaded.hasApiKey?View.VISIBLE:View.GONE);
+        });
     }
 
     private String levelLabel(String level){
@@ -1573,8 +1722,8 @@ public class MainActivity extends Activity {
             final int idx=i;Store.Provider p=providerList.get(i);
             LinearLayout r=row();pad(r,13,10);
             LinearLayout col=column();col.addView(text(p.label(),15,WHITE,true));space(col,2);
-            String subText=p.keyError?"Key unavailable":(p.custom()?p.base:"API key saved");
-            TextView sub=text(subText,12,p.keyError?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(sub);expand(r,col);
+            String subText=p.custom()?p.base:providerStatus(p);
+            TextView sub=text(subText,12,p.keyError||p.needsSignIn()?RED:MUTED,false);sub.setMaxLines(1);sub.setEllipsize(android.text.TextUtils.TruncateAt.END);col.addView(sub);expand(r,col);
             r.setOnClickListener(v->{
                 if(providerList.get(idx).id.equals(providerChoice[0]))return;
                 providerChoice[0]=providerList.get(idx).id;
@@ -2556,6 +2705,7 @@ public class MainActivity extends Activity {
             if(wasAwaiting&&settings)showSettings();
         }
         if(voice!=null)voice.onResume();
+        authUi.render();
     }
     @Override protected void onStop(){
         super.onStop();
@@ -2587,6 +2737,7 @@ public class MainActivity extends Activity {
         shortcutExecutor.shutdownNow();
         clearPendingWakePrompt();
         extensionsUi.destroy();
+        authUi.detach();
         sessions.detachObserver(sessionObserver);
         if(sessions.phoneScreen.screen==this){sessions.phoneScreen.screen=null;sessions.phoneAccess.reset();}
         uiHandler.removeCallbacks(confirmTickRunnable);

@@ -12,7 +12,7 @@ Simple home commands skip the LLM. Measurements: [`prototype/routing/`](../../..
 - A device that is easy to confuse with "everything" (fan, coffee machine, heating, scene) is only asked about when the command, or the one it follows up, names it. The words come from Home Assistant's names and aliases.
 - A brightness of 0 or 100% read beside a plain on or off is ignored.
 - The decision model and the extraction model are each set app-wide as a provider and a model id, and may use different providers. Suggested: `google/gemini-decision-2` and `cloudflare/clairic` (#91).
-- The app, not the engine, calls them: `POST <provider base URL>/decisions` with the provider's key. OpenRouter serves this; a provider that does not answer it cannot be used for routing.
+- The app, not the engine, calls them: `POST <provider base URL>/decisions` with the provider's API key or a fresh access token from a logged-in provider. OpenRouter serves this; a provider that does not answer it cannot be used for routing.
 
 ## Home Assistant
 
