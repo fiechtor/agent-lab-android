@@ -8,8 +8,8 @@ import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 // Pure-Java store of approved and pending skill versions. Metadata lives in Store; exact file
-// copies live under the app's own root, outside every workspace. The owner adds skills by hand;
-// the Builder submits changes to the pending list later (#53).
+// copies live under the app's own root, outside every workspace. The owner adds skills by hand or
+// imports them from an MCP server (#83); imports and the Builder's submissions wait for approval.
 final class SkillLibrary {
     static final String STAGING = ".staging";
     final Store store;
@@ -32,6 +32,8 @@ final class SkillLibrary {
         final ArrayList<String> paths = new ArrayList<>();
         final ArrayList<String> ids = new ArrayList<>();
         final ArrayList<String> notices = new ArrayList<>();
+        // Where the imported ones came from, by path.
+        final HashMap<String,SkillCopies.Origin> origins = new HashMap<>();
     }
 
     List<Store.Skill> approved() {
@@ -59,18 +61,27 @@ final class SkillLibrary {
         return null;
     }
 
-    private boolean nameInUse(String name, String exceptId) {
+    private boolean nameInUse(String name, String exceptId) { return nameHolder(name, exceptId) != null; }
+
+    private Store.Skill nameHolder(String name, String exceptId) {
         for (Store.Skill s : store.skills) {
             if (exceptId != null && s.id.equals(exceptId)) continue;
-            if (s.approved() && name.equals(s.name)) return true;
+            if (s.approved() && name.equals(s.name)) return s;
             if (s.pending()) {
                 try {
                     Skills.VersionInfo info = Skills.readVersionInfo(versionDir(s.id, s.pendingVersion));
-                    if (name.equals(info.name)) return true;
+                    if (name.equals(info.name)) return s;
                 } catch (IOException ignored) {}
             }
         }
-        return false;
+        return null;
+    }
+
+    // An imported skill and any other skill never replace each other.
+    private void refuseClash(String name, String exceptId) {
+        Store.Skill holder = nameHolder(name, exceptId);
+        if (holder != null) throw new IllegalArgumentException("There is already a skill called " + name
+            + (holder.imported() ? ", from the MCP server " + store.skillServer(holder) : "") + ". Remove that one first.");
     }
 
     // ---- exact store locations ----
@@ -103,6 +114,20 @@ final class SkillLibrary {
         } catch (IOException | RuntimeException e) {
             try { Quarantine.deleteTree(stagedDir); } catch (IOException ignored) {}
             throw e instanceof IOException ? (IOException) e : new IOException(e.getMessage(), e);
+        }
+    }
+
+    // A checked download, with the fingerprint of what the server listed.
+    Staged stageImport(File dir, McpSkills.Entry entry) throws IOException {
+        Staged staged = stage(dir, entry.name);
+        try {
+            if (!staged.info.name.equals(entry.name)) throw new IOException("Its name is not what the server listed.");
+            Skills.VersionInfo info = new Skills.VersionInfo(staged.info.name, staged.info.description, staged.info.dirName, entry.manifest());
+            Skills.writeVersionInfo(staged.dir, info);
+            return new Staged(staged.dir, info);
+        } catch (IOException e) {
+            staged.discard();
+            throw e;
         }
     }
 
@@ -201,6 +226,7 @@ final class SkillLibrary {
         if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
         String name = staged.info.name;
         Store.Skill existing = approvedByName(name);
+        if (existing != null && existing.imported()) refuseClash(name, null);
         if (existing == null && nameInUse(name, null))
             throw new IllegalArgumentException("There is already a skill called " + name + ".");
         return new Save(staged, existing);
@@ -299,7 +325,7 @@ final class SkillLibrary {
                 throw new IllegalArgumentException("The skill list changed while " + name + " was submitted. Submit it again.");
             Store.Skill saved = store.saveSkill(desired, add);
             committed = true;
-            try { store.clearRejections(name, desired.id); }
+            if (!desired.imported()) try { store.clearRejections(name, desired.id); }
             catch (RuntimeException ignored) { /* the submission is saved; the note can be delivered again */ }
             return saved;
         }
@@ -345,16 +371,56 @@ final class SkillLibrary {
         if (skillId != null && !skillId.isEmpty()) {
             existing = store.findSkill(skillId);
             if (existing == null) throw new IllegalArgumentException("Skill not found.");
+            if (existing.imported()) throw new IllegalArgumentException("Skill " + existing.name + " comes from the MCP server "
+                + store.skillServer(existing) + "; only an import changes it.");
             if (existing.pending())
                 throw new IllegalArgumentException("There is already a pending version of " + existing.name + ".");
         } else {
             existing = approvedByName(name);
+            if (existing != null && existing.imported()) refuseClash(name, null);
             if (existing != null && existing.pending())
                 throw new IllegalArgumentException("There is already a pending version of " + existing.name + ".");
         }
         if (nameInUse(name, existing == null ? null : existing.id))
             throw new IllegalArgumentException("There is already a skill called " + name + ".");
         return new PendingSave(staged, existing, reason);
+    }
+
+    // ---- imports from an MCP server ----
+
+    static final String NEW = "new", PENDING = "pending", CURRENT = "current", UPDATE = "update";
+
+    // What the app has of a listed skill: nothing, a version waiting for approval, the listed
+    // version, or another one.
+    String importState(String serverId, McpSkills.Entry entry) {
+        Store.Skill s = store.findImported(serverId, entry.uri);
+        if (s == null) return NEW;
+        if (s.pending()) return PENDING;
+        try {
+            return Skills.readVersionInfo(versionDir(s.id, s.currentVersion)).manifest.equals(entry.manifest()) ? CURRENT : UPDATE;
+        } catch (IOException e) { return UPDATE; }
+    }
+
+    // Refuses an import that cannot be saved; also worth asking before the download.
+    void checkImport(String serverId, McpSkills.Entry entry) {
+        if (entry.problem != null) throw new IllegalArgumentException(entry.problem);
+        Store.Skill existing = store.findImported(serverId, entry.uri);
+        if (existing != null && existing.pending())
+            throw new IllegalArgumentException("A version of " + entry.name + " is already waiting for your approval.");
+        refuseClash(entry.name, existing == null ? null : existing.id);
+    }
+
+    // A new or changed skill from a server, as a pending version. The approved one stays in use.
+    PendingSave planImport(String serverId, McpSkills.Entry entry, Staged staged) {
+        if (staged == null || staged.claimed) throw new IllegalStateException("The staged skill has already been used.");
+        McpServers.Server server = store.findServer(serverId);
+        if (server == null) throw new IllegalArgumentException("The server was deleted.");
+        checkImport(serverId, entry);
+        PendingSave save = new PendingSave(staged, store.findImported(serverId, entry.uri), "");
+        save.desired.serverId = serverId;
+        save.desired.serverName = server.name;
+        save.desired.uri = entry.uri;
+        return save;
     }
 
     // versionId is the version the owner was shown: nothing else is ever approved.
@@ -387,6 +453,7 @@ final class SkillLibrary {
         Store.Skill s = requireSkill(skillId);
         if (!s.pending()) throw new IllegalArgumentException("There is no pending version to reject.");
         String pending = s.pendingVersion;
+        if (s.imported()) return rejectImport(s, pending);
         String rejectedName = s.name;
         try {
             rejectedName = Skills.readVersionInfo(versionDir(s.id, pending)).name;
@@ -399,6 +466,21 @@ final class SkillLibrary {
         desired.rejectedReason = s.pendingReason;
         desired.rejectionNote = note == null ? "" : note;
         desired.rejectedTime = System.currentTimeMillis();
+        Store.Skill live = store.saveSkill(desired, false);
+        deleteVersion(s.id, pending);
+        return live;
+    }
+
+    // There is no Builder to tell. A skill that was never approved goes altogether.
+    private Store.Skill rejectImport(Store.Skill s, String pending) {
+        if (!s.approved()) {
+            store.removeSkill(s.id);
+            try { Quarantine.deleteTree(skillDir(s.id)); } catch (IOException ignored) {}
+            return s;
+        }
+        Store.Skill desired = s.copy();
+        desired.pendingVersion = "";
+        desired.pendingTime = 0;
         Store.Skill live = store.saveSkill(desired, false);
         deleteVersion(s.id, pending);
         return live;
@@ -471,6 +553,7 @@ final class SkillLibrary {
                 File dir = Skills.skillDirOf(versionDir(s.id, s.currentVersion));
                 out.paths.add(dir.getAbsolutePath());
                 out.ids.add(s.id);
+                if (s.imported()) out.origins.put(dir.getAbsolutePath(), new SkillCopies.Origin(store.skillServer(s), s.uri));
             } catch (Exception e) {
                 String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 out.notices.add("Skill " + McpServers.clean(label)
@@ -488,7 +571,7 @@ final class SkillLibrary {
         return s;
     }
 
-    private static Map<String,String> extras(Store.Skill s) {
+    private Map<String,String> extras(Store.Skill s) {
         LinkedHashMap<String,String> m = new LinkedHashMap<>();
         m.put("skillId", s.id);
         m.put("name", s.name == null ? "" : s.name);
@@ -503,6 +586,11 @@ final class SkillLibrary {
         m.put("rejectedReason", s.rejectedReason == null ? "" : s.rejectedReason);
         m.put("rejectionNote", s.rejectionNote == null ? "" : s.rejectionNote);
         m.put("rejectedTime", String.valueOf(s.rejectedTime));
+        if (s.imported()) {
+            m.put("serverId", s.serverId);
+            m.put("serverName", store.skillServer(s));
+            m.put("uri", s.uri);
+        }
         return m;
     }
 
@@ -524,6 +612,11 @@ final class SkillLibrary {
         s.rejectedReason = item.extra("rejectedReason");
         s.rejectionNote = item.extra("rejectionNote");
         s.rejectedTime = parseLong(item.extra("rejectedTime"));
+        if (item.extra("uri") != null) {
+            s.serverId = String.valueOf(item.extra("serverId"));
+            s.serverName = String.valueOf(item.extra("serverName"));
+            s.uri = item.extra("uri");
+        }
         return s;
     }
     private static long parseLong(String value) {

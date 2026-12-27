@@ -431,7 +431,7 @@ public class SkillsTest {
         write(new File(source, "scripts/run.sh"), "echo hi\n");
         File workspace = tempDir(tmp, "workspace");
         SkillCopies copies = SkillCopies.make(Arrays.asList(source.getAbsolutePath(), new File(tmp, "gone").getAbsolutePath()),
-            new File(tempDir(tmp, "session"), "copy"));
+            Collections.<String,SkillCopies.Origin>emptyMap(), new File(tempDir(tmp, "session"), "copy"));
         equal(1, copies.paths.size(), "the readable skill is copied");
         equal(1, copies.notices.size(), "the missing one gets a notice");
         check(copies.notices.get(0).contains("gone"), "notice names it");

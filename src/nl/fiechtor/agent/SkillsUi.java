@@ -32,6 +32,13 @@ final class SkillsUi {
         return m == null || m.trim().isEmpty() ? "The skill could not be added." : m;
     }
 
+    // Where an imported skill came from, on its card.
+    private void origin(LinearLayout box, Store.Skill skill) {
+        if (!skill.imported()) return;
+        boolean there = app.store.findServer(skill.serverId) != null;
+        box.addView(app.text("From " + app.store.skillServer(skill) + (there ? "" : " · server deleted, no updates"), 12, app.MUTED, false));
+    }
+
     // ---- Settings: shared list ----
 
     void settingsSection(LinearLayout form) {
@@ -52,6 +59,7 @@ final class SkillsUi {
             desc.setMaxLines(3);
             desc.setEllipsize(TextUtils.TruncateAt.END);
             c.addView(desc);
+            origin(c, skill);
             app.space(c, 4);
             String info = "Version " + versionLabel(skill.currentVersion)
                 + (skill.previousVersion.isEmpty() ? "" : " · previous version kept")
@@ -81,14 +89,15 @@ final class SkillsUi {
                 String title = skill.name == null || skill.name.isEmpty() ? "New skill" : skill.name + " update";
                 c.addView(app.text(title, 16, app.WHITE, true));
                 app.space(c, 4);
-                String reason = skill.pendingReason == null || skill.pendingReason.isEmpty()
+                String reason = skill.imported() ? skill.uri : skill.pendingReason == null || skill.pendingReason.isEmpty()
                     ? "No reason given." : McpServers.clean(skill.pendingReason);
                 TextView why = app.text(reason, 12, app.MUTED, false);
                 why.setMaxLines(3);
                 why.setEllipsize(TextUtils.TruncateAt.END);
                 c.addView(why);
                 app.space(c, 4);
-                c.addView(app.text("Submitted by the Builder · waiting for your approval", 12, app.AMBER, false));
+                c.addView(app.text((skill.imported() ? "From " + app.store.skillServer(skill) : "Submitted by the Builder")
+                    + " · waiting for your approval", 12, app.AMBER, false));
                 app.space(c, 8);
                 c.addView(app.button("Review", false, () -> app.approvalsUi.showSkillApproval(skill.id)));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -130,7 +139,8 @@ final class SkillsUi {
 
     // ---- profile editor ----
 
-    void profileSection(LinearLayout form, LinkedHashSet<String> picked, Store.Profile existing) {
+    // servers holds the MCP servers picked in the same editor.
+    void profileSection(LinearLayout form, LinkedHashSet<String> picked, Set<String> servers, Store.Profile existing) {
         form.addView(app.text("Skills", 14, app.WHITE, true));
         app.space(form, 4);
         form.addView(app.text("Pick the shared skills this profile may use. Removing a picked skill stops a running reply for this profile.",
@@ -146,10 +156,10 @@ final class SkillsUi {
         LinearLayout box = app.column();
         form.addView(box);
         app.space(form, 18);
-        renderProfile(box, picked);
+        renderProfile(box, picked, servers);
     }
 
-    private void renderProfile(LinearLayout box, LinkedHashSet<String> picked) {
+    private void renderProfile(LinearLayout box, LinkedHashSet<String> picked, Set<String> servers) {
         box.removeAllViews();
         SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
         if (library == null) return;
@@ -164,13 +174,30 @@ final class SkillsUi {
             desc.setMaxLines(2);
             desc.setEllipsize(TextUtils.TruncateAt.END);
             text.addView(desc);
+            origin(text, skill);
+            if (skill.imported() && app.store.findServer(skill.serverId) != null) {
+                TextView missing = app.text("That server is not picked in this profile, so its tools are missing here.", 12, app.AMBER, false);
+                text.addView(missing);
+                // The server switches are higher up in the same editor.
+                missing.setVisibility(servers.contains(skill.serverId) ? View.GONE : View.VISIBLE);
+                final android.view.ViewTreeObserver.OnPreDrawListener follow = () -> {
+                    int wanted = servers.contains(skill.serverId) ? View.GONE : View.VISIBLE;
+                    if (missing.getVisibility() != wanted) missing.setVisibility(wanted);
+                    return true;
+                };
+                // Only while this card is on screen: the section is rebuilt on every switch.
+                head.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    public void onViewAttachedToWindow(View v) { v.getViewTreeObserver().addOnPreDrawListener(follow); }
+                    public void onViewDetachedFromWindow(View v) { v.getViewTreeObserver().removeOnPreDrawListener(follow); }
+                });
+            }
             app.expand(head, text);
             Switch pick = new Switch(app);
             pick.setChecked(picked.contains(skill.id));
             pick.setContentDescription("Use " + skill.name);
             pick.setOnCheckedChangeListener((v, checked) -> {
                 if (checked) picked.add(skill.id); else picked.remove(skill.id);
-                renderProfile(box, picked);
+                renderProfile(box, picked, servers);
             });
             head.addView(pick);
             card.addView(head);
@@ -291,6 +318,76 @@ final class SkillsUi {
     private void notAdded(String error) {
         importing = false;
         if (!app.isDestroyed()) app.alert("Skill not added", error);
+    }
+
+    // ---- importing from an MCP server ----
+
+    // Downloads one listed skill, checks it, and opens it for approval.
+    void importFromServer(final McpServers.Server server, final McpSkills.Entry entry, final boolean modern) {
+        if (importing || app.deleting) { app.toast(app.deleting ? "Wait for the change to finish" : "Already adding a skill"); return; }
+        final SkillLibrary library = app.sessions.skills;
+        try { library.checkImport(server.id, entry); }
+        catch (Exception ex) { notImported(message(ex)); return; }
+        importing = true;
+        app.toast("Downloading " + entry.name + "…");
+        final String url = server.url;
+        final LinkedHashMap<String,String> headers = new LinkedHashMap<>(server.headers);
+        final File temp = new File(app.getCacheDir(), "skill-import-" + UUID.randomUUID());
+        final View screen = app.frame;
+        new Thread(() -> {
+            SkillLibrary.Staged staged = null;
+            String error = null;
+            try {
+                if (!temp.mkdirs()) throw new IOException("Could not create a temporary folder for the skill.");
+                McpClient.readSkill(url, headers, entry, modern, temp, McpUi.TIMEOUT_MS);
+                staged = library.stageImport(temp, entry);
+            } catch (Exception e) {
+                error = e instanceof java.net.SocketTimeoutException ? "The server did not answer in time."
+                    : McpServers.redact(message(e), headers.values());
+            } finally {
+                try { Quarantine.deleteTree(temp); } catch (IOException ignored) {}
+            }
+            final SkillLibrary.Staged result = staged;
+            final String failure = error;
+            SessionManager.INSTANCE.main.post(() -> saveImport(library, server.id, url, entry, result, failure, screen));
+        }, "skill-download").start();
+    }
+
+    private void saveImport(SkillLibrary library, String serverId, String url, McpSkills.Entry entry,
+            SkillLibrary.Staged staged, String error, View screen) {
+        final SkillLibrary.PendingSave save;
+        try {
+            if (error != null) throw new IllegalArgumentException(error);
+            McpServers.Server now = library.store.findServer(serverId);
+            if (now == null || !now.url.equals(url)) throw new IllegalArgumentException("The server was changed meanwhile.");
+            save = library.planImport(serverId, entry, staged);
+        } catch (Exception ex) {
+            if (staged != null) new Thread(staged::discard, "skill-discard").start();
+            notImported(message(ex));
+            return;
+        }
+        new Thread(() -> {
+            String failed = null;
+            try { save.place(); }
+            catch (Exception e) { failed = message(e); }
+            final String failure = failed;
+            SessionManager.INSTANCE.main.post(() -> {
+                Store.Skill saved = null;
+                String problem = failure;
+                if (problem == null) try { saved = save.commit(); }
+                catch (Exception ex) { problem = message(ex); }
+                new Thread(save::cleanUp, "skill-clean").start();
+                if (saved == null) { notImported(problem); return; }
+                importing = false;
+                if (!app.isDestroyed() && app.frame == screen) app.approvalsUi.showSkillApproval(saved.id);
+                else SessionManager.INSTANCE.syncApprovals();
+            });
+        }, "skill-save").start();
+    }
+
+    private void notImported(String error) {
+        importing = false;
+        if (!app.isDestroyed()) app.alert("Skill not imported", error);
     }
 
     // ---- Android content URIs for folders ----

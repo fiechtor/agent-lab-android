@@ -9,4 +9,5 @@
 - A selected server that is down: the session starts without its tools and says which.
 - A profile with no server gets `--no-mcp`. With `--no-extensions`, MCP needs `-e builtin:mcp`. Use `direct` exposure.
 - The app's own tool-list request needs cleartext enabled in the manifest; the address rule is then enforced in code.
+- A server may also offer skills (MCP Skills extension). Fetching its tools lists them too; the app imports them as reviewed copies (see [skills](10-skills-extensions-builder.md)), and the engine never loads them from the server. Skills are asked for with protocol 2026-07-28 first, since ha-mcp offers them only there; tools keep the session handshake.
 - Planned server: Home Assistant (`/api/mcp/assist` with a long-lived token; not tried).

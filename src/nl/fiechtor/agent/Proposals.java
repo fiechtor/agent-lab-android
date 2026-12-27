@@ -834,7 +834,7 @@ final class Proposals {
 
     private static String skillName(Store store, String id) {
         Store.Skill s = store.findSkill(id);
-        return s == null ? clean(id) : clean(s.name);
+        return s == null ? clean(id) : clean(s.name) + (s.imported() ? " (from " + clean(store.skillServer(s)) + ")" : "");
     }
 
     private static String serverName(Store store, String id) {

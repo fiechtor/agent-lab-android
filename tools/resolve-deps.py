@@ -12,6 +12,8 @@ ROOTS = [("com.github.stixez.droid-mcp", "droid-mcp-" + m, "0.20.0") for m in MO
 ROOTS += [("org.commonmark", a, "0.33.0") for a in (
     "commonmark", "commonmark-ext-gfm-tables", "commonmark-ext-gfm-strikethrough",
     "commonmark-ext-task-list-items")]
+# SKILL.md frontmatter, to compare with what an MCP server lists (snakeyaml-engine, Apache-2.0).
+ROOTS += [("org.snakeyaml", "snakeyaml-engine", "2.10")]
 SKIP = ("io.ktor", "io.netty")
 REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/maven2/", "https://jitpack.io/"]
 # Gradle would align these through constraints; this resolver does not read them.

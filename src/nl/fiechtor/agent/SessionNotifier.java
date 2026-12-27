@@ -235,12 +235,13 @@ final class SessionNotifier {
         return text.length() <= max ? text : text.substring(0, max - 1) + "…";
     }
 
-    void showSkillApproval(String skillId, String skillName, String reason) {
+    void showSkillApproval(String skillId, String skillName, String reason, String server) {
         String kind = "s";
         int notificationId = approvalId(kind, skillId);
         String name = McpServers.clean(skillName == null ? "" : skillName);
         String title = "Skill waiting for approval";
-        String text = name.isEmpty() ? "New skill submitted by the Builder"
+        String text = !server.isEmpty() ? (name.isEmpty() ? "New skill" : "Update of " + name) + " from " + server
+            : name.isEmpty() ? "New skill submitted by the Builder"
             : name + (reason != null && !reason.isEmpty() ? " · " + clip(reason, 120) : "");
         Notification.Builder b = new Notification.Builder(app, CHANNEL_APPROVALS)
             .setSmallIcon(smallIcon)

@@ -33,6 +33,8 @@ text follows this list.
   okhttp-4.12.1, okio-jvm-3.6.0
 - JSpecify (https://github.com/jspecify/jspecify), Copyright The JSpecify Authors:
   jspecify-1.0.0
+- SnakeYAML Engine (https://bitbucket.org/snakeyaml/snakeyaml-engine), Copyright SnakeYAML:
+  snakeyaml-engine-2.10
 - jsoup (https://jsoup.org/), Copyright (c) 2009-2026 Jonathan Hedley:
   jsoup-1.24.1
 - commonmark-java (https://github.com/commonmark/commonmark-java), BSD-2-Clause, Copyright (c) 2015
