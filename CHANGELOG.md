@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.0](https://github.com/fiechtor/agent-lab-android/compare/v0.11.0...v0.12.0) (2026-12-27)
+
+
+### Features
+
+* provider login, token refresh and session token bridge ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([645f4fe](https://github.com/fiechtor/agent-lab-android/commit/645f4fef671f7bc420f88ca96b4c8227ccd87767))
+* provider login, token refresh and session token bridge ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([8d1506b](https://github.com/fiechtor/agent-lab-android/commit/8d1506b521a72470c6daef7253bb2e9c976bcd60))
+
+
+### Bug Fixes
+
+* harden provider credential updates and refresh classification ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([1cb0f47](https://github.com/fiechtor/agent-lab-android/commit/1cb0f4773ebf0a43bd6fef3d2b18268e1865cc71))
+* protect owner logins from background token changes ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([2406d1a](https://github.com/fiechtor/agent-lab-android/commit/2406d1ad9695d3ba20748f045e240b2a92cbf334))
+* unblock browser sign-in sheet and polish login feedback ([#109](https://github.com/fiechtor/agent-lab-android/issues/109)) ([a5f99bf](https://github.com/fiechtor/agent-lab-android/commit/a5f99bf928257da9c164c09d8ec9ea7b6fe15275))
+
 ## [0.11.0](https://github.com/fiechtor/agent-lab-android/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
