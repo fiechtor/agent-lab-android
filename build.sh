@@ -19,13 +19,13 @@ export KEYSTORE_PASS=${KEYSTORE_PASS:-android}
 if [ "${REUSE_ENGINE_PACK:-0}" != "1" ]; then
 APK=${PI_BOLT_APK:-build/upstream.apk}
 if [ ! -f "$APK" ]; then
-  curl -fL --retry 2 -o "$APK.tmp" https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.2/pi-bolt-android-0.7.2.apk
+  curl -fL --retry 6 -o "$APK.tmp" https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.2/pi-bolt-android-0.7.2.apk
   mv "$APK.tmp" "$APK"
 fi
 "$BT/apksigner" verify --print-certs "$APK" | grep -q f752464c8b6d5906d7fd467346b89316518e3ddfe77843f66b1fa673818a2c90
 ENGINE=${PI_BOLT_ENGINE:-build/pi-bolt-linux-arm64-1.6.0.tar.gz}
 if [ ! -f "$ENGINE" ]; then
-  curl -fL --retry 2 -o "$ENGINE.tmp" https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-arm64.tar.gz
+  curl -fL --retry 6 -o "$ENGINE.tmp" https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-arm64.tar.gz
   mv "$ENGINE.tmp" "$ENGINE"
 fi
 python3 prepare_engine.py "$APK" "$ENGINE"
@@ -35,10 +35,16 @@ else
 fi
 # The libraries (droid-mcp and what it needs), each pinned by hash in deps.lock.
 # tools/resolve-deps.py rewrites the list.
+# Maven Central answers 429 to GitHub's shared runners, so its files come from Google's mirror of it, and from
+# Central only if that fails. Both are checked against the hash in deps.lock.
 mkdir -p build/deps
 while read -r sha url; do
   f=build/deps/${url##*/}
-  if [ ! -f "$f" ]; then curl -fsSL --retry 2 -o "$f.tmp" "$url"; mv "$f.tmp" "$f"; fi
+  if [ ! -f "$f" ]; then
+    curl -fsSL --retry 2 -o "$f.tmp" "${url/repo1.maven.org/maven-central.storage-download.googleapis.com}" ||
+      curl -fsSL --retry 6 -o "$f.tmp" "$url"
+    mv "$f.tmp" "$f"
+  fi
   echo "$sha  $f" | sha256sum -c --quiet
 done < deps.lock
 # Dexing them takes about a minute, so it is done once per dependency list and dexer (ADR 0001).
@@ -68,7 +74,7 @@ done
 if [ "$missing" = 1 ]; then
   KWS_TAR=build/$KWS.tar.bz2
   if [ ! -f "$KWS_TAR" ]; then
-    curl -fsSL --retry 2 -o "$KWS_TAR.tmp" "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$KWS.tar.bz2"
+    curl -fsSL --retry 6 -o "$KWS_TAR.tmp" "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/$KWS.tar.bz2"
     mv "$KWS_TAR.tmp" "$KWS_TAR"
   fi
   echo "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6  $KWS_TAR" | sha256sum -c --quiet
@@ -81,7 +87,7 @@ with tarfile.open(tar, "r:bz2") as t:
         open(f"{out}/{name}", "wb").write(t.extractfile(f"{root}/{name}").read())
 PY
 fi
-model() { f=build/models/$1; [ -f "$f" ] || { curl -fsSL --retry 2 -o "$f.tmp" "$3"; mv "$f.tmp" "$f"; }; echo "$2  $f" | sha256sum -c --quiet; }
+model() { f=build/models/$1; [ -f "$f" ] || { curl -fsSL --retry 6 -o "$f.tmp" "$3"; mv "$f.tmp" "$f"; }; echo "$2  $f" | sha256sum -c --quiet; }
 model silero_vad.onnx 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6 \
   https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
 model speaker_embedding.onnx 00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833 \

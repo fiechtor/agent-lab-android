@@ -10,7 +10,7 @@ esac
 dir=${AGENTLAB_CACHE:-$HOME/.cache/agentlab}/pi-bolt-1.6.0
 if [ ! -f "$dir/.unpacked" ]; then
   mkdir -p "$dir/pi"
-  curl -fsSL --retry 2 -o "$dir/$asset" "https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/$asset"
+  curl -fsSL --retry 6 -o "$dir/$asset" "https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/$asset"
   echo "$sha  $dir/$asset" | shasum -a 256 -c -
   tar -xzf "$dir/$asset" -C "$dir/pi"
   touch "$dir/.unpacked"
