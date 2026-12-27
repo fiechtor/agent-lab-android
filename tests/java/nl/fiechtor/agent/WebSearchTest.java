@@ -92,6 +92,10 @@ public class WebSearchTest {
         @SuppressWarnings("unchecked") Map<String,Object> failed = (Map<String,Object>) out.get("failed");
         equal("limit reached (HTTP 429)", failed.get("Mwmbl"), "Mwmbl limit");
         equal("no results", failed.get("Wikipedia (Dutch)"), "empty Dutch");
+        Map<String,Object> twice = WebSearch.search(query("c++", null), new Web(202,
+            "[{\"url\":\"https://en.wikipedia.org/wiki/C++\"},{\"url\":\"https://example.org/100%\"}]",
+            "{\"query\":{\"search\":[{\"title\":\"C++\",\"snippet\":\"\"}]}}", NO_PAGES));
+        equal(2, twice.get("result_count"), "encoded and plain address are one page");
     }
 
     private static void allFail() throws Exception {

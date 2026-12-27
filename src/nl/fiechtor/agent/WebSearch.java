@@ -112,10 +112,16 @@ final class WebSearch {
             for (List<Map<String,Object>> list : lists) {
                 if (i >= list.size()) continue;
                 left++;
-                if (out.size() < limit && seen.add(list.get(i).get("url"))) out.add(list.get(i));
+                if (out.size() < limit && seen.add(address((String) list.get(i).get("url")))) out.add(list.get(i));
             }
         }
         return out;
+    }
+
+    // Mwmbl writes addresses plain and ours are percent-encoded: compare them decoded.
+    private static String address(String url) {
+        try { return URLDecoder.decode(url.replace("+", "%2B"), "UTF-8"); }
+        catch (UnsupportedEncodingException | IllegalArgumentException e) { return url; }
     }
 
     private static Map<String,Object> result(String title, String url, String snippet, String source) {
