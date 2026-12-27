@@ -1,6 +1,5 @@
 package nl.fiechtor.agent;
 
-import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -281,13 +280,6 @@ public class TimedCommandService extends Service {
             mgr.notifyTimedResult(result);
             mgr.deliverTimedResultsToOpen();
         });
-    }
-
-    private boolean deviceLocked() {
-        KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-        if (km == null) return true;
-        try { return km.isKeyguardLocked() || km.isDeviceLocked(); }
-        catch (RuntimeException e) { return true; }
     }
 
     private <T> T onMain(java.util.concurrent.Callable<T> task) {
