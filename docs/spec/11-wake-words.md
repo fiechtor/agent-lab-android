@@ -36,10 +36,27 @@
   accept/reject counts. It is advised because Enrolled owner wake words are
   refused without a finished voice profile; for Anyone wake words, without a
   finished profile restricted wake commands can run for any voice, while with a
-  finished profile the voice must match the enrolled voice. Speaker matching is
-  a convenience filter, not authentication: overlapping or whispered voices may
-  still pass it, so restricted wake commands remain limited to Allow grants and
-  Ask tools are refused while the phone is locked.
+  finished profile the voice must match the enrolled voice. Training or
+  resetting while listening applies to the next command.
+- The locked voice check is strict and refuses when unsure. Silero VAD splits
+  everything heard, from 2.5 s before detection to the end of the command, into
+  speech runs. Every run needs at least 600 ms of speech, and every one-second
+  window in it must match; a short run is never joined to its neighbour. So it
+  also refuses some of the owner's own commands: a pause followed by a short
+  word, a clipped word before the wake phrase, loud room noise that sounds like
+  speech, or a window that scores just under the threshold.
+- It is a filter, not authentication. It cannot reliably separate voices that
+  overlap, and it can miss a voice similar to the owner's, a recording of the
+  owner, whispering, and speech much quieter than the owner's. Words that ride
+  along in one of these ways can reach a locked command, which is why locked
+  commands stay limited to Allow grants.
+- With voice training, a locked command is always refused when its voice cannot
+  be checked, also for the owner: Android below 13 and any other case where the
+  recognizer opens the microphone itself (no audio injection, or a second
+  recognition after an error); a match found only by a personalized template,
+  which does not say where the wake phrase starts; a speaker model or VAD that
+  does not load; and an unfinished or unreadable voice profile. Unlocking the
+  phone or resetting voice training makes these commands work again.
 
 ## Diagnostics
 
@@ -56,5 +73,10 @@ On a locked phone only routed home commands run: the destination profile needs
 Route simple commands on and Allow grants for every tool used; Ask tools are
 refused while locked. Restricted wake commands never reach the LLM, never
 answer confirmations or read session content, and are not saved in any session
-chat, title, journal, context or later timed result. Setup from the old Wake
+chat, title, journal, context or later timed result. This also holds for a
+command that began unlocked when the phone locks before it ends: its chat entry
+is removed, and its title and journal record are written only once it has ended
+unlocked. The cost is that an unlocked wake command leaves no record if the
+app dies or its session closes before it ends. Nothing is read aloud by voice
+mode while the phone is locked. Setup from the old Wake
 Router app cannot be imported; uninstall or stop it so both do not listen.
