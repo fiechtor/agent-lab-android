@@ -16,6 +16,8 @@ final class SettingsDraft {
         Problem check(Part part) { return null; }
         // A question the owner must accept before this part is saved, or null.
         String question(Part part) { return null; }
+        // The screen that shows this part, so an invalid field can be opened.
+        String screen(Part part) { return null; }
         abstract Step save(Part part) throws Exception;
     }
     static final class Part {
@@ -72,6 +74,11 @@ final class SettingsDraft {
         Part p = find(kind, id);
         if (p == null) parts.add(p = new Part(kind, id));
         return p;
+    }
+    List<Part> parts(String kind) {
+        ArrayList<Part> out = new ArrayList<>();
+        for (Part p : parts) if (p.kind.equals(kind)) out.add(p);
+        return out;
     }
     void remove(String kind, String id) {
         Part p = find(kind, id);

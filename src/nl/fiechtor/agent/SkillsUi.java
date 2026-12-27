@@ -13,14 +13,16 @@ import android.widget.*;
 import java.io.*;
 import java.util.*;
 
-// The Skills screens: the shared list in Settings, adding a folder or zip by hand, and the
-// per-profile skill picks in the profile editor. File work runs off the UI thread.
+// The Skills screens: the shared list in Settings and adding a folder or zip by hand.
+// File work runs off the UI thread. Picks are in the profile editor.
 final class SkillsUi {
     static final int REQ_SKILL_FOLDER = 45, REQ_SKILL_ZIP = 46;
     private final MainActivity app;
     private boolean importing;
 
     SkillsUi(MainActivity app) { this.app = app; }
+
+    private SettingsUi ui() { return app.settingsUi; }
 
     private static String versionLabel(String version) {
         if (version == null || version.length() < 2 || version.charAt(0) != 'v') return version == null ? "" : version;
@@ -34,15 +36,11 @@ final class SkillsUi {
 
     // ---- Settings: shared list ----
 
-    void settingsSection(LinearLayout form) {
-        form.addView(app.heading("Skills"));
+    void list(LinearLayout form) {
         SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
         List<Store.Skill> list = library == null ? Collections.<Store.Skill>emptyList() : library.approved();
-        if (list.isEmpty()) {
-            form.addView(app.text("No skills yet. A skill is a folder with a SKILL.md. Add one by picking a folder or zip.",
-                14, app.MUTED, false));
-            app.space(form, 10);
-        }
+        if (list.isEmpty())
+            ui().warn(form, "No skills yet. A skill is a folder with a SKILL.md. Add one by picking a folder or zip.", app.MUTED);
         for (Store.Skill skill : list) {
             LinearLayout c = app.card();
             c.setClickable(false);
@@ -59,62 +57,33 @@ final class SkillsUi {
             c.addView(app.text(info, 12, app.GREEN, false));
             app.space(c, 8);
             LinearLayout actions = app.row();
-            if (!skill.previousVersion.isEmpty()) {
-                actions.addView(app.button("Go back", false, () -> goBack(skill)));
-                app.marginLeft(actions, app.button("Remove", false, () -> remove(skill)), 6);
-            } else {
-                TextView remove = app.button("Remove", false, () -> remove(skill));
-                remove.setTextColor(app.RED);
-                actions.addView(remove);
-            }
+            if (!skill.previousVersion.isEmpty()) actions.addView(app.button("Go back", false, () -> goBack(skill)));
+            TextView remove = app.button("Remove", false, () -> remove(skill));
+            remove.setTextColor(app.RED);
+            app.marginLeft(actions, remove, skill.previousVersion.isEmpty() ? 0 : 6);
             c.addView(actions);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = app.dp(8);
-            form.addView(c, lp);
+            ui().add(form, c);
         }
-        List<Store.Skill> pending = library == null ? Collections.<Store.Skill>emptyList() : library.pending();
-        if (!pending.isEmpty()) {
-            app.space(form, 8);
-            form.addView(app.heading("Waiting for approval"));
-            for (Store.Skill skill : pending) {
-                LinearLayout c = app.card();
-                String title = skill.name == null || skill.name.isEmpty() ? "New skill" : skill.name + " update";
-                c.addView(app.text(title, 16, app.WHITE, true));
-                app.space(c, 4);
-                String reason = skill.pendingReason == null || skill.pendingReason.isEmpty()
-                    ? "No reason given." : McpServers.clean(skill.pendingReason);
-                TextView why = app.text(reason, 12, app.MUTED, false);
-                why.setMaxLines(3);
-                why.setEllipsize(TextUtils.TruncateAt.END);
-                c.addView(why);
-                app.space(c, 4);
-                c.addView(app.text("Submitted by the Builder · waiting for your approval", 12, app.AMBER, false));
-                app.space(c, 8);
-                c.addView(app.button("Review", false, () -> app.approvalsUi.showSkillApproval(skill.id)));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                lp.bottomMargin = app.dp(8);
-                form.addView(c, lp);
-            }
-            app.space(form, 8);
+        ui().button(form, "Add from folder", this::pickFolder);
+        ui().button(form, "Add from zip", this::pickZip);
+        ui().note(form, "Pick a folder or zip with a SKILL.md.", "Each skill is kept in the app's own store and can be picked per profile.");
+    }
+
+    void pending(LinearLayout form) {
+        SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
+        if (library == null) return;
+        for (Store.Skill skill : library.pending()) {
+            String title = skill.name == null || skill.name.isEmpty() ? "New skill" : skill.name + " update";
+            String reason = skill.pendingReason == null || skill.pendingReason.isEmpty()
+                ? "No reason given." : McpServers.clean(skill.pendingReason);
+            ui().link(form, title, reason, () -> app.approvalsUi.showSkillApproval(skill.id));
         }
-        LinearLayout add = app.row();
-        TextView folder = app.button("Add from folder", false, this::pickFolder);
-        TextView zip = app.button("Add from zip", false, this::pickZip);
-        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, -2, 1);
-        add.addView(folder, p1);
-        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, -2, 1);
-        p2.leftMargin = app.dp(6);
-        add.addView(zip, p2);
-        form.addView(add);
-        app.space(form, 8);
-        form.addView(app.text("Pick a folder or zip that contains a SKILL.md. Each skill is kept in the app's own store and can be picked per profile.",
-            12, app.MUTED, false));
     }
 
     private void remove(Store.Skill skill) {
         if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         app.confirm("Remove skill?", "\"" + skill.name + "\" is removed from every profile and moved to quarantine.", () ->
-            app.removeSkillAndQuarantine(skill.id, app::showSettings));
+            app.removeSkillAndQuarantine(skill.id, ui()::refresh));
     }
 
     private void goBack(Store.Skill skill) {
@@ -122,61 +91,9 @@ final class SkillsUi {
         try {
             Store.Skill changed = app.sessions.skills.goBack(skill.id);
             app.toast("Now using the previous version of " + changed.name);
-            app.showSettings();
+            ui().refresh();
         } catch (Exception ex) {
             app.alert("Skill error", message(ex));
-        }
-    }
-
-    // ---- profile editor ----
-
-    void profileSection(LinearLayout form, LinkedHashSet<String> picked, Store.Profile existing) {
-        form.addView(app.text("Skills", 14, app.WHITE, true));
-        app.space(form, 4);
-        form.addView(app.text("Pick the shared skills this profile may use. Removing a picked skill stops a running reply for this profile.",
-            13, app.MUTED, false));
-        app.space(form, 10);
-        SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
-        List<Store.Skill> list = library == null ? Collections.<Store.Skill>emptyList() : library.approved();
-        if (list.isEmpty()) {
-            form.addView(app.text("No skills yet. Add one in Settings.", 13, app.MUTED, false));
-            app.space(form, 18);
-            return;
-        }
-        LinearLayout box = app.column();
-        form.addView(box);
-        app.space(form, 18);
-        renderProfile(box, picked);
-    }
-
-    private void renderProfile(LinearLayout box, LinkedHashSet<String> picked) {
-        box.removeAllViews();
-        SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
-        if (library == null) return;
-        for (Store.Skill skill : library.approved()) {
-            LinearLayout card = app.column();
-            app.pad(card, 15, 12);
-            card.setBackground(app.shape(app.PANEL, app.LINE, 12));
-            LinearLayout head = app.row();
-            LinearLayout text = app.column();
-            text.addView(app.text(skill.name, 15, app.WHITE, true));
-            TextView desc = app.text(McpServers.clean(skill.description), 12, app.MUTED, false);
-            desc.setMaxLines(2);
-            desc.setEllipsize(TextUtils.TruncateAt.END);
-            text.addView(desc);
-            app.expand(head, text);
-            Switch pick = new Switch(app);
-            pick.setChecked(picked.contains(skill.id));
-            pick.setContentDescription("Use " + skill.name);
-            pick.setOnCheckedChangeListener((v, checked) -> {
-                if (checked) picked.add(skill.id); else picked.remove(skill.id);
-                renderProfile(box, picked);
-            });
-            head.addView(pick);
-            card.addView(head);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = app.dp(8);
-            box.addView(card, lp);
         }
     }
 
@@ -284,7 +201,7 @@ final class SkillsUi {
         if (saved == null) { notAdded(error); return; }
         importing = false;
         if (app.isDestroyed()) return;
-        app.showSettings();
+        ui().refresh();
         app.toast("Added skill " + saved.name);
     }
 

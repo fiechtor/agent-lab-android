@@ -15,32 +15,19 @@ final class ApprovalsUi {
 
     ApprovalsUi(MainActivity app) { this.app = app; }
 
+    private SettingsUi ui() { return app.settingsUi; }
+
     private static String message(Throwable e) {
         String m = e == null ? null : e.getMessage();
         return m == null || m.trim().isEmpty() ? "The change could not be made." : m;
     }
 
-    // ---- pending proposal list in Settings ----
+    // ---- pending proposals in Settings ----
 
-    void proposalsSection(LinearLayout form) {
-        if (app.store == null || app.store.proposals.isEmpty()) return;
-        form.addView(app.heading("Proposals"));
-        for (Proposals.Proposal p : new ArrayList<>(app.store.proposals)) {
-            LinearLayout c = app.card();
-            c.addView(app.text("Builder proposal · " + p.changes.size() + " change" + (p.changes.size() == 1 ? "" : "s"),
-                16, app.WHITE, true));
-            app.space(c, 4);
-            TextView reason = app.text(McpServers.clean(p.reason), 13, app.MUTED, false);
-            reason.setMaxLines(3);
-            reason.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            c.addView(reason);
-            app.space(c, 8);
-            c.addView(app.button("Review", false, () -> showProposal(p.id)));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = app.dp(8);
-            form.addView(c, lp);
-        }
-        app.space(form, 18);
+    void pending(LinearLayout form) {
+        for (Proposals.Proposal p : new ArrayList<>(app.store.proposals))
+            ui().link(form, "Builder proposal · " + SettingsSearch.count(p.changes.size(), "change"), McpServers.clean(p.reason),
+                () -> showProposal(p.id));
     }
 
     // ---- skill approval screen ----
@@ -53,9 +40,17 @@ final class ApprovalsUi {
             app.showSettings();
             return;
         }
+        ui().open(new SettingsUi.Screen("tools:approve-skill:" + skillId, "Approve skill", form -> loadSkillApproval(form, skillId)));
+    }
+
+    private void loadSkillApproval(final LinearLayout form, final String skillId) {
+        final Store.Skill live = app.store.findSkill(skillId);
+        if (live == null || !live.pending()) {
+            form.addView(app.text("That skill is no longer waiting for approval.", 14, app.MUTED, false));
+            return;
+        }
         final String shownVersion = live.pendingVersion;
         final String currentVersion = live.currentVersion == null ? "" : live.currentVersion;
-        final LinearLayout form = app.page("Approve skill", app::showSettings);
         form.addView(app.text("Loading the submission…", 14, app.MUTED, false));
         final View screen = app.frame;
         final SkillLibrary library = app.sessions.skills;
@@ -77,15 +72,15 @@ final class ApprovalsUi {
             final Skills.VersionInfo loadedInfo = info;
             final List<Skills.FilePreview> loadedPreviews = previews;
             SessionManager.INSTANCE.main.post(() -> {
-                if (app.isDestroyed() || app.frame != screen) return;
+                if (app.isDestroyed() || !ui().showing(screen)) return;
                 if (!stillPending(skillId, shownVersion)) {
                     app.toast("That skill changed. Open it again.");
-                    app.showSettings();
+                    ui().close();
                     return;
                 }
                 if (failure != null) {
                     app.alert("Skill error", failure);
-                    app.showSettings();
+                    ui().close();
                     return;
                 }
                 buildSkillApproval(form, skillId, shownVersion, loadedInfo, loadedPreviews, library);
@@ -101,10 +96,8 @@ final class ApprovalsUi {
     private void buildSkillApproval(LinearLayout form, final String skillId, final String shownVersion,
             Skills.VersionInfo info, List<Skills.FilePreview> previews, final SkillLibrary library) {
         Store.Skill live = app.store.findSkill(skillId);
-        if (live == null || info == null) { app.showSettings(); return; }
+        if (live == null || info == null) { ui().close(); return; }
         form.removeAllViews();
-        form.addView(app.text("Approve skill", 22, app.WHITE, true));
-        app.space(form, 6);
         form.addView(app.text("Skill", 11, app.MUTED, true));
         form.addView(app.text(Proposals.visibleText(info.name), 19, app.WHITE, true));
         app.space(form, 4);
@@ -150,7 +143,7 @@ final class ApprovalsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(skillId, shownVersion)) {
                 app.toast("That skill changed. Open it again.");
-                app.showSettings();
+                ui().close();
                 return;
             }
             busy[0] = true;
@@ -158,7 +151,7 @@ final class ApprovalsUi {
                 Store.Skill saved = library.approvePending(skillId, shownVersion);
                 app.sessions.syncApprovals();
                 app.toast("Approved " + saved.name + ". Pick it in a profile to use it.");
-                app.showSettings();
+                ui().close();
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Skill error", message(ex));
@@ -180,7 +173,7 @@ final class ApprovalsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(skillId, shownVersion)) {
                 app.toast("That skill changed. Open it again.");
-                app.showSettings();
+                ui().close();
                 return;
             }
             busy[0] = true;
@@ -189,7 +182,7 @@ final class ApprovalsUi {
                 Store.Skill saved = library.rejectPending(skillId, note.getText().toString().trim());
                 app.sessions.syncApprovals();
                 app.toast("Rejected " + (saved.rejectedName.isEmpty() ? "the skill" : saved.rejectedName));
-                app.showSettings();
+                ui().close();
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Skill error", message(ex));
@@ -294,10 +287,18 @@ final class ApprovalsUi {
         Proposals.Proposal p = app.store == null ? null : app.store.findProposal(id);
         if (p == null) {
             app.toast("That proposal is no longer waiting.");
-            app.showSettings();
+            ui().close();
             return;
         }
-        LinearLayout form = app.page("Proposal", app::showSettings);
+        ui().open(new SettingsUi.Screen("tools:proposal:" + id, "Proposal", form -> drawProposal(form, id)));
+    }
+
+    private void drawProposal(LinearLayout form, String id) {
+        Proposals.Proposal p = app.store.findProposal(id);
+        if (p == null) {
+            form.addView(app.text("That proposal is no longer waiting.", 14, app.MUTED, false));
+            return;
+        }
         form.addView(app.text("Builder's proposal", 22, app.WHITE, true));
         app.space(form, 4);
         form.addView(app.text("Tap-only review. Unticking a change drops anything that depends on it. Nothing is applied until you tap Apply.",
@@ -420,7 +421,7 @@ final class ApprovalsUi {
                     return;
                 }
                 app.toast("Applied " + chosen.size() + " of " + total + " changes");
-                app.showSettings();
+                ui().close();
             });
         }
 
@@ -431,7 +432,7 @@ final class ApprovalsUi {
                 app.store.removeProposal(proposal.id);
                 app.sessions.syncApprovals();
                 app.toast("Proposal rejected");
-                app.showSettings();
+                ui().close();
             } catch (Exception ex) {
                 busy = false;
                 app.alert("Proposal error", message(ex));
