@@ -287,7 +287,7 @@ final class ApprovalsUi {
         Proposals.Proposal p = app.store == null ? null : app.store.findProposal(id);
         if (p == null) {
             app.toast("That proposal is no longer waiting.");
-            ui().close("tools:approve-skill:");
+            ui().refresh();
             return;
         }
         ui().open(new SettingsUi.Screen("tools:proposal:" + id, "Proposal", form -> drawProposal(form, id)));
@@ -421,7 +421,7 @@ final class ApprovalsUi {
                     return;
                 }
                 app.toast("Applied " + chosen.size() + " of " + total + " changes");
-                ui().close("tools:proposal:");
+                ui().close("tools:proposal:" + proposal.id);
             });
         }
 
@@ -432,7 +432,7 @@ final class ApprovalsUi {
                 app.store.removeProposal(proposal.id);
                 app.sessions.syncApprovals();
                 app.toast("Proposal rejected");
-                ui().close("tools:proposal:");
+                ui().close("tools:proposal:" + proposal.id);
             } catch (Exception ex) {
                 busy = false;
                 app.alert("Proposal error", message(ex));

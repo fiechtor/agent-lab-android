@@ -19,6 +19,7 @@ final class SettingsUi {
     interface Drawer { void draw(LinearLayout form); }
     static final class Screen {
         String key;
+        // Null for a screen named by its key, whose title follows the record's name.
         final String title;
         final Drawer drawer;
         // Runs when the screen is left, to cancel work that only it can receive.
@@ -80,7 +81,7 @@ final class SettingsUi {
         stack.add(screen);
     }
     private Screen screenFor(String key) {
-        return new Screen(key, app.screens.title(key), form -> app.screens.draw(key, form));
+        return new Screen(key, null, form -> app.screens.draw(key, form));
     }
     String top() { return stack.isEmpty() ? MAIN : stack.get(stack.size() - 1).key; }
     // True while the given drawn view is still on screen; async work checks it.
@@ -117,7 +118,9 @@ final class SettingsUi {
     }
     // Whether the screen on show has this key, or a key under this prefix ending in ":".
     boolean at(String key) {
-        return app.inSettings() && (key.endsWith(":") ? top().startsWith(key) : top().equals(key));
+        if (!app.inSettings()) return false;
+        if (key.endsWith("/:")) return top().startsWith(key.substring(0, key.length() - 1));
+        return key.endsWith(":") ? top().startsWith(key) : top().equals(key);
     }
     // Closes that screen without asking, after its record was deleted or added. When the
     // owner has moved on, what is on show is only redrawn.
@@ -166,6 +169,7 @@ final class SettingsUi {
     SettingsDraft draft() { return draft(scope(top())); }
     private int changes(String scope) {
         SettingsDraft d = scope == null ? null : drafts.get(scope);
+        if (d != null) d.prune();
         return d == null ? 0 : d.changes();
     }
     // Moves a new record's draft and screens to its saved id.
@@ -183,6 +187,7 @@ final class SettingsUi {
         if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         SettingsDraft d = drafts.get(scope(top()));
         if (d == null) return;
+        d.prune();
         app.hideKeyboardIfAny();
         ask(d, d.questions(), 0);
     }
@@ -229,7 +234,7 @@ final class SettingsUi {
         app.pad(bar, 12, 10);
         boolean main = screen.key.equals(MAIN);
         bar.addView(icon(main ? Icons.CLOSE : Icons.BACK, main ? "Close" : "Back", this::back));
-        TextView title = app.text(screen.title, 20, app.WHITE, true);
+        TextView title = app.text(screen.title != null ? screen.title : app.screens.title(screen.key), 20, app.WHITE, true);
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         app.pad(title, 8, 0);

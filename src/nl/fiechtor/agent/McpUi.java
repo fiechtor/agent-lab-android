@@ -122,6 +122,7 @@ final class McpUi {
     // Saving a server also fetches its tools.
     private final class Saver extends SettingsDraft.Saver {
         @Override String screen(SettingsDraft.Part part) { return "server:" + part.id; }
+        @Override boolean gone(SettingsDraft.Part part) { return !part.id.equals("new") && app.store.findServer(part.id) == null; }
         private LinkedHashMap<String,String> headers(SettingsDraft.Part part, McpServers.Server existing) {
             return McpServers.parseHeaders(part.get("headers"),
                 existing == null || existing.keyError ? null : existing.headers);

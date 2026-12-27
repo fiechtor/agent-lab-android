@@ -224,7 +224,8 @@ final class WakeUi {
         ui().section(form, "Wake words");
         ui().note(form, "Say a phrase to open a profile.",
             "On-device wake words open Agent Lab profiles, by voice or text. The microphone is released before the profile opens. Only Agent Lab profiles are launched; other apps are not routing targets.\n\n"
-            + WakeUiModel.MIGRATION_NOTE + "\n\n" + WakeUiModel.SELF_NOTE);
+            + WakeUiModel.SELF_NOTE);
+        ui().warn(form, WakeUiModel.MIGRATION_NOTE, app.AMBER);
         LinearLayout status = app.card();
         status.setClickable(false);
         LinearLayout top = app.row();
@@ -478,6 +479,9 @@ final class WakeUi {
 
     private final class WordSaver extends SettingsDraft.Saver {
         @Override String screen(SettingsDraft.Part part) { return "wake:" + part.id; }
+        @Override boolean gone(SettingsDraft.Part part) {
+            return !part.id.equals("new") && WakeControl.loadStore(app).findWakeWord(part.id) == null;
+        }
         private WakeStore.WakeWord candidate(WakeStore store, SettingsDraft.Part part) {
             WakeStore.WakeWord w = part.id.equals("new") ? new WakeStore.WakeWord() : store.findWakeWord(part.id);
             if (w == null) throw new IllegalArgumentException("That wake word no longer exists.");

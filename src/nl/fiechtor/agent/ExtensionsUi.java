@@ -70,6 +70,8 @@ final class ExtensionsUi {
         if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         app.confirm("Remove extension?", "\"" + ext.name + "\" is removed from every profile and moved to quarantine.", () ->
             app.removeExtensionAndQuarantine(ext.id, () -> {
+                Store.Extension left = app.store.findExtension(ext.id);
+                if (left != null && left.approved()) { ui().refresh(); return; }
                 ui().draft(SettingsSearch.TOOLS).remove("extension", ext.id);
                 if (ui().at("extension:" + ext.id)) ui().open("tools:extensions");
                 else ui().refresh();
@@ -196,7 +198,9 @@ final class ExtensionsUi {
                 "One set of values is shared by every profile. Secrets are stored encrypted. Required settings are marked *; without them its tools are unavailable.");
             SettingsDraft.Part part = ui().draft().part("extension", extensionId);
             Map<String,String> values = Extensions.formValues(manifest, library.settingsFor(manifest.name));
+            part.startSync();
             for (Extensions.Setting setting : manifest.settings) part.sync("set." + setting.key, values.get(setting.key));
+            part.endSync();
             part.saver = new Saver(manifest);
             for (Extensions.Setting setting : manifest.settings) input(form, part, setting);
         }
@@ -234,6 +238,10 @@ final class ExtensionsUi {
             return out;
         }
         @Override String screen(SettingsDraft.Part part) { return "extension:" + part.id; }
+        @Override boolean gone(SettingsDraft.Part part) {
+            Store.Extension ext = app.store.findExtension(part.id);
+            return ext == null || !ext.approved();
+        }
         @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
             Map<String,String> raw = raw(part);
             for (Extensions.Setting setting : manifest.settings) {
@@ -519,8 +527,10 @@ final class ExtensionsUi {
 
     // A pending test prompt cannot be answered after the screen is replaced; cancel its Builder call.
     void onScreenReplaced() {
-        // A redraw of the test screen keeps its prompt.
-        if (app.settingsUi != null && app.inSettings() && TEST.equals(ui().top())) return;
+        if (app.settingsUi == null) return;
+        // A redraw of the test screen keeps its prompt. Anything else drawn over it ends it.
+        if (app.inSettings() && TEST.equals(ui().top())) return;
+        if (app.inSettings()) ui().drop(TEST);
         cancelTestPrompt();
     }
     private void cancelTestPrompt() {
@@ -607,6 +617,7 @@ final class ExtensionsUi {
         final TextView[] runButton = new TextView[1];
         runButton[0] = app.button("Run test", true, () -> {
             if (running[0] || app.deleting) return;
+            if (activeTestPrompt != prompt) { app.toast("That test is no longer pending."); return; }
             Map<String,String> raw = collector == null ? new LinkedHashMap<String,String>() : collector.collect();
             try {
                 Extensions.normalizeValues(request.manifest, raw);

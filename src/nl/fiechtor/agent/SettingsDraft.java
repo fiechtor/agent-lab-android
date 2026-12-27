@@ -12,6 +12,8 @@ final class SettingsDraft {
         Problem(String field, String message) { this.field = field; this.message = message; }
     }
     static abstract class Saver {
+        // True when the record this part edits no longer exists.
+        boolean gone(Part part) { return false; }
         // Null when the part can be saved.
         Problem check(Part part) { return null; }
         // A question the owner must accept before this part is saved, or null.
@@ -89,6 +91,13 @@ final class SettingsDraft {
     void remove(String kind, String id) {
         Part p = find(kind, id);
         if (p != null) parts.remove(p);
+    }
+    // Drops the parts of records that were removed elsewhere.
+    void prune() {
+        for (Iterator<Part> i = parts.iterator(); i.hasNext();) {
+            Part p = i.next();
+            if (p.saver != null && p.saver.gone(p)) i.remove();
+        }
     }
     int changes() {
         int n = 0;

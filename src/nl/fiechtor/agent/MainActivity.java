@@ -1423,7 +1423,7 @@ public class MainActivity extends Activity {
                 if(active){currentSessionPath="";newSessionSelected=false;runtime=null;openCurrentSelection();}
                 deleting=false;
                 settingsUi.draft("profile:"+profile.id).remove("profile",profile.id);
-                if(settingsUi.at("profile:"+profile.id)||settingsUi.at("profile:"+profile.id+"/model"))settingsUi.open("category:"+SettingsSearch.PROFILES);
+                if(settingsUi.at("profile:"+profile.id)||settingsUi.at("profile:"+profile.id+"/:"))settingsUi.open("category:"+SettingsSearch.PROFILES);
                 else settingsUi.refresh();
             });
         });

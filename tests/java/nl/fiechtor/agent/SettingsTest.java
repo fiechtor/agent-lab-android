@@ -47,6 +47,14 @@ public class SettingsTest {
         check(part.fields("ext:").isEmpty(), "and not listed");
         draft.remove("chat", "");
         check(draft.find("chat", "") == null, "removed");
+        SettingsDraft.Part gone = draft.part("p", "x");
+        gone.set("name", "new");
+        gone.saver = new SettingsDraft.Saver() {
+            boolean gone(SettingsDraft.Part p) { return true; }
+            SettingsDraft.Step save(SettingsDraft.Part p) { return null; }
+        };
+        draft.prune();
+        equal(0, draft.changes(), "a removed record's changes are dropped");
     }
 
     static SettingsDraft.Saver saver(List<String> log, String bad, boolean fails) {

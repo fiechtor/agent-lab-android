@@ -45,7 +45,9 @@ final class ProfilesUi {
     }
     private void use(Store.Profile p) {
         if (app.deleting) { app.toast("Wait for the deletion to finish"); return; }
-        app.switchProfile(p.id);
+        // The active profile keeps the session that is open.
+        if (p.id.equals(app.store.activeProfileId)) app.showChat();
+        else app.switchProfile(p.id);
     }
 
     // ---- the editor's draft ----
@@ -155,6 +157,9 @@ final class ProfilesUi {
     }
 
     private final class Saver extends SettingsDraft.Saver {
+        @Override boolean gone(SettingsDraft.Part part) {
+            return !part.id.equals(NEW) && app.store.findProfile(part.id) == null;
+        }
         @Override String screen(SettingsDraft.Part part) {
             SettingsDraft.Problem problem = check(part);
             boolean model = problem != null && (problem.field.equals("provider") || problem.field.equals("model"));
@@ -165,7 +170,11 @@ final class ProfilesUi {
             try {
                 if (!part.id.equals(NEW) && app.store.findProfile(part.id) == null)
                     throw new IllegalArgumentException("Profile not found.");
-                Store.checkName(part.get("name"));
+                String name = Store.checkName(part.get("name"));
+                Store.Profile existing = part.id.equals(NEW) ? null : app.store.findProfile(part.id);
+                boolean builtin = existing != null && Builder.isBuiltin(existing);
+                if (!builtin && Builder.NAME.equalsIgnoreCase(name) && (existing == null || !name.equalsIgnoreCase(existing.name)))
+                    throw new IllegalArgumentException("That name is reserved for the built-in Builder.");
                 at = "provider";
                 if (app.store.findProvider(part.get("provider")) == null) throw new IllegalArgumentException("Choose a provider.");
                 at = "model";
