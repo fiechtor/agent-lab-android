@@ -192,8 +192,10 @@ final class ExtensionsUi {
         }
         ui().warn(form, McpServers.clean(manifest.description), app.MUTED);
         ui().section(form, "Settings");
-        if (manifest.settings.isEmpty()) ui().warn(form, "This extension has no settings.", app.MUTED);
-        else {
+        if (manifest.settings.isEmpty()) {
+            ui().draft().remove("extension", extensionId);
+            ui().warn(form, "This extension has no settings.", app.MUTED);
+        } else {
             ui().note(form, "Shared by every profile. * is required.",
                 "One set of values is shared by every profile. Secrets are stored encrypted. Required settings are marked *; without them its tools are unavailable.");
             SettingsDraft.Part part = ui().draft().part("extension", extensionId);
@@ -201,7 +203,7 @@ final class ExtensionsUi {
             part.startSync();
             for (Extensions.Setting setting : manifest.settings) part.sync("set." + setting.key, values.get(setting.key));
             part.endSync();
-            part.saver = new Saver(manifest);
+            part.saver = new Saver(manifest, ext.currentVersion);
             for (Extensions.Setting setting : manifest.settings) input(form, part, setting);
         }
         if (!ext.previousVersion.isEmpty()) ui().button(form, "Go back", () -> goBack(ext));
@@ -231,7 +233,8 @@ final class ExtensionsUi {
 
     private final class Saver extends SettingsDraft.Saver {
         final Extensions.Manifest manifest;
-        Saver(Extensions.Manifest manifest) { this.manifest = manifest; }
+        final String version;
+        Saver(Extensions.Manifest manifest, String version) { this.manifest = manifest; this.version = version; }
         private Map<String,String> raw(SettingsDraft.Part part) {
             LinkedHashMap<String,String> out = new LinkedHashMap<>();
             for (Extensions.Setting setting : manifest.settings) out.put(setting.key, part.get("set." + setting.key));
@@ -240,7 +243,7 @@ final class ExtensionsUi {
         @Override String screen(SettingsDraft.Part part) { return "extension:" + part.id; }
         @Override boolean gone(SettingsDraft.Part part) {
             Store.Extension ext = app.store.findExtension(part.id);
-            return ext == null || !ext.approved();
+            return ext == null || !version.equals(ext.currentVersion);
         }
         @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
             Map<String,String> raw = raw(part);
@@ -632,8 +635,11 @@ final class ExtensionsUi {
             runButton[0].setEnabled(false);
             runButton[0].setAlpha(.55f);
             prompt.run(raw, (passed, summary) -> {
-                activeTestPrompt = null;
-                activeTestRunning = false;
+                // A newer test may have taken over meanwhile; leave its state alone.
+                if (activeTestPrompt == prompt) {
+                    activeTestPrompt = null;
+                    activeTestRunning = false;
+                }
                 running[0] = false;
                 if (app.isDestroyed()) return;
                 if (ui().showing(screen[0])) showTestResult(passed, summary);

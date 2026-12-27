@@ -14,6 +14,8 @@ final class ProfilesUi {
     private final MainActivity app;
     // Thinking levels the model lists, by provider and model; null when it lists none.
     private final HashMap<String,List<String>> levels = new HashMap<>();
+    // Model lists that could not be loaded; tried again after a visit to the editor's main page.
+    private final Set<String> failed = new HashSet<>();
     private final HashSet<String> open = new HashSet<>();
 
     ProfilesUi(MainActivity app) { this.app = app; }
@@ -250,6 +252,7 @@ final class ProfilesUi {
     }
 
     private void main(LinearLayout form, SettingsDraft.Part part, Store.Profile existing, boolean builtin, String key) {
+        failed.clear();
         EditText name = ui().field(form, "Name", "e.g. Default", part, "name", false);
         if (builtin) { name.setEnabled(false); name.setAlpha(.6f); }
         String prompt = part.get("prompt").trim().replace('\n', ' ');
@@ -307,20 +310,20 @@ final class ProfilesUi {
                 ui().refresh();
             }));
         String cache = part.get("provider") + "\n" + model;
-        if (provider != null && !provider.custom() && !model.isEmpty() && !levels.containsKey(cache)) {
+        if (provider != null && !provider.custom() && !model.isEmpty() && !levels.containsKey(cache) && !failed.contains(cache)) {
             final View screen = app.frame;
             app.loadModels(provider, false, model, (models, error) -> {
                 List<String> found = null;
                 if (error == null && models != null)
                     for (ModelCatalog.Model m : models)
                         if (m.id.equals(model) && m.thinkingLevels != null && !m.thinkingLevels.isEmpty()) found = m.thinkingLevels;
-                // A failed load is not remembered, so the next visit tries again.
-                if (error != null || app.isDestroyed()) return;
-                levels.put(cache, found);
+                if (app.isDestroyed()) return;
+                if (error != null) failed.add(cache);
+                else levels.put(cache, found);
                 if (ui().showing(screen)) ui().refresh();
             });
         }
-        boolean unknown = levels.containsKey(cache) && levels.get(cache) == null;
+        boolean unknown = failed.contains(cache) || levels.containsKey(cache) && levels.get(cache) == null;
         List<String> allowed = levels.get(cache) != null ? levels.get(cache) : Arrays.asList(Store.THINKING);
         ui().section(form, "Thinking level");
         String thinking = part.get("thinking");

@@ -140,15 +140,9 @@ final class ProviderUi {
                     throw new IllegalArgumentException("Enter an API key.");
                 return null;
             } catch (Exception ex) {
-                if (at.equals("extra")) at = extraField(ex.getMessage());
+                if (ex instanceof ModelCatalog.FieldException) at = "extra." + ((ModelCatalog.FieldException)ex).key;
                 return new SettingsDraft.Problem(at, ex.getMessage());
             }
-        }
-        // The extra field an error is about: the one it names, else Azure's endpoint.
-        private String extraField(String message) {
-            for (ModelCatalog.Field extra : ModelCatalog.fieldsFor(engineId))
-                if (message != null && message.contains(extra.label)) return "extra." + extra.key;
-            return "extra.endpoint";
         }
         @Override boolean gone(SettingsDraft.Part p) { return !p.id.startsWith("new:") && existing() == null; }
         @Override String question(SettingsDraft.Part p) {

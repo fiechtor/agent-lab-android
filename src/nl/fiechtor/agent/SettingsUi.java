@@ -125,6 +125,13 @@ final class SettingsUi {
     // Closes that screen without asking, after its record was deleted or added. When the
     // owner has moved on, what is on show is only redrawn.
     void close(String key) { if (at(key)) pop(); else refresh(); }
+    // The activity shows something else than Settings. Drafts stay; the screens do not.
+    void left() {
+        if (stack.isEmpty()) return;
+        Screen top = stack.get(stack.size() - 1);
+        stack.clear();
+        if (top.leave != null) top.leave.run();
+    }
     private void leave() {
         String scope = scope(top());
         Runnable out = () -> {

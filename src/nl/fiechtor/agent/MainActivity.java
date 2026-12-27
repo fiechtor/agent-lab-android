@@ -804,7 +804,7 @@ public class MainActivity extends Activity {
         return provider!=null&&(provider.keyError||provider.needsSignIn());
     }
     void showChat(){
-        settings=false;base();
+        settingsUi.left();settings=false;base();
         LinearLayout header=row();pad(header,20,16);
         LinearLayout name=column();
         name.addView(text("Agent Lab",23,WHITE,true));
@@ -1339,7 +1339,7 @@ public class MainActivity extends Activity {
     }
     private void showSessions(){
         if(voice!=null)voice.close();
-        settings=true;base();sessions.setLooking(null);
+        settingsUi.left();settings=true;base();sessions.setLooking(null);
         LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Sessions",22,WHITE,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
         ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         Store.Profile active=store.activeProfile();
@@ -1805,7 +1805,7 @@ public class MainActivity extends Activity {
         else voice.openBar();
     }
     private void showVoiceFull(){
-        settings=false;base();
+        settingsUi.left();settings=false;base();
         if(voice!=null)voice.attachFull(root);
         sessions.setLooking(runtime);
         syncConfirmationUi();syncAskUi();
