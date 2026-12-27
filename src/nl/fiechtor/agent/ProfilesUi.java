@@ -334,7 +334,7 @@ final class ProfilesUi {
                 ui().refresh();
             });
         }
-        else if (!allowed.contains(thinking))
+        if (!offUnsupported && !allowed.contains(thinking))
             ui().warn(form, "The saved level " + thinking + " is not listed for this model.", app.AMBER);
         if (offUnsupported) ui().warn(form, allowed.contains("off") ? "Unlisted model: Off uses provider default."
             : "Off not supported: provider default.", app.AMBER);
