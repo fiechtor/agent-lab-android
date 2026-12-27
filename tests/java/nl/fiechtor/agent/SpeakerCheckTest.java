@@ -38,6 +38,10 @@ public class SpeakerCheckTest {
     }
 
     public static void main(String[] args) {
+        boolean[] sparse = new boolean[60];
+        for (int f = 0; f < 60; f += 3) sparse[f] = true;
+        java.util.List<SpeakerCheck.Run> sparseRuns = SpeakerCheck.runs(sparse, 60 * SpeakerCheck.FRAME);
+        check(sparseRuns.size() == 1 && sparseRuns.get(0).speechMs == 640, "a run counts its active speech, not its span");
         equal(SpeakerFacts.Fact.MATCH, fact(audio(0, 10, 1, 60, 0, 30), 30), "one breath from the owner matches");
         equal(SpeakerFacts.Fact.MATCH, fact(audio(0, 10, 1, 25, 0, 20, 1, 40, 0, 30), 36), "two long owner runs match");
         equal(SpeakerFacts.Fact.MATCH, fact(audio(1, 40, 0, 5, 1, 40), 25), "a closure inside a word does not split a run");
