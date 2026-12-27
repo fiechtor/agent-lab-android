@@ -36,6 +36,8 @@ final class TimedCommands {
         boolean askConfirmed;
         boolean inFlight;
         boolean undo;           // this entry switches back a temporary duration
+        boolean restricted;     // created by a restricted wake command; no confirmation allowed later
+        WakeGuard.Speaker speaker = WakeGuard.Speaker.MISMATCH;
 
         Entry copy() {
             Entry e = new Entry();
@@ -46,6 +48,9 @@ final class TimedCommands {
             e.canonical = new LinkedHashMap<>(canonical);
             e.display = new LinkedHashMap<>(display);
             e.dueAt = dueAt; e.askConfirmed = askConfirmed; e.inFlight = inFlight; e.undo = undo;
+            e.restricted = restricted;
+            e.speaker = speaker;
+            if (e.restricted) { e.sessionPath = ""; e.sessionId = ""; e.utterance = ""; }
             return e;
         }
     }
@@ -61,7 +66,8 @@ final class TimedCommands {
         LinkedHashMap<String,String> display = new LinkedHashMap<>();
         String state = ChatModel.State.NOT_RUN.name();
         String message = "";
-        boolean maybeHappened, partial, undo;
+        boolean maybeHappened, partial, undo, restricted;
+        WakeGuard.Speaker speaker = WakeGuard.Speaker.MISMATCH;
         long dueAt, finishedAt;
 
         Result copy() {
@@ -72,7 +78,9 @@ final class TimedCommands {
             r.canonical = new LinkedHashMap<>(canonical);
             r.display = new LinkedHashMap<>(display);
             r.state = state; r.message = message; r.maybeHappened = maybeHappened; r.partial = partial;
-            r.undo = undo; r.dueAt = dueAt; r.finishedAt = finishedAt;
+            r.undo = undo; r.restricted = restricted; r.speaker = speaker;
+            r.dueAt = dueAt; r.finishedAt = finishedAt;
+            if (r.restricted) { r.sessionPath = ""; r.sessionId = ""; r.utterance = ""; }
             return r;
         }
 
@@ -156,6 +164,17 @@ final class TimedCommands {
         return true;
     }
 
+    // Links an entry to the command and session it came from, once that command may be recorded.
+    // A restricted entry is never linked.
+    synchronized void attach(String id, String sessionPath, String sessionId, String utterance) throws IOException {
+        Entry e = internal(id);
+        if (e == null || e.restricted) return;
+        e.sessionPath = sessionPath == null ? "" : sessionPath;
+        e.sessionId = sessionId == null ? "" : sessionId;
+        e.utterance = utterance == null ? "" : utterance;
+        save();
+    }
+
     // Removes every scheduled command and pending result of a deleted profile.
     synchronized List<Entry> cancelProfile(String profileId) throws IOException {
         ArrayList<Entry> removed = new ArrayList<>();
@@ -189,7 +208,8 @@ final class TimedCommands {
         Entry e = internal(id);
         if (e == null) return false;
         entries.remove(e);
-        if (result != null) {
+        // Without a command text it belongs to no chat; only its notification is shown.
+        if (result != null && !e.restricted && !result.restricted && !result.utterance.isEmpty()) {
             Result copy = result.copy();
             if (copy.id == null || copy.id.isEmpty()) copy.id = id;
             results.add(copy);
@@ -209,7 +229,7 @@ final class TimedCommands {
             if (e.inFlight) continue;
             entries.remove(e);
             Result r = result(e, ChatModel.State.NOT_RUN.name(), ACCESS_MISSING_MESSAGE, now);
-            results.add(r);
+            if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
             made.add(r.copy());
             changed = true;
         }
@@ -229,14 +249,14 @@ final class TimedCommands {
                 Result r = result(e, ChatModel.State.UNKNOWN.name(),
                     "Outcome unknown: the scheduled command may have run before the app interrupted it; it was not run again.",
                     now, true, false);
-                results.add(r);
+                if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
                 made.add(r.copy());
                 changed = true;
             } else if (expired(e, now)) {
                 entries.remove(e);
                 Result r = result(e, ChatModel.State.NOT_RUN.name(),
                     "Not run: the scheduled command was more than two minutes overdue.", now);
-                results.add(r);
+                if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
                 made.add(r.copy());
                 changed = true;
             }
@@ -259,7 +279,7 @@ final class TimedCommands {
             String rp = r.sessionPath == null ? "" : r.sessionPath;
             boolean sameSession = !sid.isEmpty() && sid.equals(r.sessionId);
             if (Objects.equals(profileId, r.profileId) && (path.equals(rp) || sameSession)) {
-                taken.add(r.copy());
+                if (!r.restricted) taken.add(r.copy());
                 it.remove();
             }
         }
@@ -304,14 +324,17 @@ final class TimedCommands {
         Result r = new Result();
         r.maybeHappened = maybeHappened; r.partial = partial;
         r.id = e.id == null || e.id.isEmpty() ? UUID.randomUUID().toString() : e.id;
-        r.profileId = e.profileId; r.profileName = e.profileName; r.sessionPath = e.sessionPath;
-        r.sessionId = e.sessionId;
-        r.utterance = e.utterance; r.tool = e.tool; r.engineTool = e.engineTool;
+        r.profileId = e.profileId; r.profileName = e.profileName;
+        r.sessionPath = e.restricted ? "" : e.sessionPath;
+        r.sessionId = e.restricted ? "" : e.sessionId;
+        r.utterance = e.restricted ? "" : e.utterance; r.tool = e.tool; r.engineTool = e.engineTool;
         r.args = copyMap(e.args);
         r.canonical = new LinkedHashMap<>(e.canonical);
         r.display = new LinkedHashMap<>(e.display);
         r.state = state == null ? ChatModel.State.NOT_RUN.name() : state;
         r.undo = e.undo;
+        r.restricted = e.restricted;
+        r.speaker = e.speaker;
         r.message = messageFor(e.undo, r.state, message, maybeHappened);
         r.dueAt = e.dueAt; r.finishedAt = now;
         return r;
@@ -382,7 +405,7 @@ final class TimedCommands {
             Object rawResults = root.get("results");
             if (rawResults instanceof List) for (Object raw : (List<Object>) rawResults) {
                 Result r = decodeResult(raw);
-                if (r != null && !r.id.isEmpty()) results.add(r);
+                if (r != null && !r.id.isEmpty() && !r.restricted) results.add(r);
             }
         } catch (IOException | RuntimeException ignored) {
             // A corrupt schedule must not crash the app; nothing is run from it.
@@ -406,9 +429,11 @@ final class TimedCommands {
         m.put("id", e.id);
         m.put("profileId", e.profileId);
         m.put("profileName", e.profileName);
-        m.put("sessionPath", e.sessionPath);
-        m.put("sessionId", e.sessionId);
-        m.put("utterance", e.utterance);
+        if (!e.restricted) {
+            m.put("sessionPath", e.sessionPath);
+            m.put("sessionId", e.sessionId);
+            m.put("utterance", e.utterance);
+        }
         m.put("serverId", e.serverId);
         m.put("serverRevision", e.serverRevision);
         m.put("tool", e.tool);
@@ -420,6 +445,8 @@ final class TimedCommands {
         m.put("askConfirmed", e.askConfirmed);
         m.put("inFlight", e.inFlight);
         m.put("undo", e.undo);
+        m.put("restricted", e.restricted);
+        m.put("speaker", speakerName(e.speaker));
         return m;
     }
 
@@ -428,9 +455,11 @@ final class TimedCommands {
         m.put("id", r.id);
         m.put("profileId", r.profileId);
         m.put("profileName", r.profileName);
-        m.put("sessionPath", r.sessionPath);
-        m.put("sessionId", r.sessionId);
-        m.put("utterance", r.utterance);
+        if (!r.restricted) {
+            m.put("sessionPath", r.sessionPath);
+            m.put("sessionId", r.sessionId);
+            m.put("utterance", r.utterance);
+        }
         m.put("tool", r.tool);
         m.put("engineTool", r.engineTool);
         m.put("args", r.args);
@@ -441,6 +470,8 @@ final class TimedCommands {
         m.put("maybeHappened", r.maybeHappened);
         m.put("partial", r.partial);
         m.put("undo", r.undo);
+        m.put("restricted", r.restricted);
+        m.put("speaker", speakerName(r.speaker));
         m.put("dueAt", r.dueAt);
         m.put("finishedAt", r.finishedAt);
         return m;
@@ -468,6 +499,9 @@ final class TimedCommands {
         e.askConfirmed = Boolean.TRUE.equals(m.get("askConfirmed"));
         e.inFlight = Boolean.TRUE.equals(m.get("inFlight"));
         e.undo = Boolean.TRUE.equals(m.get("undo"));
+        e.restricted = Boolean.TRUE.equals(m.get("restricted"));
+        e.speaker = parseSpeaker(str(m.get("speaker")));
+        if (e.restricted) { e.sessionPath = ""; e.sessionId = ""; e.utterance = ""; }
         return e.id.isEmpty() ? null : e;
     }
 
@@ -493,9 +527,22 @@ final class TimedCommands {
         r.maybeHappened = Boolean.TRUE.equals(m.get("maybeHappened"));
         r.partial = Boolean.TRUE.equals(m.get("partial"));
         r.undo = Boolean.TRUE.equals(m.get("undo"));
+        r.restricted = Boolean.TRUE.equals(m.get("restricted"));
+        r.speaker = parseSpeaker(str(m.get("speaker")));
+        if (r.restricted) { r.sessionPath = ""; r.sessionId = ""; r.utterance = ""; }
         r.dueAt = num(m.get("dueAt"), 0);
         r.finishedAt = num(m.get("finishedAt"), 0);
         return r.id.isEmpty() ? null : r;
+    }
+
+    private static String speakerName(WakeGuard.Speaker speaker) {
+        return speaker == null ? WakeGuard.Speaker.MISMATCH.name() : speaker.name();
+    }
+
+    private static WakeGuard.Speaker parseSpeaker(String value) {
+        if (WakeGuard.Speaker.MATCH.name().equals(value)) return WakeGuard.Speaker.MATCH;
+        if (WakeGuard.Speaker.NOT_TRAINED.name().equals(value)) return WakeGuard.Speaker.NOT_TRAINED;
+        return WakeGuard.Speaker.MISMATCH;
     }
 
     private static String str(Object value) { return value instanceof String ? (String) value : ""; }

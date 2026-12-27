@@ -1,9 +1,12 @@
 package nl.fiechtor.agent;
 
 import android.app.Notification;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
@@ -23,6 +26,9 @@ final class SessionManager {
         void runSettled(SessionRuntime runtime);
         // A spoken routed command finished (handled), or fell back without sending to the LLM.
         void routedFinished(SessionRuntime runtime, String spoken, boolean handled);
+        // A restricted wake command finished or was refused. VoiceController must not read it,
+        // speak its result or start listening; WakeGuard supplies the headless feedback.
+        default void routedFinishedRestricted(SessionRuntime runtime, String spoken, boolean handled) {}
     }
 
     final Handler main = new Handler(Looper.getMainLooper());
@@ -36,6 +42,8 @@ final class SessionManager {
     ExtensionLibrary extensions;
     MainActivity activity;
     private SessionNotifier notifier;
+    private AndroidSpeaker wakeSpeaker;
+    private BroadcastReceiver screenOffReceiver;
     private AgentService service;
     private boolean serviceStarting;
     private Observer observer;
@@ -91,6 +99,7 @@ final class SessionManager {
             app = context.getApplicationContext();
             notifier = new SessionNotifier(app);
         }
+        ensureScreenOffReceiver();
         ensureRoutedMaterialized();
         ensureTimed(context);
         if (this.store == null || !storeLoaded) {
@@ -101,6 +110,23 @@ final class SessionManager {
         }
         initAuth(context);
         syncApprovals();
+    }
+
+    // Latch a lock event while a wake command is pending or running. A quick screen off/on
+    // between sampled checks still restricts every guard created before the event.
+    private void ensureScreenOffReceiver() {
+        if (app == null || screenOffReceiver != null) return;
+        final BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent != null && Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) WakeGuard.onScreenOff();
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else app.registerReceiver(receiver, filter);
+            screenOffReceiver = receiver;
+        } catch (RuntimeException ignored) {}
     }
 
     // ---- timed routed commands ----
@@ -114,6 +140,7 @@ final class SessionManager {
     // The background timed-command service loads the store itself if no activity has yet.
     synchronized boolean ensureStore(Context context) {
         ensureTimed(context);
+        ensureScreenOffReceiver();
         if (store != null && storeLoaded) return true;
         SharedPreferences prefs = context.getSharedPreferences("provider", Context.MODE_PRIVATE);
         SharedPreferences saved = context.getSharedPreferences("agentlab", Context.MODE_PRIVATE);
@@ -189,6 +216,11 @@ final class SessionManager {
             TimedAlarm.armCheck(app, entry);
         }
         return true;
+    }
+
+    void attachTimed(String id, SessionRuntime runtime, String utterance) {
+        if (timed == null || id == null || runtime == null) return;
+        try { timed.attach(id, runtime.sessionPath, runtime.sessionId, utterance); } catch (IOException ignored) {}
     }
 
     // Arms an inexact backstop while a due command is starting, in case the process dies.
@@ -291,6 +323,12 @@ final class SessionManager {
         }
         SessionRuntime rt = result.sessionPath == null || result.sessionPath.isEmpty()
             ? null : findRuntime(result.profileId, result.sessionPath);
+        if (result.restricted) {
+            Store.Profile profile = store == null ? null : store.findProfile(result.profileId);
+            wakeFeedback(profile, WakeGuard.feedback(profile, result.message,
+                result.speaker == WakeGuard.Speaker.NOT_TRAINED));
+            return;
+        }
         if (result.ok() && rt != null && isLookingAt(rt)) return;
         notifier.showTimedResult(result.profileName, Routing.timedCommandLabel(result), result.message,
             result.profileId, result.sessionPath, result.id);
@@ -396,7 +434,7 @@ final class SessionManager {
     }
 
     void materializeRouted(SessionRuntime runtime) {
-        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         RouteSessions.Materialized m = RouteSessions.materializeResult(
             profileDir(runtime.profileId), sessionDir(runtime.profileId), runtime.sessionPath);
         if (m == null) return;
@@ -409,14 +447,14 @@ final class SessionManager {
     // until the runtime closes or the next app start materializes it as a Pi session.
     void recordRoutedSession(SessionRuntime runtime, String sessionId, String utterance,
             String context, Map<String,Object> details) {
-        if (runtime == null || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || app == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         RouteSessions.record(profileDir(runtime.profileId), sessionDir(runtime.profileId),
             runtime.sessionPath, sessionId, workspaceDir(runtime.profileId).getAbsolutePath(),
             utterance, context, details, System.currentTimeMillis());
     }
 
     void recordTitle(SessionRuntime runtime, String prompt) {
-        if (runtime == null || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
+        if (runtime == null || runtime.unattached || runtime.sessionPath == null || runtime.sessionPath.isEmpty()) return;
         SessionIndex index = indexFor(runtime.profileId);
         index.touch(new File(runtime.sessionPath).getName(), prompt, System.currentTimeMillis());
         try { index.save(indexFile(runtime.profileId)); } catch (IOException ignored) {}
@@ -432,7 +470,7 @@ final class SessionManager {
     SessionRuntime unsavedActive(String profileId) {
         SessionRuntime found = null;
         for (SessionRuntime r : runtimes.values())
-            if (!r.closed && profileId.equals(r.profileId) && r.isActive()
+            if (!r.closed && !r.unattached && profileId.equals(r.profileId) && r.isActive()
                     && (r.sessionPath == null || !new File(r.sessionPath).isFile())) found = r;
         return found;
     }
@@ -443,6 +481,10 @@ final class SessionManager {
     }
 
     private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession) {
+        return buildConfig(profile, resumePath, newSession, false);
+    }
+
+    private Engine.Config buildConfig(Store.Profile profile, String resumePath, boolean newSession, boolean noSession) {
         if (profile == null || store == null) return null;
         Store.Provider provider = store.providerFor(profile);
         if (provider == null || provider.keyError || provider.needsSignIn()
@@ -450,22 +492,25 @@ final class SessionManager {
         Engine.Config config = new Engine.Config(profile.id, profile.name, provider.preset, provider.base, profile.model, provider.key,
             profile.systemPrompt, profile.thinking, Grants.grantedTools(profile),
             sessionDir(profile.id).getPath(), newSession ? null : resumePath, false);
+        config.noSession = noSession;
         config.oauth = provider.isOAuth();
         config.providerFields.putAll(provider.fields);
         config.mcp = McpServers.setup(store.serversFor(profile), config.tools);
-        if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
-        if (skills != null) {
-            SkillLibrary.Selection selection = skills.selection(profile);
-            config.skills.addAll(selection.paths);
-            config.skillIds.addAll(selection.ids);
-            config.skillNotices.addAll(selection.notices);
-        }
-        if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
-        if (extensions != null) {
-            ExtensionLibrary.Selection selection = extensions.selection(profile);
-            config.extensions.addAll(selection.extensions);
-            config.extensionNotices.addAll(selection.notices);
-            for (String tool : selection.toolNames) if (!config.tools.contains(tool)) config.tools.add(tool);
+        if (EngineFiles.profileAssetsAllowed(noSession)) {
+            if (skills == null && app != null) skills = new SkillLibrary(store, new File(app.getFilesDir(), "skills"));
+            if (skills != null) {
+                SkillLibrary.Selection selection = skills.selection(profile);
+                config.skills.addAll(selection.paths);
+                config.skillIds.addAll(selection.ids);
+                config.skillNotices.addAll(selection.notices);
+            }
+            if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
+            if (extensions != null) {
+                ExtensionLibrary.Selection selection = extensions.selection(profile);
+                config.extensions.addAll(selection.extensions);
+                config.extensionNotices.addAll(selection.notices);
+                for (String tool : selection.toolNames) if (!config.tools.contains(tool)) config.tools.add(tool);
+            }
         }
         return config;
     }
@@ -501,8 +546,13 @@ final class SessionManager {
     }
 
     private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath) {
+        return createRuntime(profile, config, sessionPath, false);
+    }
+
+    private SessionRuntime createRuntime(Store.Profile profile, Engine.Config config, String sessionPath,
+            boolean unattached) {
         publishGuard(); // Engine.start writes again and fails the session if the disk refuses.
-        SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath);
+        SessionRuntime runtime = new SessionRuntime(this, config, profile.id, profile.name, sessionPath, unattached);
         runtimes.put(runtime.id, runtime);
         String key = sessionKey(profile.id, sessionPath);
         if (key != null && closingKeys.contains(key)) {
@@ -543,6 +593,23 @@ final class SessionManager {
         String last = lastSessionPath(profileId);
         if (last != null) return openExisting(profileId, last);
         return openNew(profileId);
+    }
+
+    // At most one restricted command may own a fresh restricted runtime at a time.
+    private boolean hasActiveRestrictedWork() {
+        for (SessionRuntime r : runtimes.values())
+            if (!r.closed && (r.unattached || r.hasRestrictedWork())) return true;
+        return false;
+    }
+
+    // A restricted wake command gets a fresh engine with no saved session: no resume path,
+    // no history request, no todo restore and no session file or last-session update.
+    SessionRuntime openRestricted(String profileId) {
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        if (profile == null) return null;
+        Engine.Config config = buildConfig(profile, null, true, true);
+        if (config == null) return null;
+        return createRuntime(profile, config, null, true);
     }
 
     SessionRuntime findRuntime(String profileId, String sessionPath) {
@@ -621,32 +688,172 @@ final class SessionManager {
     }
 
     boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken) {
-        return submitPrompt(runtime, text, spoken, false);
+        return submitPrompt(runtime, text, spoken, false, null);
+    }
+
+    // An unrouted wake command that began unlocked; its guard stays with it while it waits.
+    boolean submitWakePrompt(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
+        return submitPrompt(runtime, text, spoken, false, guard);
     }
 
     // A spoken command the router handed to the LLM keeps its hidden fallback note with it,
     // including when it has to wait for a free run slot.
-    boolean submitRoutedFallback(SessionRuntime runtime, String text, boolean spoken) {
-        return submitPrompt(runtime, text, spoken, true);
+    boolean submitRoutedFallback(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
+        return submitPrompt(runtime, text, spoken, true, guard);
     }
 
-    private boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken, boolean routeFallback) {
+    private boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken, boolean routeFallback,
+            WakeGuard.Session guard) {
         if (runtime == null || runtime.closed) return false;
         if (runtime.running || runtime.queued) return false;
         RunQueue.Result result = queue.request(runtime.id);
         if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true, spoken, routeFallback);
-        else runtime.queuePrompt(text, spoken, routeFallback);
+        else runtime.queuePrompt(text, spoken, routeFallback, guard);
         return result == RunQueue.Result.QUEUED;
     }
 
     // Starts routing a spoken command when its profile has routing on; it may run while the
     // session is busy with the LLM. False means the caller should send it to the LLM as before.
     boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken) {
+        return routeSpokenIfEnabled(runtime, text, spoken, null);
+    }
+
+    boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
         if (runtime == null || runtime.closed || !runtime.ready || store == null) return false;
         Store.Profile profile = store.findProfile(runtime.profileId);
         if (profile == null || !profile.routeSimpleCommands) return false;
-        runtime.routeSpoken(text, spoken);
+        runtime.routeSpoken(text, spoken, guard);
         return true;
+    }
+
+    boolean phoneLockedNow() {
+        if (app == null) return true;
+        android.app.KeyguardManager km = (android.app.KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null) return true;
+        try { return km.isKeyguardLocked() || km.isDeviceLocked(); }
+        catch (RuntimeException e) { return true; }
+    }
+
+    // ---- wake word commands ----
+
+    // Entry point for the wake service. A returned Start with unrestricted() true means the caller
+    // uses the existing launch flow (UNRESTRICTED). A restricted Start is handled here headless and
+    // never reaches the LLM, asks a confirmation, answers another session's question or reads
+    // earlier session content aloud. The context overload also loads the stored settings when the
+    // wake service starts without an Activity.
+    WakeGuard.Start wakeCommand(final Context context, final String profileId, final String utterance,
+            final WakeGuard.Facts facts) {
+        final WakeGuard.Start start = WakeGuard.begin(facts);
+        if (!start.restricted()) return start;
+        final Context ctx = context == null ? null : context.getApplicationContext();
+        Runnable work = () -> handleRestrictedWake(ctx, profileId, utterance, start);
+        boolean needsLoad = ctx != null && (store == null || !storeLoaded);
+        if (needsLoad) {
+            // Keystore and settings disk I/O happen off the main thread; the wake service has no Activity.
+            new Thread(() -> {
+                ensureStore(ctx);
+                main.post(work);
+            }, "wake-load").start();
+        } else if (Looper.myLooper() == Looper.getMainLooper()) work.run();
+        else main.post(work);
+        return start;
+    }
+
+    private void handleRestrictedWake(Context context, String profileId, String utterance, WakeGuard.Start start) {
+        WakeGuard.Session guard = start.session;
+        if (store == null || !storeLoaded || app == null) {
+            wakeFeedback(null, WakeGuard.feedback(null, WakeGuard.fallback(guard, "engine_not_ready")));
+            return;
+        }
+        if (start.refused() || WakeGuard.speakerPolicy(guard) == WakeGuard.SpeakerPolicy.REFUSED) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.speakerMismatch(guard));
+            return;
+        }
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        if (profile == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.profileMissing(guard));
+            return;
+        }
+        if (utterance == null || utterance.trim().isEmpty()) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.unrouted(guard));
+            return;
+        }
+        if (!profile.routeSimpleCommands) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "routing_disabled"));
+            return;
+        }
+        if (app == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
+            return;
+        }
+        if (!WakeGuard.canStartRestricted(hasActiveRestrictedWork())) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.busy(guard));
+            return;
+        }
+        SessionRuntime runtime = openRestricted(profileId);
+        if (runtime == null) {
+            wakeDecisionFeedback(profileId, guard, WakeGuard.fallback(guard, "engine_not_ready"));
+            return;
+        }
+        runtime.routeSpokenRestricted(utterance, guard);
+    }
+
+    // Logs only the refusal code (never the utterance) and delivers WakeGuard's short feedback.
+    void wakeDecisionFeedback(String profileId, WakeGuard.Session guard, WakeGuard.Decision decision) {
+        if (decision == null) return;
+        String diagnostic = WakeGuard.diagnostic(decision);
+        if (!diagnostic.isEmpty()) android.util.Log.i("AgentLabWake", diagnostic);
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        wakeFeedback(profile, WakeGuard.feedback(profile, decision));
+    }
+
+    void wakeResultFeedback(String profileId, WakeGuard.Session guard, String answer) {
+        Store.Profile profile = store == null ? null : store.findProfile(profileId);
+        wakeFeedback(profile, WakeGuard.feedback(profile, answer, WakeGuard.hasTrainingWarning(guard)));
+    }
+
+    // Headless output only: AndroidSpeaker for speech/chime and a notification when silent or
+    // warning. It never touches VoiceController or the microphone.
+    private int wakeFeedbackSeq;
+
+    void wakeFeedback(Store.Profile profile, WakeGuard.Feedback feedback) {
+        if (feedback == null || app == null) return;
+        if (notifier == null) notifier = new SessionNotifier(app);
+        if (feedback.notify)
+            notifier.showWakeNotice(profile == null ? null : profile.id, profile == null ? "" : profile.name,
+                feedback.notificationTitle, feedback.notificationText, feedback.warning);
+        boolean wantSpeak = feedback.speak && !feedback.speech.isEmpty();
+        if (feedback.chime || wantSpeak) {
+            if (wakeSpeaker == null) wakeSpeaker = new AndroidSpeaker(app);
+            final int seq = ++wakeFeedbackSeq;
+            final int[] remaining = {(feedback.chime ? 1 : 0) + (wantSpeak ? 1 : 0)};
+            Runnable oneDone = () -> {
+                if (seq != wakeFeedbackSeq) return;
+                if (--remaining[0] <= 0) scheduleWakeSpeakerIdle(seq);
+            };
+            if (feedback.chime) wakeSpeaker.chime(ok -> oneDone.run());
+            if (wantSpeak) {
+                wakeSpeaker.setEngine(store == null ? "" : store.speechEngine);
+                wakeSpeaker.setLanguageVoice(profile == null ? Voice.DEFAULT_LANGUAGE : profile.voiceLanguage,
+                    profile == null ? "" : profile.voiceName);
+                wakeSpeaker.speak(Voice.cutForSpeech(feedback.speech, Voice.ASK_SPEECH_MAX),
+                    ok -> oneDone.run());
+            }
+            // A stuck TTS engine must not keep the speaker alive forever.
+            main.postDelayed(() -> {
+                if (seq != wakeFeedbackSeq || wakeSpeaker == null) return;
+                wakeSpeaker.shutdown();
+                wakeSpeaker = null;
+            }, 30000);
+        }
+    }
+
+    private void scheduleWakeSpeakerIdle(final int seq) {
+        main.postDelayed(() -> {
+            if (seq != wakeFeedbackSeq || wakeSpeaker == null) return;
+            wakeSpeaker.shutdown();
+            wakeSpeaker = null;
+        }, 1200);
     }
 
     void routedFinished(SessionRuntime runtime, String spoken, boolean handled) {
@@ -655,11 +862,17 @@ final class SessionManager {
         notifySessions();
     }
 
+    void restrictedFinished(SessionRuntime runtime, String spoken, boolean handled) {
+        if (observer != null) observer.routedFinishedRestricted(runtime, spoken, handled);
+        syncServiceAndProgress();
+        notifySessions();
+    }
+
     // Once an unfocused runtime finished its routed work, close it without losing its journaled
     // session; focus changes normally do this when picking another session.
     void pruneIdle(SessionRuntime runtime) {
         if (runtime == null || runtime.closed || runtime.isActive()) return;
-        if (runtime.id.equals(focusedId) && !runtime.configStale) return;
+        if (runtime.id.equals(focusedId) && !runtime.configStale && !runtime.unattached) return;
         if (runtimes.get(runtime.id) == runtime) removeRuntimes(Collections.singletonList(runtime), false, true, null);
     }
 
@@ -683,9 +896,7 @@ final class SessionManager {
         if (runtime == null) return;
         queue.cancelWaiting(runtime.id);
         runtime.queued = false;
-        runtime.queuedPrompt = null;
-        runtime.queuedSpoken = false;
-        runtime.queuedRouteFallback = false;
+        runtime.clearQueued();
         runtime.status = "Engine ready";
         notifyRuntime(runtime);
     }
@@ -702,7 +913,7 @@ final class SessionManager {
     }
 
     void sessionPathChanged(SessionRuntime runtime) {
-        if (runtime == null) return;
+        if (runtime == null || runtime.unattached) return;
         notifyRuntime(runtime);
         notifySessions();
     }
@@ -758,6 +969,12 @@ final class SessionManager {
         while (nextId != null) {
             SessionRuntime next = runtimes.get(nextId);
             if (next == null || next.closed) { nextId = queue.finish(nextId); continue; }
+            WakeGuard.Session guard = next.queuedGuard;
+            if (guard != null && guard.restricted()) {
+                nextId = queue.finish(next.id);
+                next.dropRestrictedQueued();
+                continue;
+            }
             if (!next.ready) {
                 next.failQueued("The engine is not ready to run the waiting prompt.");
                 if (!next.id.equals(focusedId)) {
@@ -779,7 +996,7 @@ final class SessionManager {
             String prompt = next.queuedPrompt;
             boolean spoken = next.queuedSpoken;
             boolean routeFallback = next.queuedRouteFallback;
-            next.startPrompt(prompt, false, spoken, routeFallback);
+            next.startPrompt(prompt, guard != null, spoken, routeFallback);
             break;
         }
     }
@@ -1005,7 +1222,8 @@ final class SessionManager {
             } else if (!serviceStarting) {
                 serviceStarting = true;
                 Intent intent = new Intent(app, AgentService.class);
-                app.startForegroundService(intent);
+                if (!SessionServiceGuard.start(() -> app.startForegroundService(intent)))
+                    serviceStarting = false;
             }
         } else {
             serviceStarting = false;

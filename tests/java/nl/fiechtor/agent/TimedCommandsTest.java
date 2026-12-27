@@ -252,11 +252,102 @@ public class TimedCommandsTest {
         }
     }
 
+    static void restrictedPersistence() throws Exception {
+        File dir = Files.tempDir();
+        File file = new File(dir, "timed-commands.json");
+        try {
+            TimedCommands store = new TimedCommands(file);
+            TimedCommands.Entry e = entry("r1", "p1", "/sessions/private", 1_900_000_000_000L);
+            e.restricted = true;
+            e.utterance = "turn on the private gate";
+            e.sessionId = "session-private";
+            e.speaker = WakeGuard.Speaker.NOT_TRAINED;
+            store.add(e);
+            TimedCommands.Entry saved = store.find("r1");
+            equal("", saved.utterance, "restricted entry hides utterance in memory");
+            equal("", saved.sessionPath, "restricted entry hides session path in memory");
+            equal("", saved.sessionId, "restricted entry hides session id in memory");
+            equal(WakeGuard.Speaker.NOT_TRAINED, saved.speaker, "restricted entry keeps speaker state");
+            String raw = new String(java.nio.file.Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            check(!raw.contains("private gate") && !raw.contains("/sessions/private") && !raw.contains("session-private"),
+                "restricted entry metadata is absent from disk");
+            check(raw.contains("NOT_TRAINED"), "restricted entry speaker state is written");
+            TimedCommands reloaded = new TimedCommands(file);
+            equal("", reloaded.find("r1").utterance, "restricted entry utterance stays absent after reload");
+            equal(WakeGuard.Speaker.NOT_TRAINED, reloaded.find("r1").speaker, "restricted speaker state reloads");
+
+            TimedCommands.Result result = TimedCommands.result(saved, ChatModel.State.DONE.name(), "turned on", 5000);
+            check(result.restricted, "restricted result flag");
+            equal(WakeGuard.Speaker.NOT_TRAINED, result.speaker, "restricted result carries speaker state");
+            equal("", result.utterance, "restricted result has no utterance");
+            check(store.complete("r1", result), "restricted entry completes");
+            check(store.results().isEmpty(), "restricted result is not stored");
+            TimedCommands after = new TimedCommands(file);
+            equal(0, after.entries().size(), "restricted entry removed");
+            equal(0, after.results().size(), "no restricted result persisted");
+
+            TimedCommands.Entry interrupted = entry("r2", "p1", "/sessions/private2", 2_000_000_000_000L);
+            interrupted.restricted = true;
+            interrupted.utterance = "hidden";
+            interrupted.speaker = WakeGuard.Speaker.MATCH;
+            store.add(interrupted);
+            store.markInFlight("r2");
+            List<TimedCommands.Result> made = store.reconcile(2_000_000_000_000L + 1000, Collections.<String>emptySet());
+            equal(1, made.size(), "restricted interrupted entry reports feedback");
+            check(made.get(0).restricted && made.get(0).speaker == WakeGuard.Speaker.MATCH, "restricted feedback keeps speaker state");
+            equal("", made.get(0).utterance, "restricted feedback has no utterance");
+            check(store.results().isEmpty(), "restricted interrupted result is not persisted");
+            equal(0, new TimedCommands(file).results().size(), "restricted interrupted result stays unpersisted");
+
+            TimedCommands.Entry missing = entry("r3", "p1", "/sessions/private3", 2_100_000_000_000L);
+            missing.restricted = true;
+            missing.utterance = "hidden";
+            missing.speaker = WakeGuard.Speaker.NOT_TRAINED;
+            store.add(missing);
+            made = store.accessMissing(2_099_000_000_000L, Collections.<String>emptySet());
+            equal(1, made.size(), "restricted access-missing result produced for feedback");
+            check(made.get(0).restricted && made.get(0).speaker == WakeGuard.Speaker.NOT_TRAINED, "access-missing warning state kept");
+            check(store.results().isEmpty(), "access-missing restricted result not persisted");
+        } finally {
+            Files.delete(dir);
+        }
+    }
+
+    static void wakeLinks() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("timed-links");
+        File file = dir.resolve("timed.json").toFile();
+        try {
+            TimedCommands store = new TimedCommands(file);
+            for (String id : new String[]{"kept", "dropped", "closed"}) {
+                TimedCommands.Entry e = entry(id, "p1", "", 1000L);
+                e.sessionId = ""; e.utterance = "";
+                e.restricted = "closed".equals(id);
+                store.add(e);
+            }
+            store.attach("kept", "/sessions/a", "s1", "turn on the lamp for 5 minutes");
+            store.attach("closed", "/sessions/a", "s1", "turn on the gate");
+            store.attach("missing", "/sessions/a", "s1", "nothing");
+            TimedCommands again = new TimedCommands(file);
+            equal("turn on the lamp for 5 minutes", again.find("kept").utterance, "an unrestricted wake command is linked at its end");
+            equal("/sessions/a", again.find("kept").sessionPath, "with its session");
+            equal("", again.find("closed").utterance, "a restricted entry is never linked");
+            store.complete("kept", TimedCommands.result(store.find("kept"), ChatModel.State.DONE.name(), "ok", 2000L));
+            store.complete("dropped", TimedCommands.result(store.find("dropped"), ChatModel.State.DONE.name(), "ok", 2000L));
+            equal(1, store.results().size(), "an entry of a command that became restricted leaves no result for a chat");
+            check(store.takeResults("p1", "", "").isEmpty(), "nor for a new session without a path");
+            equal(1, store.takeResults("p1", "/sessions/a", "s1").size(), "the linked result reaches its session");
+        } finally {
+            java.nio.file.Files.deleteIfExists(file.toPath()); java.nio.file.Files.delete(dir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        wakeLinks();
         persistence();
         profileCancel();
         window();
         undoWording();
+        restrictedPersistence();
         wording();
         grants();
         System.out.println("TimedCommandsTest passed " + checks + " checks.");

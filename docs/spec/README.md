@@ -16,6 +16,7 @@ What to build, from the decisions on the [planning map](https://github.com/fiech
 | 8 | [Launching](08-launching.md) | |
 | 9 | [Voice mode](09-voice.md) | |
 | 10 | [Skills, extensions and the Builder](10-skills-extensions-builder.md) | yes |
+| 11 | [Wake words](11-wake-words.md) | yes |
 
 Releases are cut when the owner asks.
 

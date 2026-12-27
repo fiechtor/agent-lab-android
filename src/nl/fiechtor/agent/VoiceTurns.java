@@ -20,6 +20,9 @@ final class VoiceTurns {
         return spokenPrompt && !leftApp;
     }
 
+    // Behind the lock screen counts as having left the app, before onStop says so.
+    static boolean silent(boolean leftApp, boolean phoneLocked) { return leftApp || phoneLocked; }
+
     static View expand(View view) { return view == View.BAR ? View.FULL : view; }
 
     // "Show chat" returns from the full screen while keeping the voice bar alive.
@@ -110,8 +113,8 @@ final class VoiceTurns {
         return false;
     }
 
-    // Only Wake Router and Agent Lab's own shortcuts start listening on a voice launch.
+    // Only internal wake and Agent Lab's own shortcuts start listening on a voice launch.
     static boolean startsListeningOnLaunch(Launch.Source source) {
-        return source == Launch.Source.WAKE_ROUTER || source == Launch.Source.SHORTCUT;
+        return source == Launch.Source.WAKE || source == Launch.Source.SHORTCUT;
     }
 }

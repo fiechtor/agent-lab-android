@@ -20,14 +20,17 @@ final class SessionRuntime {
     List<Todos.Task> todoTasks = new ArrayList<>();
     boolean todoExpanded;
 
+    final boolean unattached;
     String sessionPath, sessionId = "";
     String status = "";
     boolean ready, starting, gateReady, bootOk, closed;
     boolean historyLoaded;
     boolean queued, running, stopping;
+    boolean routeWasRestricted;
     long startMs;
     int runNumber;
     String queuedPrompt;
+    WakeGuard.Session queuedGuard;
     boolean queuedSpoken, lastRunSpoken, queuedRouteFallback, routeFallbackPromptPending;
     boolean lastRunFailed;
     boolean lastRunSignIn;
@@ -60,9 +63,12 @@ final class SessionRuntime {
         final String utterance, previous;
         final boolean spoken;
         final long generation;
-        RoutedRequest(String utterance, String previous, boolean spoken, long generation) {
+        final WakeGuard.Session guard;
+        RoutedRequest(String utterance, String previous, boolean spoken, long generation, WakeGuard.Session guard) {
             this.utterance = utterance; this.previous = previous; this.spoken = spoken; this.generation = generation;
+            this.guard = guard;
         }
+        boolean restricted() { return guard != null && guard.restricted(); }
     }
     private static final class RoutedJob {
         final RoutedRequest request;
@@ -71,7 +77,8 @@ final class SessionRuntime {
         final int serverRevision;
         final LinkedHashMap<String,String> serverHeaders;
         final List<Routing.Prepared> calls;
-        final ChatModel.Item turn;
+        final ChatModel.Item owner, turn;
+        final ChatModel viewChat;
         final Routing.Result[] results;
         final ChatModel.Part[] parts;
         final ChatModel.State[] states;
@@ -84,12 +91,13 @@ final class SessionRuntime {
         int remaining;
         boolean finished, enqueuing, applied;
         RoutedJob(RoutedRequest request, String serverId, int serverRevision, String serverUrl, String sessionId,
-                LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item turn,
-                Routing.Prepared[] inverse, long[] dueAt, long[] inverseDueAt, boolean anyTimed) {
+                LinkedHashMap<String,String> serverHeaders, List<Routing.Prepared> calls, ChatModel.Item owner, ChatModel.Item turn,
+                ChatModel viewChat, Routing.Prepared[] inverse, long[] dueAt, long[] inverseDueAt, boolean anyTimed) {
             this.request = request; this.routeId = UUID.randomUUID().toString();
+            this.viewChat = viewChat;
             this.serverId = serverId; this.serverRevision = serverRevision;
             this.serverUrl = serverUrl; this.sessionId = sessionId;
-            this.serverHeaders = serverHeaders; this.calls = calls; this.turn = turn;
+            this.serverHeaders = serverHeaders; this.calls = calls; this.owner = owner; this.turn = turn;
             this.inverse = inverse; this.dueAt = dueAt; this.inverseDueAt = inverseDueAt;
             this.anyTimed = anyTimed;
             results = new Routing.Result[calls.size()];
@@ -120,11 +128,17 @@ final class SessionRuntime {
     }
 
     SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath) {
+        this(manager, config, profileId, profileName, sessionPath, false);
+    }
+
+    SessionRuntime(SessionManager manager, Engine.Config config, String profileId, String profileName, String sessionPath,
+            boolean unattached) {
         this.manager = manager;
         this.config = config;
         this.profileId = profileId;
         this.profileName = profileName;
         this.sessionPath = sessionPath;
+        this.unattached = unattached;
         this.confirmations = new Confirmations(
             new Confirmations.Clock() { public long nowMs() { return SystemClock.elapsedRealtime(); } },
             new Confirmations.Responder() {
@@ -202,20 +216,25 @@ final class SessionRuntime {
             }, "timeout-engine").start();
             starting = false;
             ready = false;
-            if (bootOk) { status = "Gate not loaded"; chat.notice("The gate extension did not load, so the session did not start."); }
-            else { status = "Startup timeout"; chat.notice("Pi-Bolt did not respond to the runtime check within 60 seconds."); }
+            boolean hadRestricted = hasRestrictedWork();
+            if (bootOk) { status = "Gate not loaded"; if (!hadRestricted) chat.notice("The gate extension did not load, so the session did not start."); }
+            else { status = "Startup timeout"; if (!hadRestricted) chat.notice("Pi-Bolt did not respond to the runtime check within 60 seconds."); }
+            if (hadRestricted) refuseDroppedRestricted("engine_not_ready");
+            continueRouteQueue();
             manager.notifyRuntime(SessionRuntime.this);
         }, 60000);
     }
 
-    void queuePrompt(String text) { queuePrompt(text, false, false); }
-
-    void queuePrompt(String text, boolean spoken) { queuePrompt(text, spoken, false); }
-
-    void queuePrompt(String text, boolean spoken, boolean routeFallback) {
+    // A wake prompt keeps its guard while it waits and is shown and titled only once it starts:
+    // the phone may lock first, and then it leaves nothing.
+    void queuePrompt(String text, boolean spoken, boolean routeFallback, WakeGuard.Session guard) {
         invalidateRouteContext();
-        chat.owner(text);
-        manager.recordTitle(this, text);
+        routeWasRestricted = false;
+        if (guard == null) {
+            chat.owner(text);
+            manager.recordTitle(this, text);
+        }
+        queuedGuard = guard;
         queued = true;
         queuedPrompt = text;
         queuedSpoken = spoken;
@@ -224,20 +243,38 @@ final class SessionRuntime {
         manager.notifyRuntime(this);
     }
 
+    void clearQueued() {
+        queuedPrompt = null;
+        queuedSpoken = false;
+        queuedRouteFallback = false;
+        queuedGuard = null;
+    }
+
+    // A waiting wake prompt whose phone locked, even if unlocked again: feedback only.
+    void dropRestrictedQueued() {
+        WakeGuard.Session guard = queuedGuard;
+        queued = false;
+        clearQueued();
+        status = "Engine ready";
+        manager.wakeDecisionFeedback(profileId, guard, WakeGuard.unrouted(guard));
+        manager.notifyRuntime(this);
+        manager.routedFinished(this, "", true);
+        manager.pruneIdle(this);
+    }
+
     void startPrompt(String text, boolean append) { startPrompt(text, append, false, false); }
 
     void startPrompt(String text, boolean append, boolean spoken) { startPrompt(text, append, spoken, false); }
 
     void startPrompt(String text, boolean append, boolean spoken, boolean routeFallback) {
         invalidateRouteContext();
+        routeWasRestricted = false;
         if (append) {
             chat.owner(text);
             manager.recordTitle(this, text);
         }
         queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        queuedRouteFallback = false;
+        clearQueued();
         lastRunSpoken = spoken;
         running = true;
         runNumber++;
@@ -322,7 +359,10 @@ final class SessionRuntime {
     private void cancelRoutedWork(String reason) {
         boolean changed = false;
         if (!routeQueue.isEmpty()) {
-            for (RoutedRequest req : routeQueue) chat.notice(stoppedBeforeNotice(req.utterance));
+            for (RoutedRequest req : routeQueue) {
+                if (req.restricted()) manager.wakeDecisionFeedback(profileId, req.guard, WakeGuard.stopped(req.guard));
+                else chat.notice(stoppedBeforeNotice(req.utterance));
+            }
             routeQueue.clear();
             changed = true;
         }
@@ -330,8 +370,13 @@ final class SessionRuntime {
             RoutedRequest req = activeRoute;
             activeRoute = null;
             chat.clearRouteNotice();
-            chat.notice(stoppedBeforeNotice(req.utterance));
-            manager.routedFinished(this, "", true);
+            if (req.restricted()) {
+                manager.wakeDecisionFeedback(profileId, req.guard, WakeGuard.stopped(req.guard));
+                manager.restrictedFinished(this, "", false);
+            } else {
+                chat.notice(stoppedBeforeNotice(req.utterance));
+                manager.routedFinished(this, "", true);
+            }
             changed = true;
         }
         if (confirmations.hasPending()) {
@@ -339,6 +384,7 @@ final class SessionRuntime {
             changed = true;
         }
         if (closed) return;
+        refreshRestrictedFlag();
         if (changed) {
             manager.confirmationChanged(this);
             continueRouteQueue();
@@ -346,7 +392,12 @@ final class SessionRuntime {
     }
 
     void tickConfirm() {
-        if (confirmations.hasPending() && confirmations.tick()) manager.confirmationChanged(this);
+        if (!confirmations.hasPending()) return;
+        // A command that began unlocked and needs Ask is refused once the phone locks, instead of
+        // waiting in the chat and keeping later locked commands out.
+        ArrayList<String> locked = new ArrayList<>();
+        for (RoutedCall rc : routedCalls.values()) if (rc.job.request.restricted()) locked.add(rc.id);
+        if (confirmations.deny(locked, WakeGuard.UNLOCK_MESSAGE) | confirmations.tick()) manager.confirmationChanged(this);
     }
 
     void tickAsk() {
@@ -355,9 +406,7 @@ final class SessionRuntime {
 
     void failQueued(String reason) {
         queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        queuedRouteFallback = false;
+        clearQueued();
         status = "Engine error";
         chat.notice(reason);
     }
@@ -366,16 +415,53 @@ final class SessionRuntime {
 
     void routeSpoken(final String utterance) { routeSpoken(utterance, true); }
 
+    // In-app voice mode and typed messages: no wake guard at all (same as master).
     void routeSpoken(final String utterance, boolean spoken) {
+        routeSpoken(utterance, spoken, null);
+    }
+
+    // A wake-originated prompt carries its speaker/lock facts as a guard all the way.
+    void routeSpoken(final String utterance, boolean spoken, WakeGuard.Session guard) {
         if (closed || utterance == null || utterance.trim().isEmpty()) return;
         routeGeneration++;
         String said = utterance.trim();
-        RoutedRequest req = new RoutedRequest(said, previousRoutedCommand, spoken, routeGeneration);
-        previousRoutedCommand = null;
+        String previous = WakeGuard.previousCommand(guard, previousRoutedCommand);
+        RoutedRequest req = new RoutedRequest(said, previous, spoken, routeGeneration, guard);
+        if (guard != null) routeWasRestricted = routeWasRestricted || req.restricted();
+        else routeWasRestricted = false;
+        if (WakeGuard.records(guard)) previousRoutedCommand = null;
         routeQueue.add(req);
-        chat.routeNotice("Routing spoken command…");
+        if (req.restricted()) manager.notifyRuntime(this);
+        else {
+            chat.routeNotice("Routing spoken command…");
+            manager.notifyRuntime(this);
+        }
+        startNextRoute();
+    }
+
+    // A wake command from the locked-phone restricted path: never LLM, never saved, no confirmations.
+    void routeSpokenRestricted(String utterance, WakeGuard.Session guard) {
+        if (closed || utterance == null || utterance.trim().isEmpty()
+                || guard == null || !guard.restricted()) return;
+        routeGeneration++;
+        String said = utterance.trim();
+        RoutedRequest req = new RoutedRequest(said, null, true, routeGeneration, guard);
+        routeWasRestricted = true;
+        routeQueue.add(req);
+        armRestrictedDeadline();
         manager.notifyRuntime(this);
         startNextRoute();
+    }
+
+    // A restricted engine that never becomes ready must refuse its command, not wait forever.
+    private void armRestrictedDeadline() {
+        manager.main.postDelayed(() -> {
+            if (closed) return;
+            if (!WakeGuard.restrictedDeadlineExpired(hasRestrictedWork(), ready)) return;
+            refuseDroppedRestricted("engine_not_ready");
+            continueRouteQueue();
+            manager.notifyRuntime(this);
+        }, WakeGuard.RESTRICTED_START_DEADLINE_MS);
     }
 
     // Runs one routed request at a time; later spoken commands wait instead of racing the
@@ -385,7 +471,15 @@ final class SessionRuntime {
         final RoutedRequest req = routeQueue.poll();
         if (req == null) { chat.clearRouteNotice(); manager.notifyRuntime(this); return; }
         activeRoute = req;
-        if (!ready) { fallbackOnMain(req, "engine_not_ready"); return; }
+        if (!ready) {
+            if (req.restricted() && starting && !closed) {
+                // Headless wake: wait for the engine it started, then route without any LLM fallback.
+                activeRoute = null;
+                routeQueue.addFirst(req);
+                return;
+            }
+            fallbackOnMain(req, "engine_not_ready"); return;
+        }
         final Store store = manager.store;
         final Store.Profile profile = store == null ? null : store.findProfile(profileId);
         final McpServers.Server server = store == null ? null : store.homeAssistantServer();
@@ -395,6 +489,14 @@ final class SessionRuntime {
                 : server == null ? "home_assistant_server_missing"
                 : server.keyError ? "home_assistant_server_key_error"
                 : "home_assistant_server_not_selected");
+            return;
+        }
+        if (req.restricted() && !profile.routeSimpleCommands) {
+            fallbackOnMain(req, "routing_disabled");
+            return;
+        }
+        if (req.restricted() && WakeGuard.speakerPolicy(req.guard) == WakeGuard.SpeakerPolicy.REFUSED) {
+            refuseRestricted(req, WakeGuard.speakerMismatch(req.guard));
             return;
         }
         final Store.Provider decisionProvider = store.decisionProvider();
@@ -481,7 +583,8 @@ final class SessionRuntime {
                 headers.values(), routeDeadline, ROUTE_METADATA_TIMEOUT_MS);
             if (!read.ok()) { fallbackFromWorker(req, read.failure); return; }
             Routing.Home home = read.home;
-            Router router = new Router(home.areas, home.devices, req.previous, req.utterance);
+            Router router = new Router(home.areas, home.devices,
+                WakeGuard.previousCommand(req.guard, req.previous), req.utterance);
             final Map<String,Object> decisionQuestions = router.decisionQuestions();
             final Map<String,Object> extractionQuestions = Router.extractionQuestions();
             long remaining = routeDeadline - System.currentTimeMillis();
@@ -562,23 +665,41 @@ final class SessionRuntime {
                 : "home_assistant_server_not_selected");
             return;
         }
-        List<Routing.Prepared> prepared = Routing.prepare(profile, server, calls);
-        if (prepared == null) {
-            fallbackOnMain(req, "tools_not_granted");
-            return;
+        List<Routing.Prepared> prepared;
+        if (req.restricted()) {
+            WakeGuard.Plan plan = WakeGuard.plan(req.guard, profile, server, calls);
+            if (!plan.allowed()) {
+                refuseRestricted(req, plan.refusal());
+                return;
+            }
+            prepared = plan.prepared();
+        } else {
+            prepared = Routing.prepare(profile, server, calls);
+            if (prepared == null) {
+                fallbackOnMain(req, "tools_not_granted");
+                return;
+            }
         }
         boolean anyTimed = false;
         for (Routing.Prepared p : prepared) anyTimed |= Routing.isTimed(p);
         if (anyTimed && !manager.canScheduleExactAlarms()) {
             String reason = "Timed commands need Alarms & reminders access. Allow it in Settings > Routing.";
+            if (req.restricted()) {
+                refuseRestricted(req, WakeGuard.fallback(req.guard, "routing_disabled"));
+                return;
+            }
             refuseRouted(req, prepared, reason);
             manager.promptExactAlarm(reason);
             return;
         }
         for (Routing.Prepared p : prepared) {
             if (p.call.forSeconds > 0 && Routing.inverse(profile, server, p) == null) {
-                refuseRouted(req, prepared,
-                    "This profile is not granted the tool needed to undo the change later.");
+                String reason = "This profile is not granted the tool needed to undo the change later.";
+                if (req.restricted()) {
+                    refuseRestricted(req, WakeGuard.unrouted(req.guard));
+                    return;
+                }
+                refuseRouted(req, prepared, reason);
                 return;
             }
         }
@@ -614,18 +735,22 @@ final class SessionRuntime {
                 forceConfirm[i] = Store.GRANT_ASK.equals(primaryLevel) || Store.GRANT_ASK.equals(inverseLevel);
             }
         }
-        chat.clearRouteNotice();
-        manager.recordTitle(this, req.utterance);
-        ChatModel.Item owner = chat.spokenOwner(req.utterance);
-        ChatModel.Item turn = chat.routedTurn();
+        boolean record = WakeGuard.records(req.guard);
+        ChatModel view = record ? chat : new ChatModel(this::redact);
+        if (record) {
+            chat.clearRouteNotice();
+            if (!WakeGuard.recordsAtEnd(req.guard)) manager.recordTitle(this, req.utterance);
+        }
+        ChatModel.Item owner = view.spokenOwner(req.utterance);
+        ChatModel.Item turn = view.routedTurn();
         RoutedJob job = new RoutedJob(req, server.id, server.urlRevision, server.url, sessionId,
-            serverHeaders, prepared, turn, inverse, dueAt, inverseDueAt, anyTimed);
+            serverHeaders, prepared, owner, turn, view, inverse, dueAt, inverseDueAt, anyTimed);
         ArrayList<Confirmations.Request> requests = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             Routing.Prepared p = prepared.get(i);
             String callId = "route-" + UUID.randomUUID().toString();
-            ChatModel.Part part = chat.routedCall(turn, callId, p.engineTool, p.call.args);
-            chat.routedCall(turn, part, ChatModel.State.WAITING, "", "");
+            ChatModel.Part part = view.routedCall(turn, callId, p.engineTool, p.call.args);
+            view.routedCall(turn, part, ChatModel.State.WAITING, "", "");
             job.parts[i] = part;
             RoutedCall routed = new RoutedCall(callId, job, i, part);
             routedCalls.put(callId, routed);
@@ -636,8 +761,22 @@ final class SessionRuntime {
             request.forceConfirm = forceConfirm[i];
             requests.add(request);
         }
-        manager.notifyDelta(this);
-        journalRoutedSnapshot(job);
+        if (record) {
+            manager.notifyDelta(this);
+            journalRoutedSnapshot(job);
+        }
+        if (req.restricted()) {
+            // No confirmation is queued, shown or answerable: WakeGuard.plan already proved
+            // every call and later undo allowed without one. Nothing touches the session chat.
+            for (RoutedCall rc : routedCalls.values()) if (rc.job == job) { rc.decided = true; rc.allowed = true; }
+            job.enqueuing = false;
+            if (anyTimed) applyTimedBatch(job);
+            else for (int i = 0; i < n; i++) {
+                RoutedCall rc = routedCalls.get(job.parts[i] == null ? "" : job.parts[i].callId);
+                if (rc != null) beginRoutedCall(rc, prepared.get(i));
+            }
+            return;
+        }
         String workspace = engine != null ? engine.workspaceFor(profileId) : null;
         String home = engine != null ? engine.homeFor(profileId) : null;
         int timeout = manager.store == null ? Store.DEFAULT_CONFIRM_TIMEOUT : manager.store.confirmTimeoutSeconds;
@@ -652,8 +791,23 @@ final class SessionRuntime {
         else manager.notifyDelta(this);
     }
 
+    // Starts one already allowed routed call and journals it before it is sent.
+    private void beginRoutedCall(RoutedCall routed, Routing.Prepared prepared) {
+        RoutedJob job = routed.job;
+        if (job.finished || routed.started) return;
+        routed.started = true;
+        job.started[routed.index] = true;
+        if (!job.request.restricted()) {
+            journalRoutedSnapshot(job);
+            job.viewChat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
+            manager.notifyDelta(this);
+        }
+        startRoutedNetwork(job, routed, prepared);
+    }
+
     private void refuseRouted(RoutedRequest req, List<Routing.Prepared> prepared, String reason) {
         if (closed || activeRoute != req) return;
+        if (req.restricted()) { refuseRestricted(req, WakeGuard.fallback(req.guard, "router_no_action")); return; }
         chat.clearRouteNotice();
         manager.recordTitle(this, req.utterance);
         ChatModel.Item owner = chat.spokenOwner(req.utterance);
@@ -719,15 +873,35 @@ final class SessionRuntime {
         }
         routed.started = true;
         job.started[routed.index] = true;
-        journalRoutedSnapshot(job);
         final Routing.Prepared prepared = job.calls.get(routed.index);
-        chat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
-        manager.notifyDelta(this);
+        if (!job.request.restricted()) {
+            journalRoutedSnapshot(job);
+            job.viewChat.routedCall(job.turn, routed.part, ChatModel.State.RUNNING, "", "");
+            manager.notifyDelta(this);
+        }
         startRoutedNetwork(job, routed, prepared);
     }
 
     private void startRoutedNetwork(final RoutedJob job, final RoutedCall routed, final Routing.Prepared prepared) {
         new Thread(() -> {
+            // Re-check right before each call is sent; a phone locked in between is restricted.
+            if (job.request.guard != null && job.request.guard.beforeCall()) {
+                if (WakeGuard.speakerPolicy(job.request.guard) == WakeGuard.SpeakerPolicy.REFUSED) {
+                    manager.main.post(() -> finishRoutedCall(routed, new Routing.Result(false, "", WakeGuard.SPEAKER_REFUSAL), ChatModel.State.REFUSED));
+                    return;
+                }
+                Store.Profile current = manager.store == null ? null : manager.store.findProfile(profileId);
+                WakeGuard.GrantCheck grant = current == null ? null
+                    : WakeGuard.checkGrant(current, prepared.engineTool, prepared.canonical);
+                if (grant == null || !grant.allowed()) {
+                    String why = grant == null ? WakeGuard.PROFILE_MESSAGE : grant.message;
+                    manager.main.post(() -> {
+                        if (closed) return;
+                        finishRoutedCall(routed, new Routing.Result(false, "", why), ChatModel.State.REFUSED);
+                    });
+                    return;
+                }
+            }
             Routing.Result result;
             try {
                 McpClient.CallResult callResult = McpClient.callTool(job.serverUrl, job.serverHeaders,
@@ -822,18 +996,31 @@ final class SessionRuntime {
             failTimedBatchInner(job, "The Home Assistant server or profile is no longer available.");
             return;
         }
+        boolean restricted = job.request.restricted();
         for (RoutedCall rc : new ArrayList<>(routedCalls.values())) {
             if (rc.job != job) continue;
             String why = null;
             Routing.Prepared p = job.calls.get(rc.index);
-            String level = profile.grants.get(p.engineTool);
-            if (!Store.GRANT_ASK.equals(level) && !Store.GRANT_ALLOW.equals(level))
-                why = "This profile is not granted the " + p.engineTool + " tool.";
-            if (why == null && p.call.forSeconds > 0) {
-                Routing.Prepared inv = job.inverse[rc.index];
-                String invLevel = inv == null ? null : profile.grants.get(inv.engineTool);
-                if (inv == null || !Store.GRANT_ASK.equals(invLevel) && !Store.GRANT_ALLOW.equals(invLevel))
-                    why = "This profile is not granted the tool needed to undo the change later.";
+            if (restricted) {
+                WakeGuard.GrantCheck grant = WakeGuard.checkGrant(profile, p.engineTool, p.canonical);
+                if (!grant.allowed()) why = grant.message;
+                if (why == null && p.call.forSeconds > 0) {
+                    Routing.Prepared inv = job.inverse[rc.index];
+                    WakeGuard.GrantCheck invGrant = inv == null ? null
+                        : WakeGuard.checkGrant(profile, inv.engineTool, inv.canonical);
+                    if (invGrant == null || !invGrant.allowed())
+                        why = invGrant == null ? WakeGuard.NOT_GRANTED_MESSAGE : invGrant.message;
+                }
+            } else {
+                String level = profile.grants.get(p.engineTool);
+                if (!Store.GRANT_ASK.equals(level) && !Store.GRANT_ALLOW.equals(level))
+                    why = "This profile is not granted the " + p.engineTool + " tool.";
+                if (why == null && p.call.forSeconds > 0) {
+                    Routing.Prepared inv = job.inverse[rc.index];
+                    String invLevel = inv == null ? null : profile.grants.get(inv.engineTool);
+                    if (inv == null || !Store.GRANT_ASK.equals(invLevel) && !Store.GRANT_ALLOW.equals(invLevel))
+                        why = "This profile is not granted the tool needed to undo the change later.";
+                }
             }
             if (why != null) { failTimedBatchInner(job, why); return; }
             if (!rc.allowed) { failTimedBatchInner(job, "The command was refused."); return; }
@@ -847,12 +1034,16 @@ final class SessionRuntime {
             Routing.Prepared p = job.calls.get(i);
             if (p.call.at != null) {
                 entries.add(timedEntry(profile, server, p, job.dueAt[i],
-                    Store.GRANT_ASK.equals(profile.grants.get(p.engineTool)), job.request.utterance));
+                    !restricted && Store.GRANT_ASK.equals(profile.grants.get(p.engineTool)),
+                    job.request.guard, job.request.utterance, restricted, job.request.guard == null
+                        ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker()));
             } else if (p.call.forSeconds > 0) {
                 Routing.Prepared inv = job.inverse[i];
                 long provisional = applyNow + p.call.forSeconds * 1000L;
                 TimedCommands.Entry invEntry = timedEntry(profile, server, inv, provisional,
-                    Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)), job.request.utterance);
+                    !restricted && Store.GRANT_ASK.equals(profile.grants.get(inv.engineTool)),
+                    job.request.guard, job.request.utterance, restricted, job.request.guard == null
+                        ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker());
                 invEntry.undo = true;
                 entries.add(invEntry);
                 pendingUndoIds[i] = invEntry.id;
@@ -889,9 +1080,11 @@ final class SessionRuntime {
                 rc.started = true;
                 job.started[i] = true;
                 if (job.undoIds[i] != null) TimedCommandService.primaryStarted(job.undoIds[i]);
-                chat.routedCall(job.turn, rc.part, ChatModel.State.RUNNING, "", "");
-                journalRoutedSnapshot(job);
-                manager.notifyDelta(this);
+                if (!job.request.restricted()) {
+                    job.viewChat.routedCall(job.turn, rc.part, ChatModel.State.RUNNING, "", "");
+                    journalRoutedSnapshot(job);
+                    manager.notifyDelta(this);
+                }
                 startRoutedNetwork(job, rc, p);
             }
         }
@@ -907,19 +1100,24 @@ final class SessionRuntime {
     }
 
     private TimedCommands.Entry timedEntry(Store.Profile profile, McpServers.Server server,
-            Routing.Prepared prepared, long dueAt, boolean askConfirmed, String utterance) {
+            Routing.Prepared prepared, long dueAt, boolean askConfirmed, WakeGuard.Session guard, String utterance,
+            boolean restricted, WakeGuard.Speaker speaker) {
         TimedCommands.Entry e = new TimedCommands.Entry();
         e.id = "timed-" + UUID.randomUUID().toString();
         e.profileId = profile.id; e.profileName = profile.name == null ? "" : profile.name;
-        e.sessionPath = sessionPath == null ? "" : sessionPath;
-        e.sessionId = sessionId == null ? "" : sessionId;
-        e.utterance = utterance == null ? "" : utterance;
+        // A wake command's entry is linked to its chat only when the command ends unrestricted.
+        if (!restricted && !WakeGuard.recordsAtEnd(guard)) {
+            e.sessionPath = sessionPath == null ? "" : sessionPath;
+            e.sessionId = sessionId == null ? "" : sessionId;
+            e.utterance = utterance == null ? "" : utterance;
+        }
+        e.speaker = speaker == null ? WakeGuard.Speaker.MISMATCH : speaker;
         e.serverId = server.id; e.serverRevision = server.urlRevision;
         e.tool = prepared.call.tool; e.engineTool = prepared.engineTool;
         e.args = new LinkedHashMap<>(prepared.call.args);
         e.canonical = new LinkedHashMap<>(prepared.canonical);
         e.display = new LinkedHashMap<>(prepared.display);
-        e.dueAt = dueAt; e.askConfirmed = askConfirmed;
+        e.dueAt = dueAt; e.askConfirmed = askConfirmed; e.restricted = restricted;
         return e;
     }
 
@@ -972,19 +1170,21 @@ final class SessionRuntime {
         if (index < 0 || index >= job.calls.size()) return;
         Store.Profile profile = manager.store == null ? null : manager.store.findProfile(profileId);
         if (profile == null) return;
-        LinkedHashMap<String,Object> payload = snapshotPayload(job);
-        @SuppressWarnings("unchecked")
-        Map<String,Object> details = (Map<String,Object>) payload.get("details");
-        manager.recordRoutedSession(this, sessionId, job.request.utterance,
-            (String) payload.get("context"), details);
+        boolean restricted = job.request.restricted();
+        if (!restricted) {
+            recordRouted(job, snapshotPayload(job));
+        }
         Routing.Prepared prepared = job.calls.get(index);
         TimedCommands.Result r = new TimedCommands.Result();
         r.id = "primary-" + UUID.randomUUID().toString();
         r.profileId = profileId;
         r.profileName = profile.name == null ? "" : profile.name;
-        r.sessionPath = sessionPath == null ? "" : sessionPath;
-        r.sessionId = sessionId == null ? "" : sessionId;
-        r.utterance = job.request.utterance;
+        if (!restricted) {
+            r.sessionPath = sessionPath == null ? "" : sessionPath;
+            r.sessionId = sessionId == null ? "" : sessionId;
+            r.utterance = job.request.utterance;
+        }
+        r.speaker = job.request.guard == null ? WakeGuard.Speaker.MISMATCH : job.request.guard.speaker();
         r.tool = prepared.call.tool;
         r.engineTool = prepared.engineTool;
         r.args = new LinkedHashMap<>(prepared.call.args);
@@ -996,20 +1196,23 @@ final class SessionRuntime {
         r.partial = result.partial;
         r.dueAt = job.inverseDueAt[index] > 0 ? job.inverseDueAt[index] : now;
         r.finishedAt = now;
+        r.restricted = restricted;
         manager.notifyTimedResult(r);
     }
 
     private void finishRoutedCall(RoutedCall routed, Routing.Result result, ChatModel.State state) {
-        routedCalls.remove(routed.id);
         RoutedJob job = routed.job;
+        if (job.finished) return;
+        routedCalls.remove(routed.id);
         int index = routed.index;
         result = settleUndo(job, index, result);
         job.results[index] = result;
         job.states[index] = state;
-        chat.routedCall(job.turn, routed.part, state, result.message,
+        job.viewChat.routedCall(job.turn, routed.part, state, result.message,
             state == ChatModel.State.DONE || state == ChatModel.State.SCHEDULED ? "" : result.message);
+        hideRestricted(job);
         if (--job.remaining <= 0) completeRoutedJob(job);
-        else {
+        else if (!job.request.restricted()) {
             journalRoutedSnapshot(job);
             manager.notifyDelta(this);
         }
@@ -1018,9 +1221,10 @@ final class SessionRuntime {
     private void completeRoutedJob(RoutedJob job) {
         if (job.finished) return;
         job.finished = true;
+        boolean restricted = !WakeGuard.records(job.request.guard);
         boolean anyProgress = false;
         for (Routing.Result r : job.results) if (r != null && r.progressed()) { anyProgress = true; break; }
-        if (anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
+        if (!restricted && anyProgress && activeRoute == job.request && job.request.generation == routeGeneration)
             previousRoutedCommand = job.request.utterance;
         String answer = Routing.summary(Arrays.asList(job.results));
         StringBuilder undo = new StringBuilder();
@@ -1031,16 +1235,22 @@ final class SessionRuntime {
         }
         if (undo.length() > 0) answer = answer.isEmpty() ? undo.toString() : answer + " " + undo;
         if (answer.isEmpty()) answer = "Done.";
-        chat.routedAnswer(job.turn, answer);
-        manager.notifyDelta(this);
-        LinkedHashMap<String,Object> payload = routePayload(job, answer);
-        @SuppressWarnings("unchecked")
-        Map<String,Object> details = (Map<String,Object>) payload.get("details");
-        manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
-            (String) payload.get("context"), details);
-        sendRouteContext(payload);
+        job.viewChat.routedAnswer(job.turn, answer);
+        if (!restricted) {
+            manager.notifyDelta(this);
+            LinkedHashMap<String,Object> payload = routePayload(job, answer);
+            recordRouted(job, payload);
+            sendRouteContext(payload);
+        }
+        hideRestricted(job);
         endActiveRoute(job.request);
-        manager.routedFinished(this, answer, true);
+        if (restricted) {
+            manager.wakeResultFeedback(profileId, job.request.guard, answer);
+            manager.restrictedFinished(this, answer, true);
+            refreshRestrictedFlag();
+        } else {
+            manager.routedFinished(this, answer, true);
+        }
         continueRouteQueue();
     }
 
@@ -1124,12 +1334,28 @@ final class SessionRuntime {
     }
 
     private void journalRoutedSnapshot(RoutedJob job) {
-        if (closed) return;
-        LinkedHashMap<String,Object> payload = snapshotPayload(job);
+        if (closed || WakeGuard.recordsAtEnd(job.request.guard)) return;
+        recordRouted(job, snapshotPayload(job));
+    }
+
+    // Journals a routed command; a wake command also gets its title and timed links only here.
+    private void recordRouted(RoutedJob job, LinkedHashMap<String,Object> payload) {
+        if (!WakeGuard.records(job.request.guard)) return;
+        if (WakeGuard.recordsAtEnd(job.request.guard)) {
+            manager.recordTitle(this, job.request.utterance);
+            for (TimedCommands.Entry e : job.scheduledEntries) manager.attachTimed(e.id, this, job.request.utterance);
+        }
         @SuppressWarnings("unchecked")
         Map<String,Object> details = (Map<String,Object>) payload.get("details");
         manager.recordRoutedSession(this, job.sessionId, job.request.utterance,
             (String) payload.get("context"), details);
+    }
+
+    // Takes a command that began unlocked out of the chat once it is restricted.
+    private void hideRestricted(RoutedJob job) {
+        if (WakeGuard.records(job.request.guard) || job.viewChat != chat) return;
+        chat.removeRouted(job.owner, job.turn);
+        manager.notifyDelta(this);
     }
 
     private void sendRouteContext(Map<String,Object> payload) {
@@ -1151,12 +1377,16 @@ final class SessionRuntime {
 
     private void fallbackOnMain(RoutedRequest req, String reason) {
         if (closed || activeRoute != req) return;
+        if (req.restricted()) {
+            refuseRestricted(req, WakeGuard.fallback(req.guard, reason));
+            return;
+        }
         logRouteFallback(reason);
         endActiveRoute(req);
         previousRoutedCommand = null;
         String utterance = req.utterance;
         if (ready && !running && !queued) {
-            manager.submitRoutedFallback(this, utterance, req.spoken);
+            manager.submitRoutedFallback(this, utterance, req.spoken, req.guard);
             continueRouteQueue();
             return;
         }
@@ -1171,18 +1401,37 @@ final class SessionRuntime {
     private void endActiveRoute(RoutedRequest req) {
         if (activeRoute != req) return;
         activeRoute = null;
-        chat.clearRouteNotice();
+        if (!req.restricted()) chat.clearRouteNotice();
+    }
+
+    private void refreshRestrictedFlag() {
+        routeWasRestricted = hasRestrictedWork();
+    }
+
+    // A refused or unrouted restricted command leaves no chat entry, title, context or journal;
+    // only short feedback and a diagnostic without the utterance are produced.
+    private void refuseRestricted(RoutedRequest req, WakeGuard.Decision decision) {
+        if (closed || activeRoute != req) return;
+        endActiveRoute(req);
+        manager.wakeDecisionFeedback(profileId, req.guard, decision);
+        manager.restrictedFinished(this, "", false);
+        refreshRestrictedFlag();
+        continueRouteQueue();
     }
 
     private void continueRouteQueue() {
         if (closed || activeRoute != null) return;
         if (!routeQueue.isEmpty()) {
-            if (!chat.hasRouteNotice()) chat.routeNotice("Routing spoken command…");
+            RoutedRequest next = routeQueue.peek();
+            if (next == null || !next.restricted()) {
+                if (!chat.hasRouteNotice()) chat.routeNotice("Routing spoken command…");
+            }
             manager.notifyRuntime(this);
             startNextRoute();
             return;
         }
         chat.clearRouteNotice();
+        refreshRestrictedFlag();
         manager.notifyRuntime(this);
         manager.pruneIdle(this);
     }
@@ -1192,21 +1441,30 @@ final class SessionRuntime {
             if (routed.started) continue;
             routedCalls.remove(routed.id);
             RoutedJob job = routed.job;
+            boolean restricted = job.request.restricted();
             Routing.Result result = new Routing.Result(false, "", reason);
             job.results[routed.index] = result;
             job.states[routed.index] = ChatModel.State.NOT_RUN;
-            chat.routedCall(job.turn, routed.part, ChatModel.State.NOT_RUN, reason, reason);
+            if (!restricted) job.viewChat.routedCall(job.turn, routed.part, ChatModel.State.NOT_RUN, reason, reason);
             if (--job.remaining <= 0 && !job.finished) {
                 job.finished = true;
+                if (!restricted && WakeGuard.recordsAtEnd(job.request.guard)) recordRouted(job, snapshotPayload(job));
+                hideRestricted(job);
                 endActiveRoute(job.request);
-                manager.routedFinished(this, "", true);
+                if (restricted) {
+                    manager.wakeDecisionFeedback(profileId, job.request.guard, WakeGuard.stopped(job.request.guard));
+                    manager.restrictedFinished(this, "", false);
+                } else {
+                    manager.routedFinished(this, "", true);
+                }
             }
         }
+        refreshRestrictedFlag();
     }
 
     // A scheduled command's result, shown in this session's chat and added to its hidden context.
     void appendTimedResult(TimedCommands.Result result) {
-        if (closed || result == null || result.utterance == null || result.utterance.isEmpty()) return;
+        if (closed || result == null || result.restricted || result.utterance == null || result.utterance.isEmpty()) return;
         LinkedHashMap<String,Object> details = result.details();
         String context = Routing.timedResultContextText(result);
         manager.recordRoutedSession(this, sessionId, result.utterance, context, details);
@@ -1322,6 +1580,7 @@ final class SessionRuntime {
         if ("response".equals(type)) {
             String id = e.optString("id");
             if ("history".equals(id)) {
+                if (unattached) return;
                 JSONObject data = e.optJSONObject("data");
                 if (e.optBoolean("success") && data != null) loadHistory(data.optJSONArray("entries"), data.optString("leafId"));
                 historyLoaded = true;
@@ -1344,7 +1603,7 @@ final class SessionRuntime {
             }
             if ("boot".equals(id)) {
                 JSONObject data = e.optJSONObject("data");
-                if (data != null) {
+                if (data != null && !unattached) {
                     String sid = data.optString("sessionId", "");
                     if (!sid.isEmpty()) sessionId = sid;
                     String file = data.optString("sessionFile", "");
@@ -1353,7 +1612,7 @@ final class SessionRuntime {
                         manager.sessionPathChanged(this);
                     }
                 }
-                final String bootFile = sessionPath;
+                final String bootFile = unattached ? null : sessionPath;
                 Store.Profile bootProfile = manager.store == null ? null : manager.store.findProfile(profileId);
                 boolean todoGranted = bootProfile != null && Grants.grantedTools(bootProfile).contains("todo");
                 if (bootFile != null && !bootFile.isEmpty() && todoGranted) new Thread(() -> {
@@ -1368,8 +1627,11 @@ final class SessionRuntime {
                 }, "todo-restore").start();
                 if (e.optBoolean("success")) { bootOk = true; maybeReady(); manager.deliverTimedResults(this); }
                 else {
+                    boolean hadRestricted = hasRestrictedWork();
                     starting = false; ready = false; status = "Engine check failed";
-                    chat.notice(redact(e.optString("error")));
+                    if (hadRestricted) refuseDroppedRestricted("engine_not_ready");
+                    else chat.notice(redact(e.optString("error")));
+                    continueRouteQueue();
                     manager.notifyRuntime(this);
                 }
                 return;
@@ -1951,6 +2213,7 @@ final class SessionRuntime {
         status = "Engine ready";
         manager.notifyRuntime(this);
         manager.deliverTimedResults(this);
+        if (activeRoute == null && !routeQueue.isEmpty()) startNextRoute();
     }
 
     private void addMcpNotice(String text) {
@@ -1972,7 +2235,7 @@ final class SessionRuntime {
     }
 
     private void loadHistory(JSONArray entries, String leafId) {
-        if (entries == null || running || queued) return;
+        if (unattached || entries == null || running || queued) return;
         ChatModel loaded = new ChatModel(this::redact);
         List<?> saved = (List<?>) plain(entries);
         loaded.history(saved, leafId);
@@ -1992,17 +2255,21 @@ final class SessionRuntime {
     }
 
     private void fail(String s) {
+        boolean hadRestricted = hasRestrictedWork();
         ready = false;
         starting = false;
         stopping = false;
         routeFallbackPromptPending = false;
-        chat.clearRouteNotice();
+        if (!hadRestricted) chat.clearRouteNotice();
         if (confirmations.hasPending()) confirmations.clear();
         abandonRoutedPending("The session ended before the call ran.");
+        if (hadRestricted) refuseDroppedRestricted("engine_not_ready");
         manager.phoneAccess.cancel(this);
         if (asks.hasPending()) asks.clear();
-        chat.settle();
-        chat.notice(redact(s));
+        if (!hadRestricted) {
+            chat.settle();
+            chat.notice(redact(s));
+        }
         status = "Engine error";
         if (running) {
             running = false;
@@ -2010,9 +2277,7 @@ final class SessionRuntime {
             manager.runFinished(this, true);
         } else if (queued) {
             queued = false;
-            queuedPrompt = null;
-            queuedSpoken = false;
-            queuedRouteFallback = false;
+            clearQueued();
             manager.queuedFailed(this);
         } else {
             manager.confirmationChanged(this);
@@ -2021,10 +2286,58 @@ final class SessionRuntime {
         continueRouteQueue();
     }
 
+    // Drops every queued/active restricted request with feedback; never leaves one to run later.
+    private void refuseDroppedRestricted(String reason) {
+        boolean any = false;
+        if (activeRoute != null && activeRoute.restricted()) {
+            RoutedRequest req = activeRoute;
+            manager.wakeDecisionFeedback(profileId, req.guard, WakeGuard.fallback(req.guard, reason));
+            activeRoute = null;
+            any = true;
+        }
+        ArrayList<RoutedRequest> keep = new ArrayList<>();
+        for (RoutedRequest req : routeQueue) {
+            if (req.restricted()) {
+                manager.wakeDecisionFeedback(profileId, req.guard, WakeGuard.fallback(req.guard, reason));
+                any = true;
+            } else keep.add(req);
+        }
+        routeQueue.clear();
+        routeQueue.addAll(keep);
+        for (RoutedCall rc : new ArrayList<>(routedCalls.values())) {
+            if (rc.job.request.restricted()) {
+                routedCalls.remove(rc.id);
+                rc.job.finished = true;
+                hideRestricted(rc.job);
+                if (!any) {
+                    manager.wakeDecisionFeedback(profileId, rc.job.request.guard, WakeGuard.stopped(rc.job.request.guard));
+                    any = true;
+                }
+            }
+        }
+        if (any) manager.restrictedFinished(this, "", false);
+        refreshRestrictedFlag();
+    }
+
     Engine detachEngine() {
         closed = true;
         routeFallbackPromptPending = false;
         routeGeneration++;
+        boolean hadRestricted = hasRestrictedWork();
+        if (hadRestricted) {
+            for (RoutedRequest req : routeQueue)
+                if (req.restricted()) manager.wakeDecisionFeedback(profileId, req.guard, WakeGuard.stopped(req.guard));
+            if (activeRoute != null && activeRoute.restricted())
+                manager.wakeDecisionFeedback(profileId, activeRoute.guard, WakeGuard.stopped(activeRoute.guard));
+            for (RoutedCall rc : routedCalls.values())
+                if (rc.job.request.restricted()) {
+                    manager.wakeDecisionFeedback(profileId, rc.job.request.guard, WakeGuard.stopped(rc.job.request.guard));
+                    break;
+                }
+            manager.restrictedFinished(this, "", false);
+        }
+        // An unfinished wake command gets no record here: the phone may still lock before it ends.
+        for (RoutedCall rc : routedCalls.values()) hideRestricted(rc.job);
         routeQueue.clear();
         activeRoute = null;
         chat.clearRouteNotice();
@@ -2032,6 +2345,7 @@ final class SessionRuntime {
         confirmations.clear();
         manager.phoneAccess.cancel(this);
         asks.clear();
+        routeWasRestricted = false;
         Engine e = engine;
         engine = null;
         return e;
@@ -2049,6 +2363,13 @@ final class SessionRuntime {
     // In-flight routing keeps the runtime alive across focus changes and runFinished.
     boolean hasRoutedWork() {
         return activeRoute != null || !routeQueue.isEmpty() || !routedCalls.isEmpty();
+    }
+
+    boolean hasRestrictedWork() {
+        if (activeRoute != null && activeRoute.restricted()) return true;
+        for (RoutedRequest req : routeQueue) if (req.restricted()) return true;
+        for (RoutedCall rc : routedCalls.values()) if (rc.job.request.restricted()) return true;
+        return false;
     }
 
     boolean isActive() {

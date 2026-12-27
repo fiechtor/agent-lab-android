@@ -155,6 +155,10 @@ public class VoiceTest {
         check(VoiceTurns.readsReply(true, false), "spoken prompt reply is read");
         check(!VoiceTurns.readsReply(false, false), "typed prompt reply is silent");
         check(!VoiceTurns.readsReply(true, true), "leaving stops reading");
+        check(!VoiceTurns.silent(false, false), "in the app and unlocked, voice speaks");
+        check(VoiceTurns.silent(false, true), "a locked phone is silent before the activity stops");
+        check(VoiceTurns.silent(true, false) && VoiceTurns.silent(true, true), "having left stays silent");
+        check(!VoiceTurns.readsReply(true, VoiceTurns.silent(false, true)), "an earlier reply is not read on a locked phone");
         equal(VoiceTurns.View.FULL, VoiceTurns.expand(VoiceTurns.View.BAR), "bar expands to full screen");
         equal(VoiceTurns.View.BAR, VoiceTurns.showChat(VoiceTurns.View.FULL), "show chat returns to bar view");
         check(VoiceTurns.keepsListeningOnRoutedResult(true, false, false, false), "listening cancels routed-result interruption");
@@ -193,7 +197,7 @@ public class VoiceTest {
         check(VoiceTurns.tapRequiredForCall(true, "phone_create_directory", Collections.emptyMap(), false), "other audio still needs tap");
         check(VoiceTurns.tapRequiredForCall(false, "phone_create_directory", Collections.emptyMap(), true), "guard hit needs tap");
         check(VoiceTurns.tapRequiredForCall(false, "profile_update", Collections.emptyMap(), false), "profile change needs tap");
-        check(VoiceTurns.startsListeningOnLaunch(Launch.Source.WAKE_ROUTER), "Wake Router starts listening");
+        check(VoiceTurns.startsListeningOnLaunch(Launch.Source.WAKE), "internal wake starts listening");
         check(VoiceTurns.startsListeningOnLaunch(Launch.Source.SHORTCUT), "shortcut starts listening");
         check(!VoiceTurns.startsListeningOnLaunch(Launch.Source.PUBLIC), "public launch never starts listening");
         check(!VoiceTurns.startsListeningOnLaunch(Launch.Source.NOTIFICATION), "notification launch does not start listening");
@@ -244,9 +248,9 @@ public class VoiceTest {
     static void launchMode() {
         equal(Voice.MODE_VOICE, Launch.request(Launch.Source.PUBLIC, "Work", null, null, null, "voice").mode,
             "public launch can ask for voice mode");
-        equal(Voice.MODE_TEXT, Launch.request(Launch.Source.WAKE_ROUTER, "Work", null, null, null, "text").mode,
-            "Wake Router launch can ask for text mode");
-        equal(null, Launch.request(Launch.Source.WAKE_ROUTER, "Work", null, null, null, "loud").mode,
+        equal(Voice.MODE_TEXT, Launch.request(Launch.Source.WAKE, "Work", null, null, null, "text").mode,
+            "internal wake launch can ask for text mode");
+        equal(null, Launch.request(Launch.Source.WAKE, "Work", null, null, null, "loud").mode,
             "unknown mode leaves profile default");
         equal(null, Launch.request(Launch.Source.PUBLIC, "Work", null, null, null).mode,
             "old request overload has no mode");

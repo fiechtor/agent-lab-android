@@ -6,7 +6,7 @@ import android.net.Uri;
 import android.content.SharedPreferences;
 import java.util.*;
 
-// Public read-only profile list for Wake Router and other apps. Only names are exposed.
+// Public read-only profile list for internal wake and other apps. Only names are exposed.
 public class ProfilesProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 

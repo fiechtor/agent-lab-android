@@ -30,6 +30,7 @@ final class AndroidSpeaker implements VoiceIO.Output {
     private ToneGenerator chimeTone;
     private VoiceIO.Input.SpeakDone chimeDone;
     private Runnable chimeFinish;
+    private boolean speechMarked, chimeMarked;
 
     AndroidSpeaker(Context context) { app = context.getApplicationContext(); }
 
@@ -41,6 +42,8 @@ final class AndroidSpeaker implements VoiceIO.Output {
 
     private void create(final String wantedEngine) {
         final int gen = ++ttsGeneration;
+        markSpeech(false);
+        markChime(false);
         if (tts != null) { try { tts.shutdown(); } catch (RuntimeException ignored) {} tts = null; }
         ready = false;
         TextToSpeech.OnInitListener listener = status -> main.post(() -> onInit(gen, status, wantedEngine));
@@ -61,7 +64,19 @@ final class AndroidSpeaker implements VoiceIO.Output {
         }
     }
 
+    private void markSpeech(boolean on) {
+        if (speechMarked == on) return;
+        speechMarked = on;
+        AppAudio.speaking(on);
+    }
+    private void markChime(boolean on) {
+        if (chimeMarked == on) return;
+        chimeMarked = on;
+        AppAudio.speaking(on);
+    }
+
     private void failPending() {
+        markSpeech(false);
         String text = pendingText;
         VoiceIO.Input.SpeakDone done = pendingDone;
         pendingText = null; pendingDone = null;
@@ -105,6 +120,7 @@ final class AndroidSpeaker implements VoiceIO.Output {
 
     private void finishUtterance(String id, boolean ok) {
         if (id == null || !id.equals(currentUtterance)) return;
+        markSpeech(false);
         VoiceIO.Input.SpeakDone done = currentDone;
         currentUtterance = null;
         currentDone = null;
@@ -184,6 +200,7 @@ final class AndroidSpeaker implements VoiceIO.Output {
         }
         if (!offlineVoice) { if (done != null) done.done(false); return; }
         if (currentDone != null && currentUtterance != null) {
+            markSpeech(false);
             VoiceIO.Input.SpeakDone old = currentDone;
             currentDone = null;
             currentUtterance = null;
@@ -194,7 +211,8 @@ final class AndroidSpeaker implements VoiceIO.Output {
         int result;
         try { result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance); }
         catch (RuntimeException e) { result = TextToSpeech.ERROR; }
-        if (result == TextToSpeech.ERROR) finishUtterance(currentUtterance, false);
+        if (result == TextToSpeech.ERROR) { markSpeech(false); finishUtterance(currentUtterance, false); }
+        else markSpeech(true);
     }
 
     @Override public void chime(VoiceIO.Input.SpeakDone done) {
@@ -203,12 +221,14 @@ final class AndroidSpeaker implements VoiceIO.Output {
             chimeTone = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
             chimeDone = done;
             if (!chimeTone.startTone(ToneGenerator.TONE_PROP_BEEP, 160)) { finishChime(false); return; }
+            markChime(true);
             chimeFinish = () -> finishChime(true);
             main.postDelayed(chimeFinish, 220);
         } catch (RuntimeException e) { finishChime(false); }
     }
 
     private void finishChime(boolean ok) {
+        markChime(false);
         VoiceIO.Input.SpeakDone done = chimeDone;
         chimeDone = null;
         chimeFinish = null;
@@ -222,6 +242,7 @@ final class AndroidSpeaker implements VoiceIO.Output {
     }
 
     private void stopChime(boolean notify) {
+        markChime(false);
         VoiceIO.Input.SpeakDone done = chimeDone;
         chimeDone = null;
         if (chimeFinish != null) { main.removeCallbacks(chimeFinish); chimeFinish = null; }
@@ -235,6 +256,7 @@ final class AndroidSpeaker implements VoiceIO.Output {
     }
 
     @Override public void stop() {
+        markSpeech(false);
         pendingText = null;
         pendingDone = null;
         String id = currentUtterance;
@@ -250,6 +272,8 @@ final class AndroidSpeaker implements VoiceIO.Output {
 
     @Override public void shutdown() {
         stop();
+        markSpeech(false);
+        markChime(false);
         if (tts != null) {
             try { tts.shutdown(); } catch (RuntimeException ignored) {}
             tts = null;

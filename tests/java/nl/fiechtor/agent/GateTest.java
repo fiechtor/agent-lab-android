@@ -157,6 +157,20 @@ public class GateTest {
                 }
             });
 
+            Confirmations locked = new Confirmations(clock, (request, allow, reason) -> answers.add(request.id + ":" + allow + ":" + reason));
+            for (String id : new String[]{"w1", "w2", "w3", "w4"}) {
+                Confirmations.Request wake = request(id, "read", "path", "ok.txt");
+                wake.forceConfirm = true;
+                locked.enqueue(wake, profile, cwd, homeDir, 60);
+            }
+            check(!locked.deny(Collections.<String>emptyList(), "locked") && answers.isEmpty(), "nothing locked, nothing refused");
+            check(locked.deny(Arrays.asList("w1", "w3"), "locked"), "locked commands are refused");
+            equal(Arrays.asList("w1:false:locked", "w3:false:locked"), answers, "the shown and the queued one, without an answer");
+            equal("w2", locked.pending().id, "the next other call is shown");
+            locked.deny(Collections.singletonList("w4"), "locked");
+            equal("w2", locked.pending().id, "refusing a queued one leaves the shown one");
+            answers.clear();
+
             q.enqueue(request("r1", "read", "path", "ok.txt"), profile, cwd, homeDir, 60);
             equal(Collections.singletonList("r1:true:null"), answers, "Allow read runs immediately");
             check(!q.hasPending(), "Allow read leaves no pending confirmation");

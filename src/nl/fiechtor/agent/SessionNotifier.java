@@ -16,6 +16,7 @@ final class SessionNotifier {
     static final String CHANNEL_APPROVALS = "agentlab_approvals";
     static final String CHANNEL_TIMED_RUN = "agentlab_timed_run";
     static final String CHANNEL_TIMED = "agentlab_timed";
+    static final String CHANNEL_WAKE = "agentlab_wake";
 
     static final class ProgressItem {
         final String runtimeId, profile, status;
@@ -57,6 +58,8 @@ final class SessionNotifier {
         timedRun.setShowBadge(false);
         NotificationChannel timed = new NotificationChannel(CHANNEL_TIMED, "Timed command results", NotificationManager.IMPORTANCE_DEFAULT);
         timed.setDescription("Tells you a scheduled home command ran, failed or was missed.");
+        NotificationChannel wake = new NotificationChannel(CHANNEL_WAKE, "Wake commands", NotificationManager.IMPORTANCE_DEFAULT);
+        wake.setDescription("Tells you what a wake command did while the phone was locked.");
         nm.createNotificationChannel(progress);
         nm.createNotificationChannel(finished);
         nm.createNotificationChannel(confirm);
@@ -64,6 +67,7 @@ final class SessionNotifier {
         nm.createNotificationChannel(approvals);
         nm.createNotificationChannel(timedRun);
         nm.createNotificationChannel(timed);
+        nm.createNotificationChannel(wake);
     }
 
     private static int id(String prefix, String key) {
@@ -332,6 +336,34 @@ final class SessionNotifier {
             .build();
         b.setPublicVersion(publicVersion);
         nm.notify(finishedId(runtime.profileId, path), b.build());
+    }
+
+    // A wake command's short result, refusal or training warning while the phone is locked.
+    // It names no utterance and has no answer action.
+    void showWakeNotice(String profileId, String profileName, String title, String message, boolean warning) {
+        String profile = profileName == null ? "" : profileName.trim();
+        String heading = title == null || title.isEmpty() ? "Wake command" : title;
+        if (!profile.isEmpty()) heading += " · " + clip(McpServers.clean(profile), 60);
+        String text = clip(McpServers.cleanResult(message == null ? "" : message), 240);
+        int notificationId = 0x63000000 + (((profileId == null ? "" : profileId) + "|" + text)
+            .hashCode() & 0x0fffffff);
+        Notification.Builder b = new Notification.Builder(app, CHANNEL_WAKE)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(heading)
+            .setContentText(text)
+            .setStyle(new Notification.BigTextStyle().bigText(text))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(openApp(profileId == null || profileId.isEmpty() ? null : profileId,
+                null, notificationId));
+        Notification publicVersion = new Notification.Builder(app, CHANNEL_WAKE)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(warning ? "Wake command warning" : "Wake command")
+            .setContentText("Tap to open Agent Lab")
+            .build();
+        b.setPublicVersion(publicVersion);
+        nm.notify(notificationId, b.build());
     }
 
     void cancelFinished(String profileId, String sessionPath) {

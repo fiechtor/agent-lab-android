@@ -142,7 +142,8 @@ public class TimedCommandService extends Service {
         String engine = McpServers.engineNames(server).get(entry.tool);
         if (engine == null)
             return new Attempt(null, "the Home Assistant server no longer offers " + entry.tool + ".", false, null, null);
-        String grantError = TimedCommands.checkGrant(profile, engine, entry.askConfirmed);
+        boolean restrictedNow = WakeGuard.timedRestricted(entry);
+        String grantError = WakeGuard.timedGrantError(profile, engine, entry.args, restrictedNow, entry.askConfirmed);
         if (grantError != null) return new Attempt(null, grantError, false, null, null);
         try {
             if (!store.markInFlight(id)) return new Attempt(null, null, true, null, null);

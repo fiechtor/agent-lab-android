@@ -4,25 +4,26 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
-// Pure-Java rules for launching a profile from another app, Wake Router or an app shortcut.
-// Internal extras are only honoured when the launch token matches; everyone else gets a
-// public launch by profile name whose prompt is only filled in.
+// Pure-Java rules for launching a profile from another app, a wake command or an app
+// shortcut. Internal extras are only honoured when the launch token matches; everyone else
+// gets a public launch by profile name whose prompt is only filled in.
 final class Launch {
     static final String ACTION_LAUNCH = "nl.fiechtor.agent.action.LAUNCH_PROFILE";
-    static final String ACTION_WAKE = "nl.fiechtor.agent.action.WAKE_LAUNCH";
     static final String EXTRA_PROFILE_NAME = "nl.fiechtor.agent.PROFILE_NAME";
     static final String EXTRA_PROMPT = "nl.fiechtor.agent.PROMPT";
     static final String EXTRA_PROFILE_ID = "nl.fiechtor.agent.PROFILE_ID";
     static final String EXTRA_SESSION_PATH = "nl.fiechtor.agent.SESSION_PATH";
     static final String EXTRA_TOKEN = "nl.fiechtor.agent.LAUNCH_TOKEN";
     static final String EXTRA_INTERNAL_WAKE = "nl.fiechtor.agent.INTERNAL_WAKE";
+    static final String EXTRA_WAKE_SPEAKER = "nl.fiechtor.agent.WAKE_SPEAKER";
+    static final String EXTRA_WAKE_LOCKED_AT_DETECTION = "nl.fiechtor.agent.WAKE_LOCKED_AT_DETECTION";
+    static final String WAKE_SPEAKER_MATCH = "match", WAKE_SPEAKER_NOT_TRAINED = "not_trained", WAKE_SPEAKER_MISMATCH = "mismatch";
     static final String EXTRA_INTERNAL_SHORTCUT = "nl.fiechtor.agent.INTERNAL_SHORTCUT";
     static final String EXTRA_MODE = "nl.fiechtor.agent.MODE";
-    static final String PERMISSION_WAKE_ROUTER = "nl.fiechtor.agent.permission.WAKE_ROUTER";
     static final String PROVIDER_AUTHORITY = "nl.fiechtor.agent.profiles";
     static final String COLUMN_NAME = "name";
 
-    enum Source { NONE, PUBLIC, WAKE_ROUTER, SHORTCUT, NOTIFICATION }
+    enum Source { NONE, PUBLIC, WAKE, SHORTCUT, NOTIFICATION }
 
     static final class Request {
         final Source source;
@@ -70,7 +71,7 @@ final class Launch {
     static Source classify(boolean tokenPresent, boolean tokenOk, boolean internalWake,
             boolean internalShortcut, boolean launchAction) {
         if (tokenPresent && tokenOk) {
-            if (internalWake) return Source.WAKE_ROUTER;
+            if (internalWake) return Source.WAKE;
             if (internalShortcut) return Source.SHORTCUT;
             return Source.NOTIFICATION;
         }
@@ -124,12 +125,12 @@ final class Launch {
     }
 
     static boolean opensNewWhenBusy(Source source, boolean lastSessionActive) {
-        return source == Source.WAKE_ROUTER && lastSessionActive;
+        return source == Source.WAKE && lastSessionActive;
     }
 
     enum Delivery { WAIT, SEND, FILL }
 
-    // A Wake Router prompt waits until the engine is ready and the session's history is in, because
+    // A wake prompt waits until the engine is ready and the session's history is in, because
     // history that arrives during a reply is not shown. A session that failed to start keeps the
     // prompt in the message box.
     static Delivery delivery(boolean closed, boolean starting, boolean ready, boolean historyLoaded) {
@@ -137,16 +138,54 @@ final class Launch {
         return ready && historyLoaded ? Delivery.SEND : Delivery.WAIT;
     }
 
+    // Intake for a launch arriving while locked or during activity restore. A wake intent is
+    // never parked in the pending queue or saved instance state: it is processed at once (which
+    // takes the restricted or launch-flow path); history/replays are refused.
+    enum Intake { PROCESS, QUEUE, REFUSE }
+
+    static Intake intake(Source source, boolean locked, boolean fromHistory) {
+        if (source == null || source == Source.NONE || fromHistory) return Intake.REFUSE;
+        if (source == Source.WAKE) return Intake.PROCESS;
+        return locked ? Intake.QUEUE : Intake.PROCESS;
+    }
+
+    // A wake prompt parked while its engine starts is re-checked at delivery. If locked now or
+    // locked at detection it takes the restricted path; it never falls back to routeSpoken/submitPrompt.
+    enum WakeDelivery { WAIT, RESTRICTED, SEND, FILL }
+
+    static WakeDelivery wakeDelivery(boolean closed, boolean starting, boolean ready, boolean historyLoaded,
+            boolean restricted) {
+        if (!closed && (starting || ready) && !(ready && historyLoaded)) return WakeDelivery.WAIT;
+        if (restricted) return WakeDelivery.RESTRICTED;
+        return closed || (!starting && !ready) ? WakeDelivery.FILL : WakeDelivery.SEND;
+    }
+
+    // A pending wake prompt is restricted if its guard was restricted/latching or the phone
+    // is locked now; a missing guard fails closed. An unlocked pending wake stays unrestricted.
+    static boolean pendingWakeRestricted(WakeGuard.Session guard, boolean lockedNow) {
+        return guard == null || lockedNow || guard.restricted();
+    }
+
+    static WakeGuard.Speaker wakeSpeaker(String raw) {
+        if (WAKE_SPEAKER_MATCH.equals(raw)) return WakeGuard.Speaker.MATCH;
+        if (WAKE_SPEAKER_NOT_TRAINED.equals(raw)) return WakeGuard.Speaker.NOT_TRAINED;
+        return WakeGuard.Speaker.MISMATCH;
+    }
+
+    static boolean wakeLockedAtDetection(boolean raw, boolean lockedAtReceipt) {
+        return raw || lockedAtReceipt;
+    }
+
     static boolean usesExplicitSession(Request request) {
         return request != null && request.source == Source.NOTIFICATION && request.sessionPath != null;
     }
 
     static boolean sendsPrompt(Request request) {
-        return request != null && request.source == Source.WAKE_ROUTER && request.prompt != null;
+        return request != null && request.source == Source.WAKE && request.prompt != null;
     }
 
     static boolean fillsPrompt(Request request) {
-        return request != null && request.source != Source.NONE && request.source != Source.WAKE_ROUTER
+        return request != null && request.source != Source.NONE && request.source != Source.WAKE
             && request.prompt != null;
     }
 
