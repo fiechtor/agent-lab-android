@@ -200,6 +200,19 @@ final class Confirmations {
         sessionAllowed.clear();
     }
 
+    // Refuses waiting requests by id; the others keep waiting. Returns whether any was waiting.
+    boolean deny(Collection<String> ids, String reason) {
+        ArrayList<Request> refused = new ArrayList<>();
+        if (pending != null && ids.contains(pending.id)) { refused.add(pending); pending = null; }
+        for (Iterator<Request> it = queue.iterator(); it.hasNext();) {
+            Request request = it.next();
+            if (ids.contains(request.id)) { refused.add(request); it.remove(); }
+        }
+        for (Request request : refused) responder.answer(request, false, reason);
+        if (!refused.isEmpty()) drain();
+        return !refused.isEmpty();
+    }
+
     // Removes waiting requests by id without answering them (the caller reports their outcome).
     boolean remove(Collection<String> ids) {
         if (ids == null || ids.isEmpty()) return false;

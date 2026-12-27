@@ -367,7 +367,12 @@ final class SessionRuntime {
     }
 
     void tickConfirm() {
-        if (confirmations.hasPending() && confirmations.tick()) manager.confirmationChanged(this);
+        if (!confirmations.hasPending()) return;
+        // A command that began unlocked and needs Ask is refused once the phone locks, instead of
+        // waiting in the chat and keeping later locked commands out.
+        ArrayList<String> locked = new ArrayList<>();
+        for (RoutedCall rc : routedCalls.values()) if (rc.job.request.restricted()) locked.add(rc.id);
+        if (confirmations.deny(locked, WakeGuard.UNLOCK_MESSAGE) | confirmations.tick()) manager.confirmationChanged(this);
     }
 
     void tickAsk() {
