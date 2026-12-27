@@ -30,6 +30,7 @@ final class SessionRuntime {
     long startMs;
     int runNumber;
     String queuedPrompt;
+    WakeGuard.Session queuedGuard;
     boolean queuedSpoken, lastRunSpoken, queuedRouteFallback, routeFallbackPromptPending;
     boolean lastRunFailed;
     boolean lastRunSignIn;
@@ -224,21 +225,41 @@ final class SessionRuntime {
         }, 60000);
     }
 
-    void queuePrompt(String text) { queuePrompt(text, false, false); }
-
-    void queuePrompt(String text, boolean spoken) { queuePrompt(text, spoken, false); }
-
-    void queuePrompt(String text, boolean spoken, boolean routeFallback) {
+    // A wake prompt keeps its guard while it waits and is shown and titled only once it starts:
+    // the phone may lock first, and then it leaves nothing.
+    void queuePrompt(String text, boolean spoken, boolean routeFallback, WakeGuard.Session guard) {
         invalidateRouteContext();
         routeWasRestricted = false;
-        chat.owner(text);
-        manager.recordTitle(this, text);
+        if (guard == null) {
+            chat.owner(text);
+            manager.recordTitle(this, text);
+        }
+        queuedGuard = guard;
         queued = true;
         queuedPrompt = text;
         queuedSpoken = spoken;
         queuedRouteFallback = routeFallback;
         status = SessionNotices.STATUS_QUEUED;
         manager.notifyRuntime(this);
+    }
+
+    void clearQueued() {
+        queuedPrompt = null;
+        queuedSpoken = false;
+        queuedRouteFallback = false;
+        queuedGuard = null;
+    }
+
+    // A waiting wake prompt whose phone locked, even if unlocked again: feedback only.
+    void dropRestrictedQueued() {
+        WakeGuard.Session guard = queuedGuard;
+        queued = false;
+        clearQueued();
+        status = "Engine ready";
+        manager.wakeDecisionFeedback(profileId, guard, WakeGuard.unrouted(guard));
+        manager.notifyRuntime(this);
+        manager.routedFinished(this, "", true);
+        manager.pruneIdle(this);
     }
 
     void startPrompt(String text, boolean append) { startPrompt(text, append, false, false); }
@@ -253,9 +274,7 @@ final class SessionRuntime {
             manager.recordTitle(this, text);
         }
         queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        queuedRouteFallback = false;
+        clearQueued();
         lastRunSpoken = spoken;
         running = true;
         runNumber++;
@@ -387,9 +406,7 @@ final class SessionRuntime {
 
     void failQueued(String reason) {
         queued = false;
-        queuedPrompt = null;
-        queuedSpoken = false;
-        queuedRouteFallback = false;
+        clearQueued();
         status = "Engine error";
         chat.notice(reason);
     }
@@ -1369,7 +1386,7 @@ final class SessionRuntime {
         previousRoutedCommand = null;
         String utterance = req.utterance;
         if (ready && !running && !queued) {
-            manager.submitRoutedFallback(this, utterance, req.spoken);
+            manager.submitRoutedFallback(this, utterance, req.spoken, req.guard);
             continueRouteQueue();
             return;
         }
@@ -2260,9 +2277,7 @@ final class SessionRuntime {
             manager.runFinished(this, true);
         } else if (queued) {
             queued = false;
-            queuedPrompt = null;
-            queuedSpoken = false;
-            queuedRouteFallback = false;
+            clearQueued();
             manager.queuedFailed(this);
         } else {
             manager.confirmationChanged(this);

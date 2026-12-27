@@ -688,21 +688,27 @@ final class SessionManager {
     }
 
     boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken) {
-        return submitPrompt(runtime, text, spoken, false);
+        return submitPrompt(runtime, text, spoken, false, null);
+    }
+
+    // An unrouted wake command that began unlocked; its guard stays with it while it waits.
+    boolean submitWakePrompt(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
+        return submitPrompt(runtime, text, spoken, false, guard);
     }
 
     // A spoken command the router handed to the LLM keeps its hidden fallback note with it,
     // including when it has to wait for a free run slot.
-    boolean submitRoutedFallback(SessionRuntime runtime, String text, boolean spoken) {
-        return submitPrompt(runtime, text, spoken, true);
+    boolean submitRoutedFallback(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
+        return submitPrompt(runtime, text, spoken, true, guard);
     }
 
-    private boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken, boolean routeFallback) {
+    private boolean submitPrompt(SessionRuntime runtime, String text, boolean spoken, boolean routeFallback,
+            WakeGuard.Session guard) {
         if (runtime == null || runtime.closed) return false;
         if (runtime.running || runtime.queued) return false;
         RunQueue.Result result = queue.request(runtime.id);
         if (result == RunQueue.Result.STARTED) runtime.startPrompt(text, true, spoken, routeFallback);
-        else runtime.queuePrompt(text, spoken, routeFallback);
+        else runtime.queuePrompt(text, spoken, routeFallback, guard);
         return result == RunQueue.Result.QUEUED;
     }
 
@@ -890,9 +896,7 @@ final class SessionManager {
         if (runtime == null) return;
         queue.cancelWaiting(runtime.id);
         runtime.queued = false;
-        runtime.queuedPrompt = null;
-        runtime.queuedSpoken = false;
-        runtime.queuedRouteFallback = false;
+        runtime.clearQueued();
         runtime.status = "Engine ready";
         notifyRuntime(runtime);
     }
@@ -965,6 +969,12 @@ final class SessionManager {
         while (nextId != null) {
             SessionRuntime next = runtimes.get(nextId);
             if (next == null || next.closed) { nextId = queue.finish(nextId); continue; }
+            WakeGuard.Session guard = next.queuedGuard;
+            if (guard != null && guard.restricted()) {
+                nextId = queue.finish(next.id);
+                next.dropRestrictedQueued();
+                continue;
+            }
             if (!next.ready) {
                 next.failQueued("The engine is not ready to run the waiting prompt.");
                 if (!next.id.equals(focusedId)) {
@@ -986,7 +996,7 @@ final class SessionManager {
             String prompt = next.queuedPrompt;
             boolean spoken = next.queuedSpoken;
             boolean routeFallback = next.queuedRouteFallback;
-            next.startPrompt(prompt, false, spoken, routeFallback);
+            next.startPrompt(prompt, guard != null, spoken, routeFallback);
             break;
         }
     }

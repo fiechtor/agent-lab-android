@@ -365,7 +365,7 @@ public class MainActivity extends Activity {
             return;
         }
         boolean waited=false;
-        if(!routed) waited=sessions.submitPrompt(r,prompt,spoken);
+        if(!routed) waited=sessions.submitWakePrompt(r,prompt,spoken,guard);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
         if(!drainingPendingLaunches)drainPendingLaunches();
