@@ -47,6 +47,11 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
     @Override public View onCreateContentView() {
         FrameLayout root = new FrameLayout(context);
         root.setOnClickListener(v -> hide());
+        // Keep the sheet above the navigation bar.
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            v.setPadding(0, 0, 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
         LinearLayout sheet = new LinearLayout(context);
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
