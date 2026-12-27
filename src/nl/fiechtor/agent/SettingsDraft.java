@@ -26,6 +26,7 @@ final class SettingsDraft {
         Saver saver;
         private final LinkedHashMap<String,String> saved = new LinkedHashMap<>();
         private final LinkedHashMap<String,String> now = new LinkedHashMap<>();
+        private final HashSet<String> synced = new HashSet<>();
         private Part(String kind, String id) { this.kind = kind; this.id = id; }
 
         // The draft value of a field. An untouched field follows the stored value.
@@ -33,8 +34,13 @@ final class SettingsDraft {
             String value = stored == null ? "" : stored;
             if (!now.containsKey(field) || now.get(field).equals(saved.get(field))) now.put(field, value);
             saved.put(field, value);
+            synced.add(field);
             return now.get(field);
         }
+        // A form that syncs all its fields brackets them with these, so that fields of
+        // records that are gone do not stay in the draft.
+        void startSync() { synced.clear(); }
+        void endSync() { saved.keySet().retainAll(synced); now.keySet().retainAll(synced); }
         String get(String field) { String v = now.get(field); return v == null ? "" : v; }
         boolean on(String field) { return "1".equals(get(field)); }
         String saved(String field) { String v = saved.get(field); return v == null ? "" : v; }

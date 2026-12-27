@@ -97,6 +97,7 @@ final class ProfilesUi {
     private SettingsDraft.Part sync(SettingsDraft draft, String id) {
         Store.Profile p = id.equals(NEW) ? null : app.store.findProfile(id);
         SettingsDraft.Part part = draft.part("profile", id);
+        part.startSync();
         part.sync("name", p == null ? "" : p.name);
         part.sync("prompt", p == null ? Store.DEFAULT_PROMPT : p.systemPrompt);
         Store.Profile active = app.store.activeProfile();
@@ -127,6 +128,7 @@ final class ProfilesUi {
         // Grants of tools no card lists are kept as they are.
         if (p != null) for (String tool : p.grants.keySet()) part.sync("grant:" + tool, p.grants.get(tool));
         if (p != null) for (Store.Rule rule : p.rules) part.sync(ruleField(rule), "");
+        part.endSync();
         part.saver = new Saver();
         return part;
     }
@@ -314,7 +316,8 @@ final class ProfilesUi {
         ui().section(form, "Thinking level");
         String thinking = part.get("thinking");
         boolean offUnsupported = "off".equals(thinking) && (!allowed.contains("off") || unknown);
-        if (!offUnsupported && !allowed.contains(thinking)) {
+        // Only a model or provider the owner just chose moves the level.
+        if (!offUnsupported && !allowed.contains(thinking) && (part.changed("model") || part.changed("provider"))) {
             thinking = allowed.get(0);
             part.set("thinking", thinking);
         }
@@ -331,6 +334,8 @@ final class ProfilesUi {
                 ui().refresh();
             });
         }
+        else if (!allowed.contains(thinking))
+            ui().warn(form, "The saved level " + thinking + " is not listed for this model.", app.AMBER);
         if (offUnsupported) ui().warn(form, allowed.contains("off") ? "Unlisted model: Off uses provider default."
             : "Off not supported: provider default.", app.AMBER);
     }

@@ -95,7 +95,7 @@ final class McpUi {
         String message = messages.get(id);
         if (message != null) ui().warn(form, message, app.MUTED);
         if (existing == null) {
-            ui().danger(form, "Discard", () -> { draft.remove("server", "new"); ui().close(); });
+            ui().danger(form, "Discard", () -> { draft.remove("server", "new"); ui().close("server:new"); });
             return;
         }
         ui().button(form, "Refresh tools", () -> refresh(existing.id));
@@ -106,7 +106,8 @@ final class McpUi {
                 catch (Exception ex) { app.alert("Delete error", ex.getMessage()); return; }
                 app.applyServerChange(existing.id, () -> {
                     draft.remove("server", existing.id);
-                    ui().open("tools:mcp");
+                    if (ui().at("server:" + existing.id)) ui().open("tools:mcp");
+                    else ui().refresh();
                 });
             }));
         ui().section(form, "Tools");

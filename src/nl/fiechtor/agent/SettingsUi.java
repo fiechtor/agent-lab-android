@@ -88,7 +88,7 @@ final class SettingsUi {
 
     // Redraws the current screen from the store and the drafts.
     void refresh() {
-        if (stack.isEmpty()) { home(); return; }
+        if (!app.inSettings() || stack.isEmpty()) return;
         keepScroll();
         draw();
     }
@@ -98,6 +98,7 @@ final class SettingsUi {
 
     // Back caret, X and Android back all come here.
     void back() {
+        if (app.extensionsUi.onBackPressed()) return;
         if (stack.size() <= 1) { leave(); return; }
         String scope = scope(top());
         String next = scope(stack.get(stack.size() - 2).key);
@@ -114,8 +115,13 @@ final class SettingsUi {
         if (gone.leave != null) gone.leave.run();
         draw();
     }
-    // Closes the current screen without asking, after its record was deleted or added.
-    void close() { pop(); }
+    // Whether the screen on show has this key, or a key under this prefix ending in ":".
+    boolean at(String key) {
+        return app.inSettings() && (key.endsWith(":") ? top().startsWith(key) : top().equals(key));
+    }
+    // Closes that screen without asking, after its record was deleted or added. When the
+    // owner has moved on, what is on show is only redrawn.
+    void close(String key) { if (at(key)) pop(); else refresh(); }
     private void leave() {
         String scope = scope(top());
         Runnable out = () -> {

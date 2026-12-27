@@ -172,7 +172,8 @@ final class WakeUi {
     }
 
     private void refreshListening() {
-        if ("listening".equals(currentPage()) && refreshListeningUi != null) refreshListeningUi.run();
+        // A redraw, so that rows that depend on a permission appear.
+        if ("listening".equals(currentPage())) ui().refresh();
     }
 
     private void refreshCurrentPage() {
@@ -618,7 +619,7 @@ final class WakeUi {
             testLaunch(apply(part, word.copy()));
         });
         if (savedId != null) ui().danger(form, "Delete wake word", () -> { if (canEdit()) deleteWord(word); });
-        else ui().danger(form, "Discard", () -> { ui().draft().remove("wake", "new"); ui().close(); });
+        else ui().danger(form, "Discard", () -> { ui().draft().remove("wake", "new"); ui().close("wake:new"); });
         refreshPersonalization();
         startPolling(this::refreshPersonalization);
     }

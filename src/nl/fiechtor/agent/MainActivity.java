@@ -1423,7 +1423,8 @@ public class MainActivity extends Activity {
                 if(active){currentSessionPath="";newSessionSelected=false;runtime=null;openCurrentSelection();}
                 deleting=false;
                 settingsUi.draft("profile:"+profile.id).remove("profile",profile.id);
-                settingsUi.open("category:"+SettingsSearch.PROFILES);
+                if(settingsUi.at("profile:"+profile.id)||settingsUi.at("profile:"+profile.id+"/model"))settingsUi.open("category:"+SettingsSearch.PROFILES);
+                else settingsUi.refresh();
             });
         });
     }
@@ -2017,7 +2018,7 @@ public class MainActivity extends Activity {
             else denyCurrent();
             return;
         }
-        if(settings){if(extensionsUi.onBackPressed())return;settingsUi.back();}else super.onBackPressed();
+        if(settings)settingsUi.back();else super.onBackPressed();
     }
     @Override protected void onDestroy(){
         if(voice!=null){voice.destroy();voice=null;}

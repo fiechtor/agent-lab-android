@@ -135,7 +135,9 @@ final class ProviderUi {
                 at = "extra";
                 Map<String,String> fields = extraFields();
                 at = "key";
-                key(fields, base);
+                String k = key(fields, base);
+                if (p.id.startsWith("new:") && !custom && k.trim().isEmpty())
+                    throw new IllegalArgumentException("Enter an API key.");
                 return null;
             } catch (Exception ex) { return new SettingsDraft.Problem(at, ex.getMessage()); }
         }
@@ -292,7 +294,7 @@ final class ProviderUi {
         keyBox.addView(authStatus);
         if (existing == null) ui().danger(form, "Discard", () -> {
             draft.remove("provider", part.id);
-            ui().close();
+            ui().close("provider:" + part.id);
         });
         app.authUi.renderProviderSignIn(signInBox, existing, engineId, storedName, displayName, custom, info, screen);
         if (!custom && info == null) app.loadEngineProviders(() -> {
@@ -341,7 +343,9 @@ final class ProviderUi {
                 if (model == null) throw new IllegalArgumentException("No chat models are listed for this provider.");
                 testModels.put(testKey, model);
             }
-            final String testedName = custom ? "Custom · " + base
+            String given = custom ? form.part.get("name").trim() : "";
+            if (custom && given.isEmpty()) given = new Store.Provider("_custom_test", "Custom", base, "").host();
+            final String testedName = custom ? given + " · " + base
                 : "azure".equals(form.engineId) && fields.containsKey("endpoint") ? displayName + " · " + fields.get("endpoint") : displayName;
             final String testModel = model;
             final Engine.Config draft = new Engine.Config("", "", custom ? "Custom" : form.engineId, base, testModel, k, "", Store.DEFAULT_THINKING);

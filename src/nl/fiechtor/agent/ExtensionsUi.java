@@ -71,7 +71,8 @@ final class ExtensionsUi {
         app.confirm("Remove extension?", "\"" + ext.name + "\" is removed from every profile and moved to quarantine.", () ->
             app.removeExtensionAndQuarantine(ext.id, () -> {
                 ui().draft(SettingsSearch.TOOLS).remove("extension", ext.id);
-                ui().open("tools:extensions");
+                if (ui().at("extension:" + ext.id)) ui().open("tools:extensions");
+                else ui().refresh();
             }));
     }
 
@@ -234,8 +235,12 @@ final class ExtensionsUi {
         }
         @Override String screen(SettingsDraft.Part part) { return "extension:" + part.id; }
         @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
-            try { Extensions.normalizeValues(manifest, raw(part)); return null; }
-            catch (Exception ex) { return new SettingsDraft.Problem("", message(ex)); }
+            Map<String,String> raw = raw(part);
+            for (Extensions.Setting setting : manifest.settings) {
+                try { Extensions.checkSettingValue(setting, raw.get(setting.key)); }
+                catch (Exception ex) { return new SettingsDraft.Problem("set." + setting.key, message(ex)); }
+            }
+            return null;
         }
         @Override SettingsDraft.Step save(SettingsDraft.Part part) throws Exception {
             app.sessions.extensions.saveSettings(manifest.name, manifest, raw(part));
@@ -330,12 +335,12 @@ final class ExtensionsUi {
                 if (app.isDestroyed() || !ui().showing(screen)) return;
                 if (!stillPending(extensionId, shownVersion)) {
                     app.toast("That extension changed. Open it again.");
-                    ui().close();
+                    ui().close("tools:approve-extension:");
                     return;
                 }
                 if (failure != null) {
                     app.alert("Extension error", failure);
-                    ui().close();
+                    ui().close("tools:approve-extension:");
                     return;
                 }
                 buildApproval(form, extensionId, shownVersion, loadedManifest, loadedPreviews, loadedAdded,
@@ -433,7 +438,7 @@ final class ExtensionsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(extensionId, shownVersion)) {
                 app.toast("That extension changed. Open it again.");
-                ui().close();
+                ui().close("tools:approve-extension:");
                 return;
             }
             busy[0] = true;
@@ -444,7 +449,7 @@ final class ExtensionsUi {
                 app.sessions.syncApprovals();
                 app.hideKeyboardIfAny();
                 app.toast("Approved " + saved.name + ". Pick it in a profile to use it.");
-                ui().close();
+                ui().close("tools:approve-extension:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Extension error", message(ex));
@@ -466,7 +471,7 @@ final class ExtensionsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(extensionId, shownVersion)) {
                 app.toast("That extension changed. Open it again.");
-                ui().close();
+                ui().close("tools:approve-extension:");
                 return;
             }
             busy[0] = true;
@@ -475,7 +480,7 @@ final class ExtensionsUi {
                 Store.Extension saved = library.rejectPending(extensionId, note.getText().toString().trim());
                 app.sessions.syncApprovals();
                 app.toast("Rejected " + (saved.rejectedName.isEmpty() ? "the extension" : saved.rejectedName));
-                ui().close();
+                ui().close("tools:approve-extension:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Extension error", message(ex));
@@ -618,6 +623,7 @@ final class ExtensionsUi {
             prompt.run(raw, (passed, summary) -> {
                 activeTestPrompt = null;
                 activeTestRunning = false;
+                running[0] = false;
                 if (app.isDestroyed()) return;
                 if (ui().showing(screen[0])) showTestResult(passed, summary);
                 else app.toast("Extension test " + (passed ? "passed" : "failed") + ": " + summary);
@@ -641,5 +647,6 @@ final class ExtensionsUi {
             app.space(form, 14);
             form.addView(app.button("Done", true, app::showChat));
         }));
+        ui().drop(TEST);
     }
 }

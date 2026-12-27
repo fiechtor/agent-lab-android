@@ -75,12 +75,12 @@ final class ApprovalsUi {
                 if (app.isDestroyed() || !ui().showing(screen)) return;
                 if (!stillPending(skillId, shownVersion)) {
                     app.toast("That skill changed. Open it again.");
-                    ui().close();
+                    ui().close("tools:approve-skill:");
                     return;
                 }
                 if (failure != null) {
                     app.alert("Skill error", failure);
-                    ui().close();
+                    ui().close("tools:approve-skill:");
                     return;
                 }
                 buildSkillApproval(form, skillId, shownVersion, loadedInfo, loadedPreviews, library);
@@ -96,7 +96,7 @@ final class ApprovalsUi {
     private void buildSkillApproval(LinearLayout form, final String skillId, final String shownVersion,
             Skills.VersionInfo info, List<Skills.FilePreview> previews, final SkillLibrary library) {
         Store.Skill live = app.store.findSkill(skillId);
-        if (live == null || info == null) { ui().close(); return; }
+        if (live == null || info == null) { ui().close("tools:approve-skill:"); return; }
         form.removeAllViews();
         form.addView(app.text("Skill", 11, app.MUTED, true));
         form.addView(app.text(Proposals.visibleText(info.name), 19, app.WHITE, true));
@@ -143,7 +143,7 @@ final class ApprovalsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(skillId, shownVersion)) {
                 app.toast("That skill changed. Open it again.");
-                ui().close();
+                ui().close("tools:approve-skill:");
                 return;
             }
             busy[0] = true;
@@ -151,7 +151,7 @@ final class ApprovalsUi {
                 Store.Skill saved = library.approvePending(skillId, shownVersion);
                 app.sessions.syncApprovals();
                 app.toast("Approved " + saved.name + ". Pick it in a profile to use it.");
-                ui().close();
+                ui().close("tools:approve-skill:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Skill error", message(ex));
@@ -173,7 +173,7 @@ final class ApprovalsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(skillId, shownVersion)) {
                 app.toast("That skill changed. Open it again.");
-                ui().close();
+                ui().close("tools:approve-skill:");
                 return;
             }
             busy[0] = true;
@@ -182,7 +182,7 @@ final class ApprovalsUi {
                 Store.Skill saved = library.rejectPending(skillId, note.getText().toString().trim());
                 app.sessions.syncApprovals();
                 app.toast("Rejected " + (saved.rejectedName.isEmpty() ? "the skill" : saved.rejectedName));
-                ui().close();
+                ui().close("tools:approve-skill:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Skill error", message(ex));
@@ -287,7 +287,7 @@ final class ApprovalsUi {
         Proposals.Proposal p = app.store == null ? null : app.store.findProposal(id);
         if (p == null) {
             app.toast("That proposal is no longer waiting.");
-            ui().close();
+            ui().close("tools:approve-skill:");
             return;
         }
         ui().open(new SettingsUi.Screen("tools:proposal:" + id, "Proposal", form -> drawProposal(form, id)));
@@ -421,7 +421,7 @@ final class ApprovalsUi {
                     return;
                 }
                 app.toast("Applied " + chosen.size() + " of " + total + " changes");
-                ui().close();
+                ui().close("tools:proposal:");
             });
         }
 
@@ -432,7 +432,7 @@ final class ApprovalsUi {
                 app.store.removeProposal(proposal.id);
                 app.sessions.syncApprovals();
                 app.toast("Proposal rejected");
-                ui().close();
+                ui().close("tools:proposal:");
             } catch (Exception ex) {
                 busy = false;
                 app.alert("Proposal error", message(ex));

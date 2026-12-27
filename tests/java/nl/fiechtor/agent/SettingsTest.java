@@ -38,6 +38,13 @@ public class SettingsTest {
         equal(Collections.singletonList("grant:bash"), part.fields("grant:"), "fields by prefix");
         part.reset("grant:bash");
         equal(0, draft.changes(), "reset");
+        part.sync("ext:gone", "");
+        part.set("ext:gone", "1");
+        part.startSync();
+        part.sync("timeout", "60");
+        part.endSync();
+        equal(0, draft.changes(), "a field no longer synced is dropped");
+        check(part.fields("ext:").isEmpty(), "and not listed");
         draft.remove("chat", "");
         check(draft.find("chat", "") == null, "removed");
     }
