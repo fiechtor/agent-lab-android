@@ -2362,7 +2362,7 @@ final class Store {
         return names;
     }
 
-    private void checkFreeName(String name, String exceptId) {
+    void checkFreeName(String name, String exceptId) {
         for (McpServers.Server s : mcpServers)
             if (!s.id.equals(exceptId) && McpServers.normalName(s.name).equalsIgnoreCase(McpServers.normalName(name)))
                 throw new IllegalArgumentException("There is already a server called " + s.name + ".");

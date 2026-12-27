@@ -132,7 +132,7 @@ final class McpUi {
             try {
                 McpServers.Server existing = part.id.equals("new") ? null : app.store.findServer(part.id);
                 if (!part.id.equals("new") && existing == null) throw new IllegalArgumentException("Server not found.");
-                McpServers.checkName(part.get("name"));
+                app.store.checkFreeName(McpServers.checkName(part.get("name")), part.id);
                 at = "url";
                 McpServers.checkUrl(part.get("url"));
                 at = "headers";

@@ -288,7 +288,11 @@ final class ApprovalsUi {
         if (p == null) {
             app.toast("That proposal is no longer waiting.");
             // A cold start from the notification has nothing drawn yet.
-            if (app.inSettings()) ui().refresh(); else app.showChat();
+            if (app.inSettings()) ui().refresh();
+            else {
+                app.showChat();
+                if (app.runtime == null) app.openCurrentSelection();
+            }
             return;
         }
         ui().open(new SettingsUi.Screen("tools:proposal:" + id, "Proposal", form -> drawProposal(form, id)));

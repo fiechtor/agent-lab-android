@@ -606,7 +606,7 @@ public class MainActivity extends Activity {
         shownAsk=null;
         removeAskOverlay();
     }
-    private void openCurrentSelection(){
+    void openCurrentSelection(){
         resetConfirmUiState();
         Store.Profile active=store==null?null:store.activeProfile();
         if(active==null){runtime=null;state=activeKeyUnavailable()?KEY_WARNING:"Not configured";sessions.focus(null);sessions.setLooking(null);return;}

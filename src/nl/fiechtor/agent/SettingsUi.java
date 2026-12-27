@@ -168,6 +168,11 @@ final class SettingsUi {
         if (key.startsWith("tools:") || key.startsWith("server:") || key.startsWith("extension:")) return SettingsSearch.TOOLS;
         return null;
     }
+    // Screens that only list or ask have no save icon, even while their category has changes.
+    static boolean saves(String key) {
+        return !key.equals("providers:add") && !key.equals("tools:waiting") && !key.startsWith("tools:approve-")
+            && !key.startsWith("tools:proposal:") && !key.startsWith("tools:test");
+    }
     SettingsDraft draft(String scope) {
         SettingsDraft d = drafts.get(scope);
         if (d == null) drafts.put(scope, d = new SettingsDraft());
@@ -222,7 +227,7 @@ final class SettingsUi {
     }
     private void updateSave() {
         if (saveButton == null) return;
-        int n = changes(scope(top()));
+        int n = saves(top()) ? changes(scope(top())) : 0;
         saveButton.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
         saveCount.setText(String.valueOf(n));
         saveButton.setContentDescription("Save " + SettingsSearch.count(n, "change"));
