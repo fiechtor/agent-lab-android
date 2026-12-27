@@ -50,13 +50,23 @@
   owner, whispering, and speech much quieter than the owner's. Words that ride
   along in one of these ways can reach a locked command, which is why locked
   commands stay limited to Allow grants.
+- Accepted limit (owner decision, 2026-12-27): a short word another person adds
+  directly to the owner's command, with less than about 0.2 s of silence
+  between them, is part of the same speech run. It is never checked alone, and
+  every one-second window around it can still sound enough like the owner, so
+  it can reach the recognizer and change a locked command.
 - With voice training, a locked command is always refused when its voice cannot
-  be checked, also for the owner: Android below 13 and any other case where the
-  recognizer opens the microphone itself (no audio injection, or a second
-  recognition after an error); a match found only by a personalized template,
+  be checked, also for the owner: Android below 13 and any other case where
+  Agent Lab knows the command audio cannot be handed to the recognizer (no
+  audio injection, or a recognizer or microphone error), where it refuses at
+  once without a second listen; a match found only by a personalized template,
   which does not say where the wake phrase starts; a speaker model or VAD that
   does not load; and an unfinished or unreadable voice profile. Unlocking the
   phone or resetting voice training makes these commands work again.
+- Not enforced: a recognizer that accepts the handed-over audio but ignores it
+  and records from the microphone itself is not detected. Its transcript would
+  then hold words the voice check never heard. Whether the phone's recognizer
+  uses the handed-over audio has to be checked on the phone.
 
 ## Diagnostics
 
@@ -76,7 +86,9 @@ answer confirmations or read session content, and are not saved in any session
 chat, title, journal, context or later timed result. This also holds for a
 command that began unlocked when the phone locks before it ends: its chat entry
 is removed, and its title and journal record are written only once it has ended
-unlocked. The cost is that an unlocked wake command leaves no record if the
+unlocked. A wake command for the LLM that waits for a free session slot is shown
+and titled only once it starts; if the phone locks while it waits, also if it
+is unlocked again, it is dropped with feedback when its turn comes. The cost is that an unlocked wake command leaves no record if the
 app dies or its session closes before it ends. Nothing is read aloud by voice
 mode while the phone is locked. Setup from the old Wake
 Router app cannot be imported; uninstall or stop it so both do not listen.

@@ -73,7 +73,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `WakeControl.java`: Android glue for arming/disarming the wake service, permissions, location and overlay status.
   - `WakeService.java`, `WakePipeline.java`, `WakeServiceState.java`, `WakeNotifier.java`, `ContextMonitor.java`: foreground wake-listening service, local KWS/VAD/personalization/speaker pipeline, handoff/re-arm state machine, notifications and event-driven conditions.
   - `WakeAudioSource.java`, `MicAudioSource.java`, `WavAudioSource.java`, `AndroidWakeSink.java`, `WakeHandover.java`, `WakeSpeech.java`, `AndroidHandoverSpeech.java`, `KwsFactory.java`, `ModelFiles.java`, `AppAudio.java`: microphone and WAV sources, one-breath command hand-over, delivery/launch sink, model files and own-audio tracking.
-  - `HeadlessListen.java`: pure-Java policy of the locked fallback recognizer: when it may start, when it must stop, and ignoring callbacks of an earlier one.
+  - `HeadlessListen.java`: pure-Java locked fallback listen behind a small host interface: when it may start, when it must stop, refusing at once with voice training, and ignoring callbacks of an earlier recognizer.
   - `WakeGuard.java`: pure-Java locked-phone wake command policy (restriction, speaker policy, exact grants/rules, feedback).
   - `PersonalizationRecorder.java`, `WakeTemplate.java`, `WakeVerifier.java`, `WakePersonalization.java`: guided personalization takes and held-out baseline comparison.
   - `SpeakerProfile.java`, `SpeakerModel.java`, `SpeakerFacts.java`, `SpeakerCheck.java`, `SpeakerVerifier.java`, `WakeSpeaker.java`: voice-training embeddings, speaker facts, the strict fail-closed voice check of a whole locked command and verification tests.
