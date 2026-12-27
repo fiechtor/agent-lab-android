@@ -2,7 +2,7 @@
 
 ## Configuration
 
-- Settings → Wake words arms or stops on-device wake listening, with the live
+- Settings → Voice & wake words arms or stops on-device wake listening, with the live
   service status, context line, missing permissions and whether the microphone
   is off. Stop disarms the local service.
 - Permissions are requested only after an in-app explanation: microphone,

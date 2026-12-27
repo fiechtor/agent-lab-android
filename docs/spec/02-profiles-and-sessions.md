@@ -10,7 +10,7 @@
 
 ## Profile editor (#16)
 
-One long page: profile settings on top, then one card per grant area (see [grants](03-grants-and-confirmations.md)). Prototype: branch `16-profile-editor-prototype`.
+The profile editor lists the name and one row per subpage, each showing its current value: System prompt, Model, Voice, Routing, Tools (one card per grant area, see [grants](03-grants-and-confirmations.md)), and MCP servers, skills and extensions. One save covers all of them (#120).
 
 ## Sessions (#9, #24)
 
