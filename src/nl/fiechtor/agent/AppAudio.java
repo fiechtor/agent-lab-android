@@ -26,6 +26,10 @@ final class AppAudio {
     }
 
     static synchronized boolean busy() { return recordings > 0 || speakings > 0; }
+    // Busy with anything but the caller's own recording.
+    static synchronized boolean busyBesides(boolean ownRecording) {
+        return recordings - (ownRecording ? 1 : 0) > 0 || speakings > 0;
+    }
     static synchronized boolean recordingNow() { return recordings > 0; }
     static synchronized boolean speakingNow() { return speakings > 0; }
 

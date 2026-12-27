@@ -128,6 +128,9 @@ final class AndroidRecognizer implements VoiceIO.Input {
         });
     }
 
+    // Whether AppAudio counts this recognizer's own recording.
+    boolean recording() { return markedRecording; }
+
     private void markRecording(boolean on) {
         if (markedRecording == on) return;
         markedRecording = on;

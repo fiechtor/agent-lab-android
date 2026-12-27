@@ -34,8 +34,8 @@ public class WakeService extends Service {
     private PowerManager.WakeLock captureLock, handoffLock, retryLock;
     private boolean retryScheduled;
     private String lastStatus = "", lastContextState = "";
-    private AndroidRecognizer headless;
-    private boolean headlessActive, stopAfterHeadless, terminalNoted;
+    private final HeadlessListen<AndroidRecognizer> headless = new HeadlessListen<>();
+    private boolean stopAfterHeadless, terminalNoted;
 
     private final Runnable handoffTick = () -> reconcile();
     private final Runnable retryTick = () -> {
@@ -225,6 +225,13 @@ public class WakeService extends Service {
 
     private void reconcile() {
         if (stopping || !initialized || monitor == null) return;
+        if (headless.mustCancel(monitor.matches(), otherAudio())) {
+            stopHeadless();
+            store.addDiagnostic("handover", "Fallback · headless listen cancelled: listening is paused", null, null, null);
+            if (stopAfterHeadless) { endHeadless("Wake words stopped", "Listening is paused by its conditions."); return; }
+        }
+        // A last listen before stopping: nothing may re-arm meanwhile.
+        if (stopAfterHeadless) return;
         if (capture != null && capture.cancelled) return;
         try {
             updateSilenced();
@@ -496,62 +503,65 @@ public class WakeService extends Service {
         }
     }
 
+    private boolean otherAudio() {
+        AndroidRecognizer current = headless.current();
+        return AppAudio.busyBesides(current != null && current.recording());
+    }
+
+    // The listen is over. Without automatic re-arm that also ends the service.
+    private void endHeadless(String title, String text) {
+        if (!stopAfterHeadless) { reconcile(); return; }
+        stopAfterHeadless = false;
+        noteTerminal(title, text);
+        stopping = true;
+        stopSelf();
+    }
+
     private void startHeadless(WakeStore.WakeWord word) {
         stopHeadless();
-        final SpeakerFacts.Fact headlessSpeaker = WakeDeliveryPolicy.headlessFallbackSpeaker(store != null && store.hasSpeakerProfile());
+        if (!HeadlessListen.allowed(monitor != null && monitor.matches(), otherAudio())) {
+            store.addDiagnostic("handover", "Fallback · headless listen not started: listening is paused", word.phrase, null, null);
+            endHeadless("Wake words stopped", "Listening is paused by its conditions.");
+            return;
+        }
         final AndroidRecognizer recognizer = new AndroidRecognizer(this);
         if (!recognizer.available()) {
             store.addDiagnostic("handover", "Fallback · headless recognizer unavailable", word.phrase, null, null);
-            headlessActive = false;
-            if (stopAfterHeadless) {
-                stopAfterHeadless = false;
-                noteTerminal("Wake words stopped", "Headless recognizer unavailable.");
-                stopSelf();
-            }
+            endHeadless("Wake words stopped", "Headless recognizer unavailable.");
             return;
         }
-        headless = recognizer;
-        headlessActive = true;
+        headless.begin(recognizer);
         recognizer.start(Voice.DEFAULT_LANGUAGE, new VoiceIO.Input.Listener() {
             public void onReady() {}
             public void onPartial(String text) {}
             public void onResult(String text) {
-                headlessActive = false;
-                headless = null;
+                if (!headless.finish(recognizer) || stopping) return;
                 recognizer.destroy();
-                String command = WakeHandover.stripWakePhrase(text, word);
-                if (command != null) safeDeliver(word, command, headlessSpeaker, true);
-                else {
-                    store.addDiagnostic("handover", "Fallback · headless listen had no command", word.phrase, null, null);
-                    safeDeliver(word, null, headlessSpeaker, true);
+                if (!HeadlessListen.allowed(monitor != null && monitor.matches(), AppAudio.busy())) {
+                    store.addDiagnostic("handover", "Fallback · headless result dropped: listening is paused", word.phrase, null, null);
+                    endHeadless("Wake words stopped", "Listening is paused by its conditions.");
+                    return;
                 }
-                if (stopAfterHeadless) {
-                    stopAfterHeadless = false;
-                    noteTerminal("Wake word detected", "Listening stopped.");
-                    stopSelf();
-                } else reconcile();
+                String command = WakeHandover.stripWakePhrase(text, word);
+                if (command == null)
+                    store.addDiagnostic("handover", "Fallback · headless listen had no command", word.phrase, null, null);
+                // Read now: voice training may have been added during the listen.
+                safeDeliver(word, command, WakeDeliveryPolicy.headlessFallbackSpeaker(store.hasSpeakerProfile()), true);
+                endHeadless("Wake word detected", "Listening stopped.");
             }
             public void onError(int code, String message) {
-                headlessActive = false;
-                headless = null;
+                if (!headless.finish(recognizer) || stopping) return;
                 recognizer.destroy();
                 store.addDiagnostic("handover", "Fallback · headless listen failed: " + message, word.phrase, null, null);
-                if (stopAfterHeadless) {
-                    stopAfterHeadless = false;
-                    noteTerminal("Wake words stopped", "Headless listening failed: " + message);
-                    stopSelf();
-                } else reconcile();
+                endHeadless("Wake words stopped", "Headless listening failed: " + message);
             }
             public void onLevel(float rms) {}
         });
     }
 
     private void stopHeadless() {
-        if (headless != null) {
-            try { headless.destroy(); } catch (RuntimeException ignored) {}
-            headless = null;
-        }
-        headlessActive = false;
+        AndroidRecognizer old = headless.cancel();
+        if (old != null) try { old.destroy(); } catch (RuntimeException ignored) {}
     }
 
     private void acquireCaptureLock() {
