@@ -42,6 +42,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: build/test-deps
+          key: test-deps-${{ hashFiles('deps.lock') }}
       - run: tests/java-tests.sh
   smoke:
     runs-on: ubuntu-latest
@@ -49,7 +53,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch Pi-Bolt 1.6.0, the engine version the app bundles
         run: |
-          curl -fsSLo pi-bolt.tar.gz https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-x64.tar.gz
+          curl -fsSL --retry 6 -o pi-bolt.tar.gz https://github.com/opensec-git/Pi-Bolt/releases/download/pi-bolt-v1.6.0/pi-bolt-linux-x64.tar.gz
           echo "04d6f9b286ebef98944b4ea66c4d0de2336e6a14d47c43a6da5406fd49962421  pi-bolt.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/pi" && tar -xzf pi-bolt.tar.gz -C "$RUNNER_TEMP/pi"
       - run: python3 tests/test_rpc.py "$(find "$RUNNER_TEMP/pi" -type f \( -name pi -o -name pi-bolt \) -perm -u+x | head -1)"
