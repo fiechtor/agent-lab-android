@@ -1,5 +1,6 @@
 package nl.fiechtor.agent;
 
+import java.io.File;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -44,6 +45,7 @@ public class AuthTest {
         managerTokensAndRefresh();
         keySaveWaitsForRefreshCommit();
         loginStaleness();
+        loginTempCleanup();
         loginEngineContract();
         System.out.println("PASS: AuthTest " + checks + " checks");
     }
@@ -256,7 +258,9 @@ public class AuthTest {
         try { retry.accessToken("anthropic"); check(false, "retry refresh must throw"); }
         catch (AuthManager.AuthError e) {
             equal(AuthManager.KIND_RETRY, e.kind, "network/server error is retryable");
-            check(!e.getMessage().contains("ant-secret-refresh"), "error text redacts refresh token");
+            equal(AuthManager.REFRESH_FAILED, e.getMessage(), "retry refresh uses one clear message");
+            check(!e.getMessage().contains("ant-secret-refresh") && !e.getMessage().contains("server error"),
+                "retry message hides raw provider text and secrets");
         }
         check(store.findProvider("anthropic").hasLogin(), "network/server error keeps credential");
 
@@ -372,6 +376,27 @@ public class AuthTest {
         Store.Provider again = reloaded.findProvider("anthropic");
         check(again != null && !again.isOAuth() && "sk-new-key".equals(again.key),
             "new key survives a reload without the old credential");
+    }
+
+    static void loginTempCleanup() throws Exception {
+        File cache = java.nio.file.Files.createTempDirectory("agentlab-login-cache-test").toFile();
+        try {
+            LoginTemp live = new LoginTemp();
+            File keep = live.create(cache);
+            File marker = new File(keep, "keep.txt");
+            java.nio.file.Files.write(marker.toPath(), "keep".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            File stale = new File(cache, "pi-login-leftover");
+            check(stale.mkdirs() && new File(stale, "old").createNewFile(), "stale login dir set up");
+            File alsoLive = live.create(cache);
+            check(new File(keep, "keep.txt").isFile(), "active login dir is kept by cleanup");
+            check(!stale.exists(), "stale login dir is removed by cleanup");
+            // A new process has no active dirs: every prior pi-login-* is stale.
+            LoginTemp restarted = new LoginTemp();
+            File fresh = restarted.create(cache);
+            check(!keep.exists() && !alsoLive.exists(), "process restart cleans leftover login dirs");
+            check(fresh.isDirectory() && fresh.getName().startsWith("pi-login-"), "fresh login dir created");
+            live.release(keep); live.release(alsoLive); restarted.release(fresh);
+        } finally { Quarantine.deleteTree(cache); }
     }
 
     static void loginEngineContract() {

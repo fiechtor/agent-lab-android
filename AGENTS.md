@@ -53,8 +53,9 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `AuthManager.java`: pure-Java credential lifecycle: serialized refresh, token handout after persistence, rejected/retryable split, sign-out and snapshot login commits; session token answers only the session profile's provider.
   - `AuthProtocol.java`: extension-UI protocol marker strings shared by the app and auth extensions.
   - `AuthEngine.java`: short-lived tool-less RPC engine wrapper that runs only `assets/loginauth.js` for login/refresh, passing credentials over stdin and discarding stderr.
-  - `LoginFlow.java`, `LoginService.java`, `AuthUi.java`: process-wide active sign-in state and prompts, foreground service keeping it alive, and the re-creatable sign-in sheet/provider form section.
+  - `LoginFlow.java`, `LoginService.java`, `AuthUi.java`: process-wide active sign-in state and prompts, foreground service keeping it alive, and the re-creatable sign-in sheet/provider form section (manual-code prompts paste inline in the non-cancelable sheet next to Open browser and a copyable link; failures show a full redacted reason dialog).
   - `DeviceId.java`: stable per-install UUID for login flows that ask for a device id.
+  - `LoginTemp.java`: per-process cleanup of cache `pi-login-*` directories left by a killed process before creating a new one.
   - `AppStorage.java`: SharedPreferences and Keystore backing for `Store`.
   - `Engine.java`: runtime setup, per-profile engine files and directories, the engine child process (JSON lines RPC); engine files are written through `AtomicFiles` temp-and-rename so two sessions of one profile can start concurrently.
   - `SessionManager.java` and `SessionRuntime.java`: open sessions, per-session engines, running limit, confirmation ticks, foreground service and notifications.

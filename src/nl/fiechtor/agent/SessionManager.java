@@ -148,6 +148,7 @@ final class SessionManager {
                 }
             }, null);
         else auth.setStore(store);
+        AuthEngine.cleanupStale(appContext);
         if (loginFlow == null) loginFlow = new LoginFlow(appContext, auth);
         else loginFlow.setAuth(auth);
         loginFlow.setCredentialChanged(new LoginFlow.CredentialChanged() {

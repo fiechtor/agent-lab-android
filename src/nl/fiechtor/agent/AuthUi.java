@@ -14,21 +14,27 @@ import java.util.*;
 
 // Provider sign-in UI and the process-wide LoginFlow observer. The dialog can be rebuilt
 // from LoginFlow's state after the Activity is recreated; the login process is not tied to
-// this Activity.
+// this Activity. Manual-code prompts live inside the sheet so the browser button and a
+// pasted code/redirect URL work together, and a loopback callback closes the sheet itself.
 final class AuthUi {
     private final MainActivity app;
     private final LoginFlow.Observer observer = new LoginFlow.Observer() {
         public void changed() { render(); }
         public void finished(String providerId, String displayName, boolean signedIn, boolean credentialChanged, String message) {
             render();
-            app.onAuthFinished(providerId, signedIn, credentialChanged, message);
+            boolean failure = !signedIn && !credentialChanged && message != null && !message.isEmpty()
+                && !"Sign-in cancelled.".equals(message);
+            if (failure) showFailure(providerId, displayName, message);
+            app.onAuthFinished(providerId, signedIn, credentialChanged, failure ? "" : message);
         }
     };
-    private AlertDialog sheet, promptDialog;
-    private String sheetProvider, promptRequestId;
+    private AlertDialog sheet, promptDialog, failureDialog;
+    private String sheetProvider, promptRequestId, manualRequestId;
     private TextView sheetTitle, sheetStatus, sheetInfo, sheetCode, sheetUri;
-    private TextView sheetAuthButton, sheetInfoLink;
-    private LinearLayout sheetDevice;
+    private TextView sheetAuthButton, sheetAuthCopy, sheetInfoLink, sheetAuthLink;
+    private TextView sheetManualMessage, sheetManualContinue;
+    private EditText sheetManualInput;
+    private LinearLayout sheetDevice, sheetAuthRow, sheetManual;
     private boolean attaching;
 
     AuthUi(MainActivity app) { this.app = app; }
@@ -44,17 +50,25 @@ final class AuthUi {
         if (flow != null) flow.clearObserver(observer);
         dismissPrompt();
         dismissSheet();
+        dismissFailure();
     }
 
     private void dismissSheet() {
         if (sheet != null) { try { sheet.dismiss(); } catch (Exception ignored) {} sheet = null; }
         sheetProvider = null; sheetTitle = null; sheetStatus = null; sheetInfo = null;
-        sheetCode = null; sheetUri = null; sheetDevice = null; sheetAuthButton = null; sheetInfoLink = null;
+        sheetCode = null; sheetUri = null; sheetDevice = null; sheetAuthRow = null;
+        sheetAuthButton = null; sheetAuthCopy = null; sheetInfoLink = null; sheetAuthLink = null;
+        sheetManual = null; sheetManualMessage = null; sheetManualContinue = null; sheetManualInput = null;
+        manualRequestId = null;
     }
 
     private void dismissPrompt() {
         if (promptDialog != null) { try { promptDialog.dismiss(); } catch (Exception ignored) {} promptDialog = null; }
         promptRequestId = null;
+    }
+
+    private void dismissFailure() {
+        if (failureDialog != null) { try { failureDialog.dismiss(); } catch (Exception ignored) {} failureDialog = null; }
     }
 
     private String signInLabel(ModelCatalog.Provider info, String fallbackName) {
@@ -67,6 +81,13 @@ final class AuthUi {
         if (label == null || label.isEmpty()) label = fallbackName == null ? "account" : fallbackName;
         if (!label.startsWith("Sign in")) label = "Sign in with " + label;
         return label + " (untested)";
+    }
+
+    private void copyText(String label, String value, String doneMessage) {
+        if (value == null || value.isEmpty()) return;
+        ClipboardManager clip = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clip != null) clip.setPrimaryClip(ClipData.newPlainText(label, value));
+        app.toast(doneMessage);
     }
 
     // The sign-in block in the provider form. Loads the engine metadata asynchronously when
@@ -82,7 +103,10 @@ final class AuthUi {
             box.setVisibility(View.VISIBLE);
             box.addView(app.text("Signed in.", 14, app.GREEN, true));
             app.space(box, 4);
-            box.addView(app.text("The sign-in is stored encrypted with the Android Keystore. Signing in again replaces it.", 12, app.MUTED, false));
+            box.addView(app.text("The sign-in is stored encrypted with the Android Keystore. Signing in again replaces it only after sign-in succeeds.", 12, app.MUTED, false));
+            app.space(box, 8);
+            box.addView(app.button(signInLabel(info, displayName), true,
+                () -> flow.startLogin(existing.id, engineId, existing.name, displayName)));
             app.space(box, 8);
             box.addView(app.button("Sign out", false, () -> {
                 new AlertDialog.Builder(app).setTitle("Sign out?")
@@ -146,7 +170,7 @@ final class AuthUi {
     void render() {
         if (attaching) return;
         LoginFlow flow = SessionManager.INSTANCE.loginFlow;
-        if (flow == null || app.isDestroyed()) { dismissSheet(); dismissPrompt(); return; }
+        if (flow == null || app.isDestroyed()) { dismissPrompt(); dismissSheet(); return; }
         if (!flow.active) { dismissPrompt(); dismissSheet(); return; }
         attaching = true;
         try {
@@ -166,8 +190,13 @@ final class AuthUi {
                     sheetInfoLink.setOnClickListener(v -> openUrl(flow.infoLinkUrl));
                 }
                 boolean hasAuth = !flow.authUrl.isEmpty();
-                sheetAuthButton.setVisibility(hasAuth ? View.VISIBLE : View.GONE);
-                if (hasAuth) sheetAuthButton.setOnClickListener(v -> openUrl(flow.authUrl));
+                sheetAuthRow.setVisibility(hasAuth ? View.VISIBLE : View.GONE);
+                sheetAuthLink.setVisibility(hasAuth ? View.VISIBLE : View.GONE);
+                if (hasAuth) {
+                    sheetAuthButton.setOnClickListener(v -> openUrl(flow.authUrl));
+                    sheetAuthLink.setText(flow.authUrl);
+                    sheetAuthCopy.setOnClickListener(v -> copyText("sign-in link", flow.authUrl, "Link copied"));
+                }
                 boolean device = !flow.userCode.isEmpty();
                 sheetDevice.setVisibility(device ? View.VISIBLE : View.GONE);
                 if (device) {
@@ -176,18 +205,51 @@ final class AuthUi {
                 }
             }
             LoginFlow.Prompt p = flow.prompt;
-            if (p == null) {
+            boolean manual = p != null && "manual_code".equals(p.type);
+            if (manual) {
                 dismissPrompt();
-            } else if (!Objects.equals(promptRequestId, p.requestId)) {
-                dismissPrompt();
-                showPrompt(flow, p);
+                showManualCode(flow, p);
+            } else {
+                hideManualCode();
+                if (p == null) {
+                    dismissPrompt();
+                } else if (!Objects.equals(promptRequestId, p.requestId)) {
+                    dismissPrompt();
+                    showPrompt(flow, p);
+                }
             }
         } finally { attaching = false; }
     }
 
+    private void showManualCode(final LoginFlow flow, final LoginFlow.Prompt p) {
+        if (sheetManual == null || sheetManualInput == null) return;
+        sheetManual.setVisibility(View.VISIBLE);
+        if (!Objects.equals(manualRequestId, p.requestId)) {
+            manualRequestId = p.requestId;
+            sheetManualInput.setText("");
+            sheetManualInput.setHint(p.placeholder.isEmpty() ? "Paste the code or redirect URL" : p.placeholder);
+        }
+        sheetManualMessage.setText(p.message.isEmpty() ? "Paste the code or redirect URL here:" : p.message);
+        sheetManualContinue.setOnClickListener(v -> {
+            String value = sheetManualInput.getText().toString().trim();
+            if (value.isEmpty()) { app.toast("Paste the code or redirect URL first"); return; }
+            flow.respondPrompt(p.requestId, value, false);
+        });
+    }
+
+    private void hideManualCode() {
+        if (sheetManual != null) sheetManual.setVisibility(View.GONE);
+        if (manualRequestId != null) {
+            manualRequestId = null;
+            if (sheetManualInput != null) sheetManualInput.setText("");
+        }
+    }
+
     private void buildSheet(final LoginFlow flow) {
+        ScrollView scroll = new ScrollView(app);
         LinearLayout box = app.column();
         app.pad(box, 22, 12);
+        scroll.addView(box);
         sheetTitle = app.text("Sign in", 19, app.WHITE, true);
         box.addView(sheetTitle);
         app.space(box, 4);
@@ -204,9 +266,46 @@ final class AuthUi {
         sheetInfoLink.setTextSize(13);
         box.addView(sheetInfoLink);
         app.space(box, 8);
+        sheetAuthRow = app.row();
         sheetAuthButton = app.button("Open browser", true, () -> {});
-        box.addView(sheetAuthButton);
+        sheetAuthRow.addView(sheetAuthButton, new LinearLayout.LayoutParams(0, -2, 1));
+        sheetAuthCopy = app.button("Copy link", false, () -> {});
+        app.marginLeft(sheetAuthRow, sheetAuthCopy, 6);
+        box.addView(sheetAuthRow);
+        sheetAuthLink = app.text("", 11, app.MUTED, false);
+        sheetAuthLink.setLineSpacing(app.dp(1), 1f);
+        sheetAuthLink.setTextIsSelectable(true);
+        sheetAuthLink.setMaxLines(4);
+        sheetAuthLink.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(sheetAuthLink);
         app.space(box, 8);
+
+        // Manual-code paste lives in this sheet, never in a modal on top of Open browser.
+        sheetManual = app.column();
+        sheetManual.setVisibility(View.GONE);
+        sheetManualMessage = app.text("", 13, app.WHITE, false);
+        sheetManualMessage.setLineSpacing(app.dp(2), 1f);
+        sheetManual.addView(sheetManualMessage);
+        app.space(sheetManual, 6);
+        sheetManualInput = new EditText(app);
+        sheetManualInput.setTextSize(14);
+        sheetManualInput.setTextColor(app.WHITE);
+        sheetManualInput.setHintTextColor(app.MUTED);
+        sheetManualInput.setMinLines(2);
+        sheetManualInput.setMaxLines(4);
+        sheetManualInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        sheetManualInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        sheetManualInput.setSaveEnabled(false);
+        sheetManualInput.setBackground(app.shape(app.PANEL, app.LINE, 10));
+        app.pad(sheetManualInput, 12, 10);
+        sheetManual.addView(sheetManualInput);
+        app.space(sheetManual, 6);
+        sheetManualContinue = app.button("Continue", true, () -> {});
+        sheetManual.addView(sheetManualContinue);
+        box.addView(sheetManual);
+        app.space(box, 8);
+
         sheetDevice = app.column();
         sheetCode = app.text("", 28, app.GREEN, true);
         sheetCode.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
@@ -218,11 +317,7 @@ final class AuthUi {
         LinearLayout codeButtons = app.row();
         TextView openCode = app.button("Open browser", false, () -> openUrl(flow.verificationUri));
         codeButtons.addView(openCode);
-        TextView copy = app.button("Copy code", false, () -> {
-            ClipboardManager clip = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clip != null) clip.setPrimaryClip(ClipData.newPlainText("sign-in code", flow.userCode));
-            app.toast("Code copied");
-        });
+        TextView copy = app.button("Copy code", false, () -> copyText("sign-in code", flow.userCode, "Code copied"));
         app.marginLeft(codeButtons, copy, 6);
         sheetDevice.addView(codeButtons);
         box.addView(sheetDevice);
@@ -230,10 +325,12 @@ final class AuthUi {
         LinearLayout actions = app.row();
         actions.addView(app.button("Cancel", false, flow::cancelLogin));
         box.addView(actions);
-        sheet = new AlertDialog.Builder(app).setView(box).setCancelable(true).create();
-        sheet.setOnCancelListener(d -> flow.cancelLogin());
+        sheet = new AlertDialog.Builder(app).setView(scroll).setCancelable(false).create();
         sheetProvider = flow.providerId;
-        try { sheet.show(); } catch (Exception e) { sheet = null; }
+        try {
+            sheet.show();
+            sheet.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        } catch (Exception e) { sheet = null; }
     }
 
     private void showPrompt(final LoginFlow flow, final LoginFlow.Prompt p) {
@@ -289,7 +386,7 @@ final class AuthUi {
             box.addView(input);
             dialog = new AlertDialog.Builder(app).setView(box)
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton(p.type.equals("select") ? "Continue" : ("manual_code".equals(p.type) ? "Continue" : "Continue"), null)
+                .setPositiveButton("Continue", null)
                 .create();
             dialog.setOnShowListener(d -> {
                 dialog.getButton(DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v -> {
@@ -305,6 +402,41 @@ final class AuthUi {
         dialog.setOnCancelListener(d -> flow.respondPrompt(p.requestId, null, true));
         promptDialog = dialog;
         try { dialog.show(); } catch (Exception e) { promptDialog = null; promptRequestId = null; }
+    }
+
+    private String safeFailure(String providerId, String message) {
+        ArrayList<String> secrets = new ArrayList<>();
+        Store store = app.store;
+        Store.Provider provider = store == null ? null : store.findProvider(providerId);
+        if (provider != null) {
+            if (provider.key != null && !provider.key.isEmpty()) secrets.add(provider.key);
+            try { secrets.addAll(AuthCredential.parse(provider.credential).secretValues()); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        String safe = AuthCredential.redact(message, secrets);
+        return safe.isEmpty() ? "Sign-in failed." : safe;
+    }
+
+    private void showFailure(String providerId, String displayName, String message) {
+        if (app.isDestroyed()) return;
+        final String safe = safeFailure(providerId, message);
+        LinearLayout box = app.column();
+        app.pad(box, 22, 12);
+        TextView msg = app.text(safe, 15, app.WHITE, false);
+        msg.setLineSpacing(app.dp(2), 1f);
+        msg.setTextIsSelectable(true);
+        box.addView(msg);
+        ScrollView scroll = new ScrollView(app);
+        scroll.addView(box);
+        try {
+            if (failureDialog != null) failureDialog.dismiss();
+            failureDialog = new AlertDialog.Builder(app)
+                .setTitle("Sign-in failed")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .create();
+            failureDialog.show();
+        } catch (Exception ignored) { failureDialog = null; }
     }
 
     private void openUrl(String url) {

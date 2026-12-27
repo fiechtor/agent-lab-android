@@ -7,6 +7,7 @@ import java.util.*;
 final class AuthManager {
     static final int KIND_SIGN_IN = 1, KIND_RETRY = 2;
     static final String SIGN_IN_AGAIN = "Sign in again";
+    static final String REFRESH_FAILED = "The sign-in could not be refreshed. Try again.";
 
     static final class AuthError extends Exception {
         final int kind;
@@ -99,10 +100,8 @@ final class AuthManager {
             catch (RuntimeException e) { throw new AuthError(KIND_RETRY, "Could not clear the rejected sign-in. Try again."); }
             throw new AuthError(KIND_SIGN_IN, SIGN_IN_AGAIN);
         }
-        String message = AuthCredential.redact(result.errorMessage, credential.secretValues());
-        if (message.isEmpty() || "fetch failed".equalsIgnoreCase(message.trim()))
-            message = "Could not refresh sign-in. Check the connection and try again.";
-        throw new AuthError(KIND_RETRY, message);
+        // Never show raw provider/network text or let Pi auto-retry on it: one clear message.
+        throw new AuthError(KIND_RETRY, REFRESH_FAILED);
     }
 
     String accessToken(String providerId) throws AuthError {

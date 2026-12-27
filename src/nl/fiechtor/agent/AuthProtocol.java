@@ -11,6 +11,7 @@ final class AuthProtocol {
     static final String LOGIN_EVENT_PREFIX = "agentlab-auth:event:v1:";
     static final String LOGIN_RESULT_PREFIX = "agentlab-auth:result:v1:";
     static final String LOGIN_ERROR_PREFIX = "agentlab-auth:error:v1:";
+    static final String AUTH_ERROR_PREFIX = "agentlab-auth:error:";
     static final String CATALOG_READY = "agentlab-catalog:ready";
     static final String TOKEN_SIGN_IN = "__agentlab_sign_in__";
     static final String TOKEN_RETRY_PREFIX = "__agentlab_retry__:";

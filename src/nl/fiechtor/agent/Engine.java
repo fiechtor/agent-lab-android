@@ -41,6 +41,9 @@ final class Engine {
         // Built-in OAuth login provider (no API key in env; session asks the app for a token).
         boolean oauth, oauthCatalog;
         String oauthCatalogPayload;
+        // Only for the short-lived tool-less auth test: the current access token answers
+        // auth.js's agentlab-token:v1 request over the RPC pipe, never env or argv.
+        String oauthTestToken;
         // Normal sessions never contact pi.dev; only the owner's Refresh turns this off.
         boolean offlineCatalog=true;
         Config(String id,String name,String p,String b,String m,String k,String s,String t) {
@@ -264,17 +267,20 @@ final class Engine {
         }
         return null;
     }
-    private static String providerFailure(String error){
+    private static String providerFailure(String error, boolean oauth){
         String lower=error.toLowerCase(Locale.ROOT);
-        if(lower.matches("(?s).*\\b401\\b.*")||lower.contains("unauthorized")||lower.contains("invalid api key")||lower.contains("invalid_api_key"))return "401 / unauthorized: provider rejected authentication.";
-        if(lower.matches("(?s).*\\b403\\b.*")||lower.contains("forbidden"))return "403 / forbidden: check key permissions or provider access.";
+        if(lower.matches("(?s).*\\b401\\b.*")||lower.contains("unauthorized")||lower.contains("invalid api key")||lower.contains("invalid_api_key"))
+            return oauth?"401 / unauthorized: provider rejected the saved sign-in.":"401 / unauthorized: provider rejected authentication.";
+        if(lower.matches("(?s).*\\b403\\b.*")||lower.contains("forbidden"))
+            return oauth?"403 / forbidden: check provider access.":"403 / forbidden: check key permissions or provider access.";
         if(lower.matches("(?s).*\\b402\\b.*"))return "402 / payment required: check provider credits or subscription.";
         if(lower.matches("(?s).*\\b429\\b.*")||lower.contains("rate limit"))return "429 / rate limited: check usage limits.";
         if(lower.matches("(?s).*\\b404\\b.*")||lower.contains("model_not_found"))return "404 / not found: check base URL and model ID.";
         if(lower.matches("(?s).*\\b400\\b.*")||lower.contains("bad request"))return "400 / bad request: check model and API compatibility.";
         if(lower.contains("certificate")||lower.contains("tls")||lower.contains("ssl"))return "TLS/certificate error.";
         if(lower.contains("dns")||lower.contains("enotfound")||lower.contains("network")||lower.contains("fetch failed"))return "Network/DNS error.";
-        return "Provider completion failed. Check the URL, model, key and provider quota.";
+        return oauth?"Provider completion failed. Check the URL, model, saved sign-in and provider quota."
+            :"Provider completion failed. Check the URL, model, key and provider quota.";
     }
     static void removeTree(File f){
         File[] children=f.listFiles();if(children!=null)for(File c:children)removeTree(c);f.delete();
@@ -396,6 +402,104 @@ final class Engine {
             callback.done(passed, summary);
         }, "pi-ext-test").start();
     }
+    private static final class ProbeRun {
+        boolean completed, timeout;
+        String error="";
+    }
+
+    // RPC probe for a signed-in provider: auth.js asks for the current access token over
+    // agentlab-token:v1 and this answers with the in-memory token; nothing touches env/argv.
+    private ProbeRun runOAuthProbe(File home, File agent, File cwd, Config cfg, File auth) {
+        ProbeRun result=new ProbeRun();
+        Process p=null; Thread errReader=null,outReader=null;
+        try{
+            ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(),"--mode","rpc","--no-session",
+                "--provider",providerArg(cfg),"--model",cfg.model,
+                "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files",
+                "-e",auth.getPath(),"--system-prompt","This is a connectivity check. Reply with OK only."));
+            p=builder(cmd,home,agent,cwd,cfg).start();
+            final Process proc=p;
+            final BufferedWriter writer=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8));
+            final java.util.concurrent.LinkedBlockingQueue<String> lines=new java.util.concurrent.LinkedBlockingQueue<>();
+            final StringBuilder stderr=new StringBuilder();
+            errReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getErrorStream(),StandardCharsets.UTF_8))){
+                String line;while((line=r.readLine())!=null)synchronized(stderr){if(stderr.length()<3500)stderr.append(line).append('\n');}
+            }catch(IOException ignored){}},"pi-auth-probe-stderr");
+            errReader.setDaemon(true);errReader.start();
+            outReader=new Thread(()->{try(BufferedReader r=new BufferedReader(new InputStreamReader(proc.getInputStream(),StandardCharsets.UTF_8))){
+                String line;while((line=r.readLine())!=null)lines.offer(line);
+            }catch(IOException ignored){}},"pi-auth-probe-out");
+            outReader.setDaemon(true);outReader.start();
+            synchronized(writer){writer.write(object("id","boot","type","get_state").toString()+"\n");writer.flush();}
+            long deadline=System.currentTimeMillis()+45000;
+            boolean booted=false,sent=false,settled=false,success=false;
+            String error="";
+            while(!settled&&System.currentTimeMillis()<deadline){
+                String line=lines.poll(Math.max(1,deadline-System.currentTimeMillis()),TimeUnit.MILLISECONDS);
+                if(line==null){if(!proc.isAlive())break;continue;}
+                if(!line.startsWith("{"))continue;
+                JSONObject event;
+                try{event=new JSONObject(line);}catch(JSONException ignored){continue;}
+                String type=event.optString("type","");
+                if("extension_ui_request".equals(type)){
+                    String method=event.optString("method","");
+                    if("input".equals(method)&&AuthProtocol.TOKEN_TAG.equals(event.optString("title"))){
+                        String requestId=event.optString("id","");
+                        try{
+                            JSONObject reply=new JSONObject();
+                            reply.put("type","extension_ui_response");reply.put("id",requestId);
+                            reply.put("value",cfg.oauthTestToken==null?"":cfg.oauthTestToken);
+                            synchronized(writer){writer.write(reply.toString()+"\n");writer.flush();}
+                        }catch(IOException ignored){}
+                    }else if("notify".equals(method)){
+                        String message=event.optString("message","");
+                        if(message.startsWith(AuthProtocol.AUTH_ERROR_PREFIX)){
+                            error=message.substring(AuthProtocol.AUTH_ERROR_PREFIX.length());
+                            success=false;
+                        }
+                    }
+                }else if("response".equals(type)){
+                    String id=event.optString("id","");
+                    if("boot".equals(id)){
+                        booted=true;
+                        if(!sent){
+                            sent=true;
+                            try{
+                                synchronized(writer){writer.write(object("id","probe","type","prompt","message","Reply OK.").toString()+"\n");writer.flush();}
+                            }catch(IOException ignored){}
+                        }
+                    }else if("probe".equals(id)&&!event.optBoolean("success",true)){
+                        error=event.optString("error","The prompt could not be started.");
+                    }
+                }else if("message_end".equals(type)){
+                    JSONObject msg=event.optJSONObject("message");
+                    if(msg!=null&&"assistant".equals(msg.optString("role"))){
+                        String reason=msg.optString("stopReason");
+                        if("error".equals(reason)||"aborted".equals(reason)||!msg.optString("errorMessage","").isEmpty()){
+                            success=false;error=msg.optString("errorMessage",reason);
+                        }else if(!reason.isEmpty()){success=true;error="";}
+                    }
+                }else if("agent_settled".equals(type)){
+                    settled=true;
+                }
+            }
+            result.timeout=!settled;
+            result.completed=settled&&success&&error.isEmpty();
+            result.error=error;
+            if(!result.completed&&result.error.isEmpty()){
+                result.error=result.timeout?"Provider test timed out."
+                    :(proc.isAlive()?"The test process ended before the request completed.":"The test process exited.");
+            }
+        }catch(Throwable e){
+            result.error="Auth test could not run ("+e.getClass().getSimpleName()+"). Verify engine setup and network.";
+        }finally{
+            if(p!=null){p.destroy();try{if(!p.waitFor(2,TimeUnit.SECONDS)){p.destroyForcibly();p.waitFor(1,TimeUnit.SECONDS);}}catch(InterruptedException e){Thread.currentThread().interrupt();}}
+            if(errReader!=null)try{errReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+            if(outReader!=null)try{outReader.join(1000);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        }
+        return result;
+    }
+
     void testAuth(Config cfg,AuthListener callback){
         new Thread(()->{
             File test=null;
@@ -407,6 +511,10 @@ final class Engine {
                 File auth=new File(agent,"auth.js");copy("auth.js",auth);
                 configure(agent,cfg);
                 boolean builtIn=!customProvider(cfg);
+                boolean oauth=cfg.oauth;
+                if(oauth&&(cfg.oauthTestToken==null||cfg.oauthTestToken.isEmpty())){
+                    callback.update("Sign in first, then test the saved sign-in.",true,false);return;
+                }
                 String local;
                 if(!builtIn){
                     CommandResult check=run(builder(Arrays.asList(executable(),"auth","check","--provider","lab","--model",cfg.model,"--json","--credentials","--no-refresh"),test,agent,cwd,cfg),15);
@@ -420,10 +528,22 @@ final class Engine {
                         callback.update("Pi found a credential, but it does not match the entered key. Provider not contacted.",true,false);return;
                     }
                     local=cfg.key.isEmpty()?"Local check passed (no key configured; keyless mode).":"Local check passed: Pi resolved the entered key exactly.";
+                }else if(oauth){
+                    local="Signed-in provider: the saved access token is supplied in memory, so the inference request below is the check.";
                 }else{
                     local="Built-in provider: the key is supplied in memory, so the inference request below is the check.";
                 }
                 callback.update(local+"\nTesting the configured model with a tiny inference request…",false,false);
+                if(oauth){
+                    ProbeRun probe=runOAuthProbe(test,agent,cwd,cfg,auth);
+                    if(probe.timeout&&"Provider test timed out.".equals(probe.error))
+                        callback.update(local+"\nProvider test timed out.",true,false);
+                    else if(probe.completed)
+                        callback.update(local+"\nProvider test passed: authenticated model request completed.",true,true);
+                    else
+                        callback.update(local+"\n"+providerFailure(redact(probe.error,cfg),true),true,false);
+                    return;
+                }
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(executable(),"--mode","json","--print","--no-session","--provider",providerArg(cfg),"--model",cfg.model,
                     "--no-extensions","--no-tools","--no-mcp","--no-skills","--no-prompt-templates","--no-context-files"));
                 cmd.add("-e");cmd.add(auth.getPath());
@@ -443,7 +563,7 @@ final class Engine {
                     }catch(JSONException ignored){}
                 }
                 if(probe.exit==0&&completed)callback.update(local+"\nProvider test passed: authenticated model request completed.",true,true);
-                else callback.update(local+"\n"+providerFailure(redact(error.isEmpty()?probe.output:error,cfg)),true,false);
+                else callback.update(local+"\n"+providerFailure(redact(error.isEmpty()?probe.output:error,cfg),false),true,false);
             }catch(Exception e){callback.update("Auth test could not run ("+e.getClass().getSimpleName()+"). Verify engine setup and network.",true,false);}
             finally{if(test!=null)removeTree(test);}
         },"pi-auth-test").start();
@@ -454,6 +574,7 @@ final class Engine {
         for(String secret:ModelCatalog.credentialValues(cfg.key,cfg.providerFields)){
             if(secret.length()>=3)value=value.replace(secret,"…");
         }
+        if(cfg.oauthTestToken!=null&&cfg.oauthTestToken.length()>=3)value=value.replace(cfg.oauthTestToken,"…");
         String cleaned=McpServers.clean(value);
         return cleaned.length()>300?cleaned.substring(0,300)+"…":cleaned;
     }

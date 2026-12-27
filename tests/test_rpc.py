@@ -1054,7 +1054,17 @@ export default function (pi) {
         until_sess(lambda e:e.get("type")=="agent_settled")
         assert any(e.get("type")=="message_end" and e.get("message",{}).get("role")=="assistant"
             and "Sign in again" in e.get("message",{}).get("errorMessage","") for e in sess_seen),sess_seen[-5:]
-        print("PASS: auth extension asks the app for only an access token and stops with Sign in again when refused.")
+        headers_before=len(auth_headers)
+        token_answers.append("__agentlab_retry__:The sign-in could not be refreshed. Try again.")
+        p3_start=len(sess_seen)
+        proc.stdin.write(json.dumps({"id":"p3","type":"prompt","message":"Say OK once more"})+"\n"); proc.stdin.flush()
+        until_sess(lambda e:e.get("type")=="agent_settled")
+        p3_errors=[e for e in sess_seen[p3_start:] if e.get("type")=="message_end"
+            and e.get("message",{}).get("role")=="assistant"
+            and "The sign-in could not be refreshed. Try again." in e.get("message",{}).get("errorMessage","")]
+        assert len(p3_errors)==1,p3_errors
+        assert len(auth_headers)==headers_before,("a refresh failure must not retry the provider",auth_headers)
+        print("PASS: auth extension asks the app for only an access token, stops with Sign in again when refused and reports a refresh failure once without retrying.")
     finally: proc.terminate();proc.wait(timeout=10)
 
     # Catalog mode: account model metadata filters the provider list without auth.json or refresh tokens.

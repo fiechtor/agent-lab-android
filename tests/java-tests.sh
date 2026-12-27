@@ -37,6 +37,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/AuthCredential.java \
   src/nl/fiechtor/agent/AuthManager.java \
   src/nl/fiechtor/agent/AuthProtocol.java \
+  src/nl/fiechtor/agent/LoginTemp.java \
   src/nl/fiechtor/agent/Quarantine.java \
   src/nl/fiechtor/agent/SessionIndex.java \
   src/nl/fiechtor/agent/Grants.java \

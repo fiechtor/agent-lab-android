@@ -1447,12 +1447,25 @@ public class MainActivity extends Activity {
         EditText urlField=null;
         if(custom)urlField=field(keyBox,"Base URL","https://api.example.com/v1",existing==null?"":existing.base,false);
         final EditText url=urlField;
-        String keyHint=existing==null?(custom?"Leave blank for a keyless endpoint"
-            :(info!=null?info.apiKeyLabel:"Paste your provider key"))
-            :(existing.keyError?"Enter the key again"
-            :(existing.hasLogin()?"Enter an API key to replace the saved sign-in"
-            :"Saved; leave blank to keep it (a changed endpoint needs the key again)"));
+        String keyHint;
+        String keyHelp="";
+        if(existing==null){
+            if(custom){keyHint="Optional";keyHelp="Leave blank for a keyless endpoint.";}
+            else keyHint=info!=null?info.apiKeyLabel:"Paste your provider key";
+        }else if(existing.keyError){
+            keyHint="Enter the key again";
+        }else if(existing.hasLogin()){
+            keyHint="Optional";
+            keyHelp="Enter a new API key to replace the saved sign-in.";
+        }else if(existing.key!=null&&!existing.key.isEmpty()){
+            keyHint="Leave blank to keep";
+            if(custom)keyHelp="A changed base URL needs the key entered again.";
+        }else{
+            keyHint=existing.isOAuth()?"Enter an API key":"Optional";
+            if(custom)keyHelp="Leave blank for a keyless endpoint.";
+        }
         final EditText key=field(keyBox,"API key",keyHint,"",true);
+        if(!keyHelp.isEmpty()){keyBox.addView(text(keyHelp,12,MUTED,false));space(keyBox,8);}
         if(existing!=null&&existing.keyError){keyBox.addView(text("Stored key is unavailable. Enter it again to repair the provider.",12,RED,false));space(keyBox,10);}
         final CheckBox removeKeyBox;
         if(existing!=null&&custom){
@@ -1530,7 +1543,9 @@ public class MainActivity extends Activity {
         });
         updateTestModelLabel.run();
         keyBox.addView(testModelButton[0]);space(keyBox,6);
-        TextView authStatus=text("Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
+        TextView authStatus=text(existing!=null&&existing.isOAuth()
+            ?"Tests the saved sign-in when the key field is blank, or the typed API key, without saving. Makes one small inference request."
+            :"Tests the current fields without saving them. Makes one small inference request.",13,MUTED,false);
         TextView[] testButton=new TextView[1];
         final Runnable resetTest=()->{
             authTesting=false;
@@ -1544,6 +1559,7 @@ public class MainActivity extends Activity {
                 Map<String,String> fields=custom?Collections.<String,String>emptyMap():ModelCatalog.normalizeFields(engineId,input);
                 String base=custom?Store.normalizeBase(url.getText().toString()):"";
                 boolean removeKey=removeKeyBox!=null&&removeKeyBox.isChecked();
+                String typedKey=key.getText().toString().trim();
                 String k=Store.keyForEdit(existing,custom,key.getText().toString(),base,fields,removeKey);
                 String model=testModelChoice[0];
                 if(model==null||model.isEmpty()){
@@ -1563,22 +1579,61 @@ public class MainActivity extends Activity {
                 final String testedName=custom?"Custom · "+base
                     :(("azure".equals(engineId)&&fields.containsKey("endpoint"))?displayName+" · "+fields.get("endpoint"):displayName);
                 final String testModel=model;
-                Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
+                final Engine.Config draft=new Engine.Config("","",custom?"Custom":engineId,base,testModel,k,"",Store.DEFAULT_THINKING);
                 if(!custom)draft.providerFields.putAll(fields);
+                final Runnable runEngineTest=()->{
+                    authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+(draft.oauth?" with the saved sign-in":"")+"…");
+                    Engine test=new Engine(this,new Engine.Listener(){
+                        public void event(JSONObject e){}
+                        public void status(String msg){}
+                        public void failure(String msg){}
+                        public void skills(SkillCopies copies){}
+                        public void extensions(ExtensionCopies copies){}
+                    });
+                    test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
+                        if(finished)resetTest.run();
+                        if(isDestroyed())return;
+                        authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
+                        authStatus.setText(testedName+" · "+testModel+"\n"+message);
+                    }));
+                };
+                boolean oauthExisting=existing!=null&&existing.isOAuth();
+                if(oauthExisting&&!removeKey&&typedKey.isEmpty()){
+                    if(!existing.hasLogin()){
+                        resetTest.run();
+                        authStatus.setTextColor(RED);authStatus.setText("Sign in first, then test the saved sign-in.");
+                        return;
+                    }
+                    authStatus.setTextColor(MUTED);authStatus.setText("Checking the saved sign-in…");
+                    new Thread(()->{
+                        try{
+                            AuthManager auth=SessionManager.INSTANCE.auth;
+                            final String token=auth==null?null:auth.accessToken(existing.id);
+                            if(token==null||token.isEmpty())
+                                throw new AuthManager.AuthError(AuthManager.KIND_SIGN_IN,AuthManager.SIGN_IN_AGAIN);
+                            runOnUiThread(()->{
+                                if(isDestroyed()){resetTest.run();return;}
+                                draft.oauth=true;draft.oauthTestToken=token;
+                                runEngineTest.run();
+                            });
+                        }catch(final AuthManager.AuthError ex){
+                            runOnUiThread(()->{
+                                resetTest.run();
+                                if(isDestroyed())return;
+                                authStatus.setTextColor(RED);authStatus.setText(ex.getMessage());
+                            });
+                        }catch(Exception ex){
+                            runOnUiThread(()->{
+                                resetTest.run();
+                                if(isDestroyed())return;
+                                authStatus.setTextColor(RED);authStatus.setText("Could not use the saved sign-in. Try again.");
+                            });
+                        }
+                    },"pi-auth-token").start();
+                    return;
+                }
                 authStatus.setTextColor(MUTED);authStatus.setText("Checking "+testedName+" · "+testModel+"…");
-                Engine test=new Engine(this,new Engine.Listener(){
-                    public void event(JSONObject e){}
-                    public void status(String msg){}
-                    public void failure(String msg){}
-                    public void skills(SkillCopies copies){}
-                    public void extensions(ExtensionCopies copies){}
-                });
-                test.testAuth(draft,(message,finished,passed)->runOnUiThread(()->{
-                    if(finished)resetTest.run();
-                    if(isDestroyed())return;
-                    authStatus.setTextColor(finished?(passed?GREEN:RED):MUTED);
-                    authStatus.setText(testedName+" · "+testModel+"\n"+message);
-                }));
+                runEngineTest.run();
             }catch(Exception e){
                 resetTest.run();
                 authStatus.setTextColor(RED);authStatus.setText(e.getMessage());

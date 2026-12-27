@@ -66,8 +66,17 @@ final class AuthEngine {
                     process.destroyForcibly();
                 }
             }
-            if (temp != null) Engine.removeTree(temp);
+            if (temp != null) {
+                LOGIN_TEMP.release(temp);
+                Engine.removeTree(temp);
+            }
         }
+    }
+
+    private static final LoginTemp LOGIN_TEMP = new LoginTemp();
+
+    static void cleanupStale(Context app) {
+        if (app != null) LOGIN_TEMP.cleanup(app.getCacheDir());
     }
 
     private AuthEngine() {}
@@ -86,7 +95,7 @@ final class AuthEngine {
                 public void extensions(ExtensionCopies copies) {}
             });
             base.prepare();
-            final File temp = java.nio.file.Files.createTempDirectory(context.getCacheDir().toPath(), "pi-login-").toFile();
+            final File temp = LOGIN_TEMP.create(context.getCacheDir());
             createdTemp = temp;
             final File home = new File(temp, "home"), agent = new File(home, ".pi/agent"), cwd = new File(temp, "workspace");
             home.mkdirs(); agent.mkdirs(); cwd.mkdirs();
@@ -180,7 +189,10 @@ final class AuthEngine {
             return handle;
         } catch (Throwable e) {
             if (createdProcess != null) createdProcess.destroyForcibly();
-            if (createdTemp != null) Engine.removeTree(createdTemp);
+            if (createdTemp != null) {
+                LOGIN_TEMP.release(createdTemp);
+                Engine.removeTree(createdTemp);
+            }
             String failure = "Could not start the sign-in engine (" + e.getClass().getSimpleName() + ").";
             safe(() -> listener.error(action.equals("refresh") ? "retryable" : "login", failure));
             return null;
