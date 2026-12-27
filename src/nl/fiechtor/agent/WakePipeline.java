@@ -143,7 +143,7 @@ final class WakePipeline {
                 List<SpeakerSegments.Segment> segments = SpeakerSegments.segments(recent);
                 for (SpeakerSegments.Segment segment : segments) {
                     try {
-                        WakeTemplate candidate = WakeTemplate.fromPcm(paddedSegment(recent, segment.start, segment.end));
+                        WakeTemplate candidate = WakeTemplate.fromPcm(CommandVoice.paddedSegment(recent, segment.start, segment.end));
                         WakeVerifier.Decision segmentDecision = WakeVerifier.verify(candidate,
                             profile.positives, profile.negatives, profile.threshold);
                         if (segmentDecision.accepted) {
@@ -170,12 +170,6 @@ final class WakePipeline {
         }
     }
 
-    private static short[] paddedSegment(short[] pcm, int start, int end) {
-        int len = Math.max(0, end - start), pad = 1280;
-        short[] segment = new short[len + pad * 2];
-        if (len > 0) System.arraycopy(pcm, start, segment, pad, len);
-        return segment;
-    }
 
     private boolean verifySpeakerAudio(short[] pcm, String phrase) {
         List<SpeakerSegments.Segment> segments = SpeakerSegments.segments(pcm);
@@ -185,7 +179,7 @@ final class WakePipeline {
         }
         boolean all = true;
         for (SpeakerSegments.Segment segment : segments) {
-            SpeakerVerifier.Result result = verifier.verify(paddedSegment(pcm, segment.start, segment.end));
+            SpeakerVerifier.Result result = verifier.verify(CommandVoice.paddedSegment(pcm, segment.start, segment.end));
             store.addDiagnostic("speaker", ScoreText.speaker(result.accepted, result.reason,
                 result.similarity, result.threshold, result.speechMs), phrase, null, null);
             if (!result.accepted) all = false;
@@ -265,8 +259,8 @@ final class WakePipeline {
         catch (RuntimeException e) { return SpeakerFacts.Fact.MISMATCH; }
         final SpeakerVerifier v = verifier;
         SpeakerCheck.Verdict verdict = SpeakerCheck.check(hasProfile, v != null, boundaryAbs, heard, commandStart,
-            this::speechFrames, (pcm, start, end) -> {
-                SpeakerVerifier.Result r = v.verify(paddedSegment(pcm, start, end));
+            p -> CommandVoice.speechFrames(modelDir, p), (pcm, start, end) -> {
+                SpeakerVerifier.Result r = v.verify(CommandVoice.paddedSegment(pcm, start, end));
                 store.addDiagnostic("speaker", ScoreText.speaker(r.accepted, r.reason, r.similarity, r.threshold,
                     r.speechMs), null, null, null);
                 return r.accepted;
@@ -274,27 +268,6 @@ final class WakePipeline {
         if (verdict.fact == SpeakerFacts.Fact.MISMATCH)
             store.addDiagnostic("speaker", "Command voice not accepted · " + verdict.reason, null, null, null);
         return verdict.fact;
-    }
-
-    // The voice check uses its own detector whether or not the VAD setting is on: a level
-    // threshold would turn constant room noise into one long run of "speech".
-    private boolean[] speechFrames(short[] pcm) {
-        Vad vad = null;
-        try {
-            vad = KwsFactory.createVad(modelDir);
-            boolean[] out = new boolean[(pcm.length + SpeakerCheck.FRAME - 1) / SpeakerCheck.FRAME];
-            for (int f = 0; f < out.length; f++) {
-                float[] frame = new float[SpeakerCheck.FRAME];
-                int off = f * SpeakerCheck.FRAME, n = Math.min(frame.length, pcm.length - off);
-                for (int i = 0; i < n; i++) frame[i] = pcm[off + i] / 32768f;
-                out[f] = vad.compute(frame) >= SpeakerCheck.SPEECH_PROBABILITY;
-            }
-            return out;
-        } catch (Exception | LinkageError e) {
-            return null;
-        } finally {
-            if (vad != null) try { vad.release(); } catch (Throwable ignored) {}
-        }
     }
 
     private static boolean frameSpeech(Vad vad, float[] frame) {

@@ -1083,6 +1083,27 @@ public class MainActivity extends Activity {
         }
         if(filesAccessButton!=null)filesAccessButton.setText(allowed?"All files access settings":"Allow all files access");
     }
+    private void assistantSection(LinearLayout form){
+        form.addView(text("Assistant",19,WHITE,true));space(form,10);
+        String picked=getSharedPreferences(AssistantSession.PREFS,MODE_PRIVATE).getString(AssistantSession.KEY_PROFILE,"");
+        Store.Profile current=store.findProfile(picked);
+        LinearLayout card=card();card.setClickable(false);
+        card.addView(text("Answering profile: "+(current==null?"none":current.name),15,WHITE,true));space(card,4);
+        card.addView(text("Make Agent Lab the phone's default assistant to talk to it over any app. On a locked phone only your trained voice can run home commands.",12,MUTED,false));space(card,8);
+        card.addView(button("Pick profile",false,()->{
+            String[] names=new String[store.profiles.size()];
+            for(int i=0;i<names.length;i++)names[i]=store.profiles.get(i).name;
+            new AlertDialog.Builder(this).setTitle("Assistant profile").setItems(names,(d,i)->{
+                getSharedPreferences(AssistantSession.PREFS,MODE_PRIVATE).edit().putString(AssistantSession.KEY_PROFILE,store.profiles.get(i).id).apply();
+                showSettings();
+            }).show();
+        }));space(card,6);
+        card.addView(button("Default assistant setting",false,()->{
+            try{startActivity(new Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS));}
+            catch(RuntimeException e){toast("Open Android Settings, Apps, Default apps");}
+        }));
+        form.addView(card);
+    }
     void showSettings(){
         if(voice!=null)voice.close();
         settings=true;base();sessions.setLooking(null);
@@ -1133,6 +1154,7 @@ public class MainActivity extends Activity {
         form.addView(button("Add profile",false,()->{if(store.providers.isEmpty()){toast("Add a provider first");return;}showProfileEditor(null);}));
         space(form,24);routingUi.settingsSection(form);
         space(form,24);wakeUi.settingsSection(form);
+        space(form,24);assistantSection(form);
         space(form,24);approvalsUi.proposalsSection(form);form.addView(text("Files",19,WHITE,true));space(form,10);
         LinearLayout filesCard=card();filesCard.setClickable(false);
         filesCard.addView(text("Workspace and shared files",15,WHITE,true));space(filesCard,4);
