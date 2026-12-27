@@ -40,7 +40,7 @@ public class MainActivity extends Activity {
     static final String EXTRA_APPROVAL_SKILL="nl.fiechtor.agent.APPROVAL_SKILL",EXTRA_APPROVAL_PROPOSAL="nl.fiechtor.agent.APPROVAL_PROPOSAL",EXTRA_APPROVAL_EXTENSION="nl.fiechtor.agent.APPROVAL_EXTENSION";
     FrameLayout frame;
     private final McpUi mcpUi=new McpUi(this);
-    private final SkillsUi skillsUi=new SkillsUi(this);
+    final SkillsUi skillsUi=new SkillsUi(this);
     final RoutingUi routingUi=new RoutingUi(this);
     final WakeUi wakeUi=new WakeUi(this);
     final ExtensionsUi extensionsUi=new ExtensionsUi(this);
@@ -1967,7 +1967,7 @@ public class MainActivity extends Activity {
         final LinkedHashSet<String> serverDraft=new LinkedHashSet<>();
         for(McpServers.Server server:store.serversFor(existing))serverDraft.add(server.id);
         mcpUi.profileSection(form,grantsDraft,serverDraft,existing);
-        skillsUi.profileSection(form,skillDraft,existing);
+        skillsUi.profileSection(form,skillDraft,serverDraft,existing);
         extensionsUi.profileSection(form,grantsDraft,extensionDraft,existing);
         form.addView(button("Save profile",true,()->{
             try{

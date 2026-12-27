@@ -33,8 +33,11 @@ final class Skills {
 
     static final class VersionInfo {
         final String name, description, dirName;
-        VersionInfo(String name, String description, String dirName) {
-            this.name = name; this.description = description; this.dirName = dirName;
+        // Fingerprint of the files as the MCP server listed them; empty for any other skill.
+        final String manifest;
+        VersionInfo(String name, String description, String dirName) { this(name, description, dirName, ""); }
+        VersionInfo(String name, String description, String dirName, String manifest) {
+            this.name = name; this.description = description; this.dirName = dirName; this.manifest = manifest;
         }
     }
 
@@ -142,6 +145,17 @@ final class Skills {
 
     static Map<String,String> parseFrontmatter(String content) throws IOException {
         if (content == null) content = "";
+        // Files that are not quite YAML still go through the lenient reader below.
+        try {
+            Map<?,?> yaml = Yaml.frontmatter(content);
+            Object name = yaml.get("name"), description = yaml.get("description");
+            if (description instanceof String && (name == null || name instanceof String)) {
+                LinkedHashMap<String,String> out = new LinkedHashMap<>();
+                if (name != null) out.put("name", (String) name);
+                out.put("description", (String) description);
+                return out;
+            }
+        } catch (IOException ignored) {}
         if (content.startsWith("\ufeff")) content = content.substring(1);
         content = content.replace("\r\n", "\n").replace('\r', '\n');
         String[] lines = content.split("\n", -1);
@@ -310,6 +324,7 @@ final class Skills {
         p.setProperty("name", info.name);
         p.setProperty("description", info.description);
         p.setProperty("dirName", info.dirName);
+        if (!info.manifest.isEmpty()) p.setProperty("manifest", info.manifest);
         File file = new File(versionDir, INFO_FILE);
         try (Writer out = new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8)) {
             p.store(out, null);
@@ -329,7 +344,7 @@ final class Skills {
         checkDescription(description);
         safeSegment(dirName);
         if (!dirName.equals(name)) throw new IOException("The stored skill folder does not match its name.");
-        return new VersionInfo(name, description.trim(), dirName);
+        return new VersionInfo(name, description.trim(), dirName, p.getProperty("manifest", ""));
     }
 
     // Validates a stored version and returns the directory holding SKILL.md.

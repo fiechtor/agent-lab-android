@@ -32,6 +32,7 @@ final class Engine {
         McpServers.Setup mcp=new McpServers.Setup();
         final ArrayList<String> skills=new ArrayList<>();
         final ArrayList<String> skillIds=new ArrayList<>();
+        final HashMap<String,SkillCopies.Origin> skillOrigins=new HashMap<>();
         final ArrayList<String> skillNotices=new ArrayList<>();
         final ArrayList<ExtensionLibrary.Runtime> extensions=new ArrayList<>();
         final ArrayList<String> extensionNotices=new ArrayList<>();
@@ -799,7 +800,7 @@ final class Engine {
                 }
                 configure(agent,cfg);
                 if(profileAssets){
-                    skills=SkillCopies.make(cfg.skills,new File(root,"skills/"+UUID.randomUUID()));
+                    skills=SkillCopies.make(cfg.skills,cfg.skillOrigins,new File(root,"skills/"+UUID.randomUUID()));
                     listener.skills(skills);
                 }
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
@@ -838,7 +839,7 @@ final class Engine {
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
-                cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules());
+                cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules()+(skills==null?"":skills.prompt));
                 if(cfg.noSession)cmd.add("--no-session");
                 else{
                     if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}

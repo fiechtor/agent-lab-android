@@ -11,9 +11,20 @@ import java.util.*;
 // The MCP screens: the shared server list in Settings, the server form, and the picks and
 // per-tool grants in the profile editor. Tool lists are fetched off the UI thread.
 final class McpUi {
-    private static final int TIMEOUT_MS = 10000;
+    static final int TIMEOUT_MS = 10000;
     // Shared by all screens: a new activity must not let an older request save.
     private static final McpServers.Latest requests = new McpServers.Latest();
+    // The skills each server listed at its last fetch, with the server details it was asked with.
+    // Kept in memory only: a refresh is what looks for updates.
+    private static final HashMap<String,Listed> listed = new HashMap<>();
+    private static final class Listed {
+        final String url;
+        // A hash, so that no token stays behind here.
+        final String headers;
+        final McpSkills.Listing skills;
+        Listed(String url, Map<String,String> headers, McpSkills.Listing skills) { this.url = url; this.headers = hash(headers); this.skills = skills; }
+    }
+    private static String hash(Map<String,String> headers) { return McpServers.sha256(new TreeMap<>(headers).toString()); }
     private final MainActivity app;
 
     McpUi(MainActivity app) { this.app = app; }
@@ -117,10 +128,10 @@ final class McpUi {
         }
         if (existing == null) return;
         app.space(form, 10);
-        form.addView(app.button("Refresh tools", false, () -> refresh(existing.id)));
+        form.addView(app.button("Refresh tools and skills", false, () -> refresh(existing.id)));
         app.space(form, 8);
         TextView delete = app.button("Delete server", false, () -> app.confirm("Delete server?",
-            "\"" + existing.name + "\" and its grants are removed from every profile.", () -> {
+            "\"" + existing.name + "\" and its grants are removed from every profile." + keptSkills(existing), () -> {
                 if (app.deleting) { app.toast("Wait for the change to finish"); return; }
                 try { app.store.removeServer(existing.id); }
                 catch (Exception ex) { app.alert("Delete error", ex.getMessage()); return; }
@@ -136,6 +147,52 @@ final class McpUi {
             form.addView(app.text(McpServers.clean(t.name), 14, app.WHITE, true));
             if (!t.description.isEmpty()) form.addView(app.text(McpServers.clean(t.description), 12, app.MUTED, false));
         }
+        app.space(form, 18);
+        skillsSection(form, existing);
+    }
+
+    private String keptSkills(McpServers.Server server) {
+        StringBuilder names = new StringBuilder();
+        for (Store.Skill s : app.store.skillsFrom(server.id))
+            names.append(names.length() == 0 ? "" : ", ").append(s.name.isEmpty() ? s.uri + " (not approved yet)" : s.name);
+        return names.length() == 0 ? "" : "\n\nThese skills imported from it stay, without updates: " + names + ".";
+    }
+
+    private void skillsSection(LinearLayout form, McpServers.Server server) {
+        form.addView(app.heading("Skills"));
+        Listed last = listed.get(server.id);
+        SkillLibrary library = app.sessions == null ? null : app.sessions.skills;
+        if (library == null || last == null || !last.url.equals(server.url) || !last.headers.equals(hash(server.headers))) {
+            form.addView(app.text("Refresh to see the skills this server offers, and updates of the ones you imported.", 14, app.MUTED, false));
+            return;
+        }
+        if (last.skills.problem != null) form.addView(app.text(last.skills.problem, 13, app.AMBER, false));
+        else if (last.skills.skills.isEmpty()) form.addView(app.text("This server offers no skills.", 14, app.MUTED, false));
+        for (McpSkills.Entry e : last.skills.skills) {
+            app.space(form, 12);
+            form.addView(app.text(McpServers.clean(e.name.isEmpty() ? e.uri : e.name), 14, app.WHITE, true));
+            if (!e.description.isEmpty()) {
+                TextView description = app.text(McpServers.clean(e.description), 12, app.MUTED, false);
+                description.setMaxLines(4);
+                description.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                form.addView(description);
+            }
+            form.addView(app.text(e.uri, 11, app.MUTED, false));
+            String state = library.importState(server.id, e);
+            if (state.equals(SkillLibrary.PENDING)) {
+                Store.Skill skill = app.store.findImported(server.id, e.uri);
+                form.addView(app.text("Waiting for your approval", 12, app.AMBER, false));
+                app.space(form, 4);
+                form.addView(app.button("Review", false, () -> app.approvalsUi.showSkillApproval(skill.id)));
+                continue;
+            }
+            if (state.equals(SkillLibrary.CURRENT)) { form.addView(app.text("Imported, up to date", 12, app.GREEN, false)); continue; }
+            boolean update = state.equals(SkillLibrary.UPDATE);
+            if (update) form.addView(app.text("Imported; the server has a different version", 12, app.AMBER, false));
+            if (e.problem != null) { form.addView(app.text("Can't be imported. " + e.problem, 12, app.AMBER, false)); continue; }
+            app.space(form, 4);
+            form.addView(app.button(update ? "Import update" : "Import", false, () -> app.skillsUi.importFromServer(server, e, last.skills.modern)));
+        }
     }
 
     private void refresh(String id) {
@@ -143,7 +200,7 @@ final class McpUi {
         McpServers.Server server = app.store.findServer(id);
         if (server == null) return;
         if (server.keyError) { showForm(id, "Enter the header values again first."); return; }
-        showForm(id, "Fetching tools…");
+        showForm(id, "Fetching tools and skills…");
         View screen = app.frame;
         fetch(server, message -> { if (app.frame == screen && !app.isDestroyed()) showForm(id, message); });
     }
@@ -156,21 +213,25 @@ final class McpUi {
         final SessionManager sessions = SessionManager.INSTANCE;
         final int request = requests.begin(id);
         new Thread(() -> {
-            List<McpServers.Tool> tools = null;
+            McpClient.Listing answer = null;
             String error = "";
-            try { tools = McpClient.listTools(url, headers, TIMEOUT_MS); }
+            try { answer = McpClient.list(url, headers, TIMEOUT_MS); }
             catch (Exception ex) {
                 error = ex instanceof java.net.SocketTimeoutException ? "The server did not answer in time."
                     : McpServers.redact(String.valueOf(ex.getMessage()), headers.values());
             }
-            final List<McpServers.Tool> list = tools;
+            final List<McpServers.Tool> list = answer == null ? null : answer.tools;
+            final McpSkills.Listing skills = answer == null ? null : answer.skills;
             final String problem = error;
             sessions.main.post(() -> {
                 // The store of the current screen; the server may have changed meanwhile.
                 Store store = sessions.store;
                 McpServers.Server now = store == null ? null : store.findServer(id);
                 if (!requests.is(id, request) || now == null || !now.url.equals(url) || !now.headers.equals(headers)) return;
-                if (list == null) { after.done("Could not fetch the tools: " + problem); return; }
+                if (skills == null) { after.done("Could not fetch the tools: " + problem); return; }
+                listed.put(id, new Listed(url, headers, skills));
+                // Skills but no tools: the server has no session protocol.
+                if (list == null) { after.done("The server gave no tools over the session protocol; those saved here are kept."); return; }
                 List<String> lost;
                 try { lost = store.setServerTools(id, list); }
                 catch (Exception ex) { after.done("Could not save the tools: " + ex.getMessage()); return; }

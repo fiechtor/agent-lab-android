@@ -369,7 +369,8 @@ final class SessionManager {
         for (Store.Skill s : store.skills) {
             if (!s.pending()) continue;
             final String id = s.id, name = s.name == null ? "" : s.name, reason = s.pendingReason == null ? "" : s.pendingReason;
-            wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason));
+            final String server = s.imported() ? store.skillServer(s) : "";
+            wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason, server));
         }
         for (Store.Extension e : store.extensions) {
             if (!e.pending()) continue;
@@ -526,6 +527,7 @@ final class SessionManager {
                 SkillLibrary.Selection selection = skills.selection(profile);
                 config.skills.addAll(selection.paths);
                 config.skillIds.addAll(selection.ids);
+                config.skillOrigins.putAll(selection.origins);
                 config.skillNotices.addAll(selection.notices);
             }
             if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));

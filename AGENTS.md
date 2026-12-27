@@ -25,7 +25,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `RouteSessions.java`: pure-Java journal for in-flight/completed routed records (updated before asking/calling and on state changes) and materialization into a valid Pi JSONL session on runtime close or app start, appending only missing route records and showing interrupted calls as not run or outcome unknown.
   - `Todos.java`: pure-Java summary of the todo extension's list for the line above the message box.
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
-  - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and calling one, with UnsentException/RejectedException separating definitely-not-run calls from unknown outcomes.
+  - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and skills, reading a skill's files (protocol 2026-07-28 for skills, which some servers need, with the session protocol as fallback) and calling a tool, with UnsentException/RejectedException separating definitely-not-run calls from unknown outcomes.
   - `DecisionsClient.java`: pure-Java one-request client for a provider's `POST /decisions` endpoint (choice and extraction questions, timeouts, errors, refusals; the key stays in the request header and out of errors).
   - `RoutingUi.java`: the Routing section in Settings for the Home Assistant server picker, the app-wide decision and extraction models with a Test action, and the scheduled timed-command list and exact-alarm access status.
   - `TimedCommands.java`: pure-Java storage and policy for timed routed commands (due window, retry, grant checks, cancellation, restart reconciliation, pending results).
@@ -37,6 +37,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `WebSearch.java`: pure-Java `phone_web_search` (DuckDuckGo, then Mwmbl and Wikipedia when blocked or empty).
   - `DroidTools.java`: the only class that touches droid-mcp: makes the tools, lists their schemas, reads their targets and runs a call.
   - `Skills.java`: pure-Java `SKILL.md` validation, exact skill snapshots, zip extraction and diffs.
+  - `McpSkills.java` and `Yaml.java`: pure-Java skills an MCP server offers (`io.modelcontextprotocol/skills`): list entries, what keeps one from being imported, the download checked against the listed checksums, sizes and frontmatter, and YAML frontmatter.
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
   - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
   - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, pending list, and the skill picks in the profile editor.
@@ -92,6 +93,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
+- `tests/mcp-skills.sh`: the skills import against the official example server and conformance client scenarios, at pinned versions (needs Node); run in CI.
 - `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, web search parsing and fallback, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, the chat model (live events, history and routed records), OAuth credential storage/refresh/login snapshots, session token restriction, the decisions client and routing settings, intent routing and the routing glue, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals, timed command storage/policy, and wake word storage, hand-over, speaker facts, personalization math, service state, audio source, guard and UI model; run in CI.
 
 ## Where things are
@@ -116,6 +118,7 @@ The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keyto
 ```sh
 tools/smoke.sh          # tests/test_rpc.py against the pinned Pi-Bolt, downloaded once
 tests/java-tests.sh
+tests/mcp-skills.sh     # MCP skills against the pinned official server and conformance; needs Node
 ```
 
 The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume, plus that `/agentlab-route` appends hidden context without a turn while streaming, persists in an existing session file, and an app-materialized routed-only session resumes and reaches the model. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.

@@ -8,6 +8,16 @@
 - Approved code runs inside the engine process, so it is as trusted as the shell.
 - One shared list; profiles pick from it and are granted extension tools one by one, Ask by default.
 
+## Skills from MCP servers (#83)
+
+- A server's skills are imported into the shared list as reviewed copies, not loaded live. The tap that fetches its tools also lists its skills, each with **Import**; files download only after that tap. Owner only, not the Builder.
+- Checksums, sizes and frontmatter must match what the server listed, or the import fails and says why. Plain text only, 64 KiB a file, 100 files, 512 KiB in all. Skills the server generates on request are shown but cannot be imported.
+- Import and update use the approval screen. Nothing is active before approval, and importing picks the skill for no profile. Updates are seen on a manual refresh only; the approved copy stays in use until then.
+- A skill is known by its server and URI. A name already held by any other skill is refused.
+- Scripts run only through the profile's shell grant, and `allowed-tools` grants nothing. The skill shows its server to the owner and to the model, and the profile editor notes when that server is not picked.
+- Deleting a server keeps its imported skills, without updates; the delete prompt lists them.
+- Accepted differences from the MCP specification: files are downloaded for review before approval; the approved copy outlives a change or removal on the server; limits are lower and text only; a skill missing from the server's list cannot be added by address.
+
 ## The Builder
 
 A fixed, built-in profile that cannot be deleted. The owner can change its model, thinking level, system prompt (with reset) and ordinary grants. Only it holds the tools to test and submit extensions and skills and to propose profile changes. No shell by default; drafts live in its workspace.
