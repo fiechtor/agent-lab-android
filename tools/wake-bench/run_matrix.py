@@ -141,6 +141,16 @@ def generate(dir):
     save("b_before_a.wav", silence(150) + b_before + silence(300) + wake_a + silence(80) + cmd_a + silence(1400))
     # Owner wake phrase followed by voice B's command, with a clear gap.
     save("a_wake_b_command.wav", silence(300) + wake_a + silence(400) + cmd_b + silence(1400))
+    # The owner's command, then another person's short words after a pause, all in one capture.
+    off = tts(dir, B, "open the door", "b_tail", 200)
+    word = tts(dir, B, "off", "b_word", 160)
+    clean = silence(300) + wake_a + silence(80) + cmd_a
+    save("a_command_b_tail.wav", clean + silence(400) + off + silence(1400))
+    save("a_command_b_word.wav", clean + silence(400) + word + silence(1400))
+    save("a_command_b_tail_joined.wav", clean + off + silence(1400))
+    save("a_command_b_word_noise.wav", add_noise(clean + silence(400) + word + silence(1400), 150))
+    save("a_command_b_tail_noise.wav", add_noise(clean + silence(400) + off + silence(1400), 150))
+    save("one_breath_noise.wav", add_noise(clean + silence(1400), 150))
     # Personalization takes / held-out evaluation clips.
     save("take_pos1.wav", silence(200) + tts(dir, A, "Hey house", "tp1", 140) + silence(800))
     save("take_pos2.wav", silence(200) + tts(dir, A, "Hey house", "tp2", 150) + silence(800))
@@ -220,6 +230,14 @@ def main():
             {"name": "speaker_b_before_a", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
             {"name": "speaker_short_b_command", "wav": "a_wake_b_short.wav", "transcript": "hey house off", "vad": False, "useProfile": True},
             {"name": "speaker_quiet_b_command", "wav": "a_wake_b_quiet.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True},
+            {"name": "owner_then_b_words", "wav": "a_command_b_tail.wav", "transcript": "hey house turn off the lights open the door", "vad": False, "useProfile": True, "locked": True},
+            {"name": "owner_then_b_one_word", "wav": "a_command_b_word.wav", "transcript": "hey house turn off the lights off", "vad": False, "useProfile": True, "locked": True},
+            {"name": "owner_then_b_no_pause", "wav": "a_command_b_tail_joined.wav", "transcript": "hey house turn off the lights open the door", "vad": False, "useProfile": True, "locked": True},
+            {"name": "owner_then_b_words_noise", "wav": "a_command_b_tail_noise.wav", "transcript": "hey house turn off the lights open the door", "vad": False, "useProfile": True, "locked": True},
+            {"name": "owner_then_b_one_word_noise", "wav": "a_command_b_word_noise.wav", "transcript": "hey house turn off the lights off", "vad": False, "useProfile": True, "locked": True},
+            {"name": "owner_in_noise", "wav": "one_breath_noise.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "locked": True},
+            {"name": "trained_after_arming_owner", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "trainAfterArming": True, "locked": True},
+            {"name": "trained_after_arming_stranger", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "trainAfterArming": True, "locked": True},
             {"name": "owner_only_a", "wav": "one_breath.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_reject", "wav": "one_breath_b.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
             {"name": "owner_only_b_before_a_reject", "wav": "b_before_a.wav", "transcript": "hey house turn off the lights", "vad": False, "useProfile": True, "speakerPolicy": "owner"},
@@ -333,6 +351,15 @@ def main():
     speaker_case("speaker_b_before_a", True, "MISMATCH", "turn off the lights")
     speaker_case("speaker_short_b_command", True, "MISMATCH", "off")
     speaker_case("speaker_quiet_b_command", True, "MISMATCH", "turn off the lights")
+    speaker_case("owner_then_b_words", True, "MISMATCH")
+    speaker_case("owner_then_b_one_word", True, "MISMATCH")
+    speaker_case("owner_then_b_no_pause", True, "MISMATCH")
+    speaker_case("owner_then_b_words_noise", True, "MISMATCH")
+    speaker_case("owner_then_b_one_word_noise", True, "MISMATCH")
+    speaker_case("owner_in_noise", True, "MATCH", "turn off the lights")
+    speaker_case("trained_after_arming_owner", True, "MATCH", "turn off the lights")
+    speaker_case("trained_after_arming_stranger", True, "MISMATCH", "turn off the lights")
+    print("pipeline run time per case:", ", ".join("%s=%sms" % (k, v.get("runMs")) for k, v in sb.items()))
     speaker_case("owner_only_a", True, "MATCH", "turn off the lights")
     speaker_case("owner_only_b_reject", False)
     speaker_case("owner_only_b_before_a_reject", False)

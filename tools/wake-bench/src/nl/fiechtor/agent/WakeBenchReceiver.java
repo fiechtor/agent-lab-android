@@ -233,7 +233,9 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
                     String wavName = c.getString("wav");
                     File wavFile = new File(benchDir(app), wavName);
                     short[] pcm = readWav(wavFile);
-                    MapBytes bytes = c.optBoolean("useProfile", false) ? baseProfile.copy() : new MapBytes();
+                    // trainAfterArming: the profile is stored only once the pipeline reads audio.
+                    final boolean late = c.optBoolean("trainAfterArming", false);
+                    final MapBytes bytes = c.optBoolean("useProfile", false) && !late ? baseProfile.copy() : new MapBytes();
                     WakeStore store = new WakeStore(bytes);
                     WakeStore.WakeWord word = new WakeStore.WakeWord("w1");
                     word.phrase = c.optString("phrase", "hey house");
@@ -254,10 +256,19 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
                     store.saveSettings(settings);
                     String transcript = c.has("transcript") ? c.optString("transcript", "") : null;
                     WakeBenchCaptureSpeech speech = new WakeBenchCaptureSpeech(transcript);
-                    WakeAudioSource source = new WavAudioSource(wavFile);
+                    final WakeAudioSource wav = new WavAudioSource(wavFile);
+                    WakeAudioSource source = !late ? wav : new WakeAudioSource() {
+                        @Override public int read(short[] out, int offset, int count) throws IOException {
+                            bytes.map.putAll(baseProfile.map);
+                            return wav.read(out, offset, count);
+                        }
+                        @Override public void close() { wav.close(); }
+                    };
                     WakePipeline pipeline = new WakePipeline(modelDir, source, store, Collections.singletonList(word),
                         settings, dict, speech, () -> c.optBoolean("locked", false), false, Voice.DEFAULT_LANGUAGE);
+                    long started = android.os.SystemClock.elapsedRealtime();
                     WakePipeline.Result r = pipeline.run();
+                    result.put("runMs", android.os.SystemClock.elapsedRealtime() - started);
                     result.put("matched", r.matched());
                     result.put("word", nullable(r.word == null ? null : r.word.phrase));
                     result.put("command", nullable(r.command));

@@ -63,6 +63,8 @@ def generate(dir):
     write_wav(dir / "one_breath_a.wav", silence(300) + wake_a + silence(80) + cmd_a + silence(1600))
     write_wav(dir / "one_breath_b.wav", silence(300) + wake_b + silence(80) + cmd_b + silence(1600))
     write_wav(dir / "unrouted_a.wav", silence(300) + wake_a + silence(80) + unrouted + silence(1600))
+    tail = tts(dir, B, "and the fan", "b_tail", 200)
+    write_wav(dir / "a_command_b_tail.wav", silence(300) + wake_a + silence(80) + cmd_a + silence(400) + tail + silence(1600))
     b_before = tts(dir, B, "hello there friend", "b_before", 150)
     write_wav(dir / "b_before_a.wav", silence(150) + b_before + silence(300) + wake_a + silence(80) + cmd_a + silence(1600))
     for i, text in enumerate([
@@ -72,7 +74,7 @@ def generate(dir):
     ], 1):
         write_wav(dir / ("enroll_a%d.wav" % i), tts(dir, A, text, "enroll_a%d" % i))
     return {
-        "one_breath_a.wav", "one_breath_b.wav", "unrouted_a.wav", "b_before_a.wav",
+        "one_breath_a.wav", "one_breath_b.wav", "unrouted_a.wav", "b_before_a.wav", "a_command_b_tail.wav",
         "enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav",
     }
 
@@ -152,6 +154,17 @@ def top_activity():
     lines = [ln.strip() for ln in r.stdout.splitlines()
              if ("ResumedActivity" in ln or "topResumedActivity" in ln) and "nl.fiechtor" in ln]
     return " | ".join(lines)
+
+def files_with(text, profile_id):
+    r = adb("shell", "run-as", PKG, "grep", "-r", "-l", "-F", "'" + text + "'", "files/profiles/" + str(profile_id),
+            "files/timed-commands.json")
+    return r.stdout.split()
+
+def screen_text():
+    adb("shell", "uiautomator", "dump", "/sdcard/wake-e2e-ui.xml")
+    out = adb("shell", "cat", "/sdcard/wake-e2e-ui.xml").stdout
+    adb("shell", "rm", "-f", "/sdcard/wake-e2e-ui.xml")
+    return out
 
 def lock_device():
     adb("shell", "input", "keyevent", "KEYCODE_SLEEP")
@@ -252,6 +265,56 @@ def main():
         adb("shell", "input", "keyevent", "KEYCODE_HOME")
         time.sleep(0.8)
 
+        # The phone locks while a command that began unlocked is running (Allow, the action answers
+        # after "hold" seconds) or waits for its confirmation (Ask): no chat entry, title or journal.
+        # The control runs the same command without locking, so the search is known to find a record.
+        for name, grant, lock in (("control", "allow", False), ("midrun", "allow", True), ("midask", "ask", True)):
+            said = "turn on the kitchen light hold 8 " + name
+            job = {"profileName": "WakeLock" + name, "grant": grant, "wav": "one_breath_a.wav",
+                   "transcript": "hey house " + said, "speakerPolicy": "anyone"}
+            (dir / "lockduring.json").write_text(json.dumps(job))
+            push(dir, {"lockduring.json"})
+            offset = logpath.stat().st_size
+            started = run_job("unlocked", "lockduring.json", "lockduring-result.json", 30)
+            pid = started.get("profileId")
+            expect(started.get("deliveredToSink") is True and started.get("lockedAtDetection") is False,
+                   "%s: command began while unlocked" % name)
+            if grant == "allow":
+                wait_log(logpath, offset, "MCP CALL intent__HassTurnOn", 30)
+            else:
+                wait_log(logpath, offset, "MCP CALL homeassistant__GetLiveContext", 30)
+                time.sleep(3)
+            live = screen_text()
+            expect(said in live, "%s: command is in the open chat before the lock" % name)
+            called = "MCP CALL intent__HassTurnOn" in log_since(logpath, offset)
+            expect(called is (grant == "allow"), "%s: action %s before the lock" % (name, "sent" if called else "not sent"))
+            if lock:
+                lock_device()
+                expect(is_locked(), "%s: phone locked during the command" % name)
+            time.sleep(11)
+            if lock:
+                expect(unlock_device(), "%s: phone unlocked afterwards" % name)
+                time.sleep(2)
+            if grant == "ask":
+                # Refused now, or on the owner's answer after unlocking; it must never run.
+                shown = screen_text()
+                print("%s: confirmation still shown after unlocking=%s" % (name, "Deny" in shown), flush=True)
+                time.sleep(1)
+            found = files_with(said, pid)
+            shown = said in screen_text()
+            text = log_since(logpath, offset)
+            if lock:
+                expect(not found, "%s: no title, journal or session holds the command (%s)" % (name, found))
+                expect(not shown, "%s: no chat entry is left" % name)
+            else:
+                expect(bool(found), "%s: an unlocked command is recorded (%s)" % (name, found))
+                expect(shown, "%s: an unlocked command stays in the chat" % name)
+            expect("REQUEST /v1/chat/completions" not in text, "%s: made no chat-completion request" % name)
+            if grant == "ask":
+                expect("MCP CALL intent__HassTurnOn" not in text, "%s: Ask command did not run" % name)
+            adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            time.sleep(0.8)
+
         # A wake command pending while the phone is unlocked must be latched restricted by
         # the screen-off event and stay restricted when it is delivered after unlocking again.
         screen_job = {"profileName": "WakeScreenPending", "grant": "ask", "wav": "one_breath_a.wav",
@@ -322,6 +385,10 @@ def main():
              "wav": "one_breath_b.wav", "transcript": "hey house turn on the kitchen light",
              "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
              "expectSpeaker": "MISMATCH", "expectAction": False, "expectWarning": False},
+            {"name": "stranger_tail", "profileName": "WakeTail", "grant": "allow",
+             "wav": "a_command_b_tail.wav", "transcript": "hey house turn on the kitchen light and the fan",
+             "enroll": ["enroll_a1.wav", "enroll_a2.wav", "enroll_a3.wav"],
+             "expectSpeaker": "MISMATCH", "expectAction": False, "expectWarning": False, "expectNoRequests": True},
             {"name": "untrained", "profileName": "WakeUntrained", "grant": "allow",
              "wav": "one_breath_b.wav", "transcript": "hey house turn on the kitchen light",
              "enroll": [],

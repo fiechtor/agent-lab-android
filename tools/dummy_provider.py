@@ -60,6 +60,9 @@ def text_of(message):
         return content
     return "\n".join(x.get("text", "") for x in content or [] if isinstance(x, dict) and x.get("type") == "text")
 
+# Set by a routed command with "hold <seconds>": the next Home Assistant action answers that late.
+ACTION_DELAY = {}
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -88,6 +91,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def handle_decisions(self, body):
         state = body.get("state", "")
         questions = body.get("questions") or {}
+        hold = re.search(r"\bhold (\d+)\b", str(state))
+        if hold: ACTION_DELAY["action"] = int(hold.group(1))
         self.log("DECISIONS model=%s state=%r questions=%s" % (body.get("model"), state, ",".join(questions.keys())))
         lowered = str(state).lower()
         unrouted = any(word in lowered for word in ("weather", "joke", "news", "capital of"))
@@ -156,6 +161,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             name = params.get("name")
             args = params.get("arguments") or {}
             self.log("MCP CALL %s %s" % (name, json.dumps(args, sort_keys=True)))
+            if "GetLiveContext" not in str(name): time.sleep(ACTION_DELAY.pop("action", 0))
             if name == "homeassistant__GetLiveContext":
                 text = ("Live Context: An overview of the areas and the devices in this smart home:\n"
                         "- areas: Kitchen\n  domain: light\n  names: Kitchen light\n  state: 'off'\n")
