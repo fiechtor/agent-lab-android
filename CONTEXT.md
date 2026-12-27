@@ -41,7 +41,7 @@ An on-device addition that gives agent profiles new tools, and does nothing else
 _Avoid_: Plugin
 
 **Skill**:
-Written instructions, with any scripts they need, that an agent profile can be granted.
+Written instructions, with any scripts they need, that an agent profile can be granted. An imported skill is a reviewed copy of one an MCP server offers.
 
 **Builder agent**:
 The built-in agent profile specialised in writing extensions and skills. It can also propose changes to agent profiles, which apply only once the owner approves them.

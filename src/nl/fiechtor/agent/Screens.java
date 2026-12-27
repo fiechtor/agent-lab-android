@@ -110,6 +110,33 @@ final class Screens {
         ui().button(form, "Check recognition model · " + language, () -> app.checkRecognition(language, status));
         form.addView(status);
         app.wakeUi.settingsSection(form);
+        assistant(form);
+    }
+
+    // The profile that answers when Agent Lab is the phone's default assistant.
+    private void assistant(LinearLayout form) {
+        SettingsDraft.Part part = ui().draft().part("assistant", "");
+        String picked = part.sync("profile", app.assistantProfileId());
+        if (!picked.isEmpty() && app.store.findProfile(picked) == null) part.reset("profile");
+        part.saver = new SettingsDraft.Saver() {
+            @Override String screen(SettingsDraft.Part p) { return "category:" + SettingsSearch.VOICE; }
+            @Override SettingsDraft.Step save(SettingsDraft.Part p) {
+                app.setAssistantProfile(p.get("profile"));
+                return null;
+            }
+        };
+        ui().section(form, "Assistant");
+        String[] ids = new String[app.store.profiles.size() + 1], names = new String[ids.length];
+        ids[0] = "";
+        names[0] = "None";
+        for (int i = 1; i < ids.length; i++) {
+            ids[i] = app.store.profiles.get(i - 1).id;
+            names[i] = app.store.profiles.get(i - 1).name;
+        }
+        ui().choice(form, "Answering profile", ids, names, part, "profile", null);
+        ui().note(form, "Talk to Agent Lab over any app.",
+            "Make Agent Lab the phone's default assistant. On a locked phone only your trained voice can run home commands.");
+        ui().button(form, "Default assistant setting", app::openAssistantSetting);
     }
 
     // ---- Tools & add-ons ----

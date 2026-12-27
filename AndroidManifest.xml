@@ -66,6 +66,14 @@
     <service android:name=".AgentService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps running agent sessions alive while the app is in the background or the screen is off, with an ongoing notification and a Stop action."/>
     </service>
+    <service android:name=".AssistantService" android:exported="true" android:label="Agent Lab" android:permission="android.permission.BIND_VOICE_INTERACTION">
+      <meta-data android:name="android.voice_interaction" android:resource="@xml/assistant"/>
+      <intent-filter><action android:name="android.service.voice.VoiceInteractionService"/></intent-filter>
+    </service>
+    <service android:name=".AssistantSessionService" android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION"/>
+    <service android:name=".AssistantRecognitionService" android:exported="true" android:label="Agent Lab">
+      <intent-filter><action android:name="android.speech.RecognitionService"/></intent-filter>
+    </service>
     <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="microphone|location"/>
     <service android:name=".LoginService" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps a provider sign-in alive in the background while the owner completes sign-in in their browser."/>

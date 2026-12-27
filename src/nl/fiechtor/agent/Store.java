@@ -96,6 +96,9 @@ final class Store {
         int nextVersion = 1;
         String rejectedName = "", rejectedReason = "", rejectionNote = "";
         long rejectedTime;
+        // An imported skill is known by its server and its address there. serverName is the last known
+        // name, for when the server is deleted; use skillServer() to show it.
+        String serverId = "", serverName = "", uri = "";
         Skill(String id) { this.id = id; }
         Skill copy() {
             Skill s = new Skill(id);
@@ -105,10 +108,12 @@ final class Store {
             s.nextVersion = nextVersion;
             s.rejectedName = rejectedName; s.rejectedReason = rejectedReason;
             s.rejectionNote = rejectionNote; s.rejectedTime = rejectedTime;
+            s.serverId = serverId; s.serverName = serverName; s.uri = uri;
             return s;
         }
         boolean approved() { return !currentVersion.isEmpty(); }
         boolean pending() { return !pendingVersion.isEmpty(); }
+        boolean imported() { return !uri.isEmpty(); }
     }
     static final class Extension {
         final String id;
@@ -1621,6 +1626,9 @@ final class Store {
             s.rejectedReason = bytes.get(skillKey(id, "rejected_reason"), "");
             s.rejectionNote = bytes.get(skillKey(id, "rejected_note"), "");
             s.rejectedTime = parseLong(bytes.get(skillKey(id, "rejected_time"), "0"));
+            s.serverId = bytes.get(skillKey(id, "server"), "");
+            s.serverName = bytes.get(skillKey(id, "server_name"), "");
+            s.uri = bytes.get(skillKey(id, "uri"), "");
             skills.add(s);
         }
     }
@@ -1646,6 +1654,23 @@ final class Store {
     Skill findSkill(String id) {
         if (id == null) return null;
         for (Skill s : skills) if (s.id.equals(id)) return s;
+        return null;
+    }
+
+    // The name of the server an imported skill came from.
+    String skillServer(Skill s) {
+        McpServers.Server server = findServer(s.serverId);
+        return server == null ? s.serverName : server.name;
+    }
+
+    List<Skill> skillsFrom(String serverId) {
+        ArrayList<Skill> out = new ArrayList<>();
+        for (Skill s : skills) if (s.imported() && s.serverId.equals(serverId)) out.add(s);
+        return out;
+    }
+
+    Skill findImported(String serverId, String uri) {
+        for (Skill s : skillsFrom(serverId)) if (s.uri.equals(uri)) return s;
         return null;
     }
 
@@ -1679,6 +1704,11 @@ final class Store {
         w.put(skillKey(s.id, "rejected_reason"), s.rejectedReason == null ? "" : s.rejectedReason);
         w.put(skillKey(s.id, "rejected_note"), s.rejectionNote == null ? "" : s.rejectionNote);
         w.put(skillKey(s.id, "rejected_time"), String.valueOf(s.rejectedTime));
+        if (s.imported()) {
+            w.put(skillKey(s.id, "server"), s.serverId);
+            w.put(skillKey(s.id, "server_name"), s.serverName);
+            w.put(skillKey(s.id, "uri"), s.uri);
+        }
     }
     private void copySkillFields(Skill from, Skill to) {
         to.name = from.name; to.description = from.description;
@@ -1687,6 +1717,7 @@ final class Store {
         to.nextVersion = from.nextVersion;
         to.rejectedName = from.rejectedName; to.rejectedReason = from.rejectedReason;
         to.rejectionNote = from.rejectionNote; to.rejectedTime = from.rejectedTime;
+        to.serverId = from.serverId; to.serverName = from.serverName; to.uri = from.uri;
     }
     private static String joinSkillIds(List<Skill> list, Skill extra) {
         StringBuilder b = new StringBuilder();
@@ -1722,7 +1753,8 @@ final class Store {
         for (Skill s : skills) if (!s.id.equals(id)) remaining.add(s);
         Write w = new Write();
         for (String name : new String[]{"name", "description", "current", "previous", "pending", "pending_reason",
-                "pending_time", "next_version", "rejected_name", "rejected_reason", "rejected_note", "rejected_time"})
+                "pending_time", "next_version", "rejected_name", "rejected_reason", "rejected_note", "rejected_time",
+                "server", "server_name", "uri"})
             w.remove(skillKey(id, name));
         w.put("skill_ids", joinSkillIds(remaining, null));
         for (Profile p : profiles) {
@@ -2456,7 +2488,7 @@ final class Store {
         return lost;
     }
 
-    // Deleting a server removes it and its grants from every profile.
+    // Deleting a server removes it and its grants from every profile. Its imported skills stay.
     void removeServer(String id) {
         McpServers.Server server = findServer(id);
         if (server == null) return;
@@ -2472,6 +2504,10 @@ final class Store {
         for (String field : new String[]{"name", "url", "headers", "tools", "revision"}) w.remove(mcpField(id, field));
         w.put("mcp_ids", serverIds(server, null));
         if (id.equals(homeAssistantServerId)) w.remove("routing_ha_server");
+        for (Skill s : skillsFrom(id)) {
+            w.put(skillKey(s.id, "server_name"), server.name);
+            apply.add(() -> s.serverName = server.name);
+        }
         w.commit(bytes);
         for (Runnable r : apply) r.run();
         mcpServers.remove(server);

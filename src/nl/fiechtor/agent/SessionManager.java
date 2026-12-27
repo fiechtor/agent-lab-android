@@ -46,7 +46,21 @@ final class SessionManager {
     private BroadcastReceiver screenOffReceiver;
     private AgentService service;
     private boolean serviceStarting;
-    private Observer observer;
+    // The activity and the assistant's sheet may both watch.
+    private final java.util.concurrent.CopyOnWriteArrayList<Observer> observers = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final Observer observer = new Observer() {
+        public void runtimeChanged(SessionRuntime r) { for (Observer o : observers) o.runtimeChanged(r); }
+        public void runtimeDelta(SessionRuntime r) { for (Observer o : observers) o.runtimeDelta(r); }
+        public void sessionsChanged() { for (Observer o : observers) o.sessionsChanged(); }
+        public void runSettled(SessionRuntime r) { for (Observer o : observers) o.runSettled(r); }
+        public void routedFinished(SessionRuntime r, String spoken, boolean handled) {
+            for (Observer o : observers) o.routedFinished(r, spoken, handled);
+        }
+        public void routedFinishedRestricted(SessionRuntime r, String spoken, boolean handled) {
+            for (Observer o : observers) o.routedFinishedRestricted(r, spoken, handled);
+        }
+    };
+    private String assistantId;
     private boolean appVisible;
     final PhoneAccess phoneScreen = new PhoneAccess(this);
     final AccessWait phoneAccess = new AccessWait(phoneScreen);
@@ -355,7 +369,8 @@ final class SessionManager {
         for (Store.Skill s : store.skills) {
             if (!s.pending()) continue;
             final String id = s.id, name = s.name == null ? "" : s.name, reason = s.pendingReason == null ? "" : s.pendingReason;
-            wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason));
+            final String server = s.imported() ? store.skillServer(s) : "";
+            wanted.put("s:" + id, () -> notifier.showSkillApproval(id, name, reason, server));
         }
         for (Store.Extension e : store.extensions) {
             if (!e.pending()) continue;
@@ -380,8 +395,18 @@ final class SessionManager {
         }
     }
 
-    void attachObserver(Observer observer) { this.observer = observer; }
-    void detachObserver(Observer observer) { if (this.observer == observer) this.observer = null; }
+    void attachObserver(Observer watcher) { observers.addIfAbsent(watcher); }
+    void detachObserver(Observer watcher) { observers.remove(watcher); }
+
+    // The session the assistant's sheet shows counts as looked at, without the app being open.
+    void setAssistantLooking(SessionRuntime runtime) {
+        String next = runtime == null || runtime.closed ? null : runtime.id;
+        if (Objects.equals(assistantId, next)) return;
+        assistantId = next;
+        syncConfirmNotifications();
+        syncAskNotifications();
+        ensureTicker();
+    }
 
     void attachService(AgentService service) {
         this.service = service;
@@ -502,6 +527,7 @@ final class SessionManager {
                 SkillLibrary.Selection selection = skills.selection(profile);
                 config.skills.addAll(selection.paths);
                 config.skillIds.addAll(selection.ids);
+                config.skillOrigins.putAll(selection.origins);
                 config.skillNotices.addAll(selection.notices);
             }
             if (extensions == null && app != null) extensions = new ExtensionLibrary(store, new File(app.getFilesDir(), "extensions"));
@@ -677,7 +703,7 @@ final class SessionManager {
     }
 
     boolean isLookingAt(SessionRuntime runtime) {
-        return appVisible && runtime != null && runtime.id.equals(lookingId);
+        return runtime != null && (runtime.id.equals(assistantId) || (appVisible && runtime.id.equals(lookingId)));
     }
 
     // ---- running prompts and the limit of three ----

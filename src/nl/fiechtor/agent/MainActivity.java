@@ -1093,6 +1093,12 @@ public class MainActivity extends Activity {
         retentionDays=days;records.edit().putInt("quarantine_retention_days",days).apply();
         if(days>0){try{quarantine.purgeBefore(System.currentTimeMillis()-days*86400000L);}catch(IOException ignored){}}
     }
+    String assistantProfileId(){return getSharedPreferences(AssistantSession.PREFS,MODE_PRIVATE).getString(AssistantSession.KEY_PROFILE,"");}
+    void setAssistantProfile(String id){getSharedPreferences(AssistantSession.PREFS,MODE_PRIVATE).edit().putString(AssistantSession.KEY_PROFILE,id).apply();}
+    void openAssistantSetting(){
+        try{startActivity(new Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS));}
+        catch(RuntimeException e){toast("Open Android Settings, Apps, Default apps");}
+    }
     List<String[]> speechEngines(){return voice==null?new ArrayList<String[]>():voice.engines();}
     void setSpeechEngine(String engine){store.setSpeechEngine(engine);if(voice!=null)voice.setEngine(engine);}
     void checkRecognition(String language,TextView result){

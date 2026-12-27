@@ -21,7 +21,7 @@ final class Json {
     @SuppressWarnings("unchecked")
     static Map<String,Object> object(String text) {
         Object value;
-        try { value = parse(text); } catch (RuntimeException e) { return null; }
+        try { value = parse(text); } catch (RuntimeException | StackOverflowError e) { return null; }
         return value instanceof Map ? (Map<String,Object>) value : null;
     }
 

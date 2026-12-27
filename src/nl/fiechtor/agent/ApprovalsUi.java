@@ -103,8 +103,15 @@ final class ApprovalsUi {
         app.space(form, 4);
         form.addView(app.text(Proposals.visibleText(info.description), 14, app.MUTED, false));
         app.space(form, 14);
-        form.addView(app.heading("Builder's reason"));
-        form.addView(app.text(Proposals.visibleText(live.pendingReason), 15, app.WHITE, false));
+        final boolean imported = live.imported();
+        if (imported) {
+            form.addView(app.heading("From an MCP server"));
+            form.addView(app.text(app.store.skillServer(live), 15, app.WHITE, false));
+            form.addView(app.text(Proposals.visibleText(live.uri), 12, app.MUTED, false));
+        } else {
+            form.addView(app.heading("Builder's reason"));
+            form.addView(app.text(Proposals.visibleText(live.pendingReason), 15, app.WHITE, false));
+        }
         app.space(form, 14);
         form.addView(app.heading("Tools added"));
         form.addView(app.text("None. A skill adds instructions and scripts, not tools.", 14, app.MUTED, false));
@@ -133,7 +140,9 @@ final class ApprovalsUi {
         form.addView(app.heading("Last test run"));
         form.addView(app.text("Skills get no test run. Read the files above before approving.", 14, app.MUTED, false));
         app.space(form, 14);
-        TextView warning = app.text("Approved code is fully trusted: it runs inside the engine process, like the shell, and can reach the provider key and all app data.",
+        TextView warning = app.text(imported
+            ? "The server wrote this, and the agent will follow it. In a profile with the shell, its commands and scripts run like any other shell command and can reach the provider key and all app data. An allowed-tools line in it grants nothing."
+            : "Approved code is fully trusted: it runs inside the engine process, like the shell, and can reach the provider key and all app data.",
             13, app.RED, true);
         warning.setLineSpacing(app.dp(2), 1f);
         form.addView(warning);
@@ -167,8 +176,10 @@ final class ApprovalsUi {
         note.setMinLines(2); note.setMaxLines(5);
         note.setBackground(app.shape(app.PANEL, app.LINE, 10));
         app.pad(note, 13, 12);
-        form.addView(note);
-        app.space(form, 8);
+        if (!imported) {
+            form.addView(note);
+            app.space(form, 8);
+        }
         TextView reject = app.button("Reject skill", false, () -> {
             if (busy[0] || app.deleting) return;
             if (!stillPending(skillId, shownVersion)) {
@@ -181,7 +192,7 @@ final class ApprovalsUi {
             try {
                 Store.Skill saved = library.rejectPending(skillId, note.getText().toString().trim());
                 app.sessions.syncApprovals();
-                app.toast("Rejected " + (saved.rejectedName.isEmpty() ? "the skill" : saved.rejectedName));
+                app.toast("Rejected " + (saved.rejectedName.isEmpty() ? imported ? info.name : "the skill" : saved.rejectedName));
                 ui().close("tools:approve-skill:");
             } catch (Exception ex) {
                 busy[0] = false;

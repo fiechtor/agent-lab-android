@@ -557,8 +557,14 @@ final class ProfilesUi {
         ui().section(form, "Skills");
         if (skills().isEmpty()) ui().warn(form, "No skills yet. Add one under Tools & add-ons.", app.MUTED);
         else ui().note(form, "Pick the shared skills this profile may use.", "Removing a picked skill stops a running reply for this profile.");
-        for (Store.Skill skill : skills())
-            ui().toggle(form, skill.name, McpServers.clean(skill.description), part, "skill:" + skill.id, null);
+        for (Store.Skill skill : skills()) {
+            boolean there = skill.imported() && app.store.findServer(skill.serverId) != null;
+            String from = !skill.imported() ? ""
+                : "From " + app.store.skillServer(skill) + (there ? "" : " · server deleted, no updates") + "\n";
+            ui().toggle(form, skill.name, from + McpServers.clean(skill.description), part, "skill:" + skill.id, null);
+            if (there && !part.on("server:" + skill.serverId))
+                ui().warn(form, "That server is not picked in this profile, so its tools are missing here.", app.AMBER);
+        }
         ui().section(form, "Extensions");
         if (extensions().isEmpty()) ui().warn(form, "No approved extensions yet. The Builder submits them for your approval.", app.MUTED);
         for (Store.Extension ext : extensions()) {
