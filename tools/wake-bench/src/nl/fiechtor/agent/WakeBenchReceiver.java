@@ -994,6 +994,10 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         }
         JSONObject out = new JSONObject();
         out.put("finished", onMain(() -> !runtime.hasRoutedWork()));
+        // Leaves the session with a reply for the voice check to read.
+        onMain(() -> manager.submitPrompt(runtime, "hello"));
+        long replyDeadline = System.currentTimeMillis() + 20000L;
+        while (System.currentTimeMillis() < replyDeadline && onMain(() -> runtime.running)) Thread.sleep(100);
         return out;
     }
 
@@ -1041,6 +1045,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             setField(voice, "output", output);
             JSONObject out = new JSONObject();
             out.put("lockedNow", keyguardLocked(app));
+            out.put("reply", runtime.chat.lastReplyText());
             boolean spokenRun = runtime.lastRunSpoken;
             try {
                 voice.openBar();

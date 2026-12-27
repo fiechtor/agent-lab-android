@@ -201,7 +201,7 @@ def voice_lock(dir, locked):
     got = bench(dir, "voicelock", {})
     print("voicelock result: %s" % json.dumps(got), flush=True)
     word = "locked" if locked else "unlocked"
-    expect(got.get("lockedNow") is locked, "voice mode check ran %s" % word)
+    expect(got.get("lockedNow") is locked and bool(got.get("reply")), "voice mode check ran %s with a reply to read" % word)
     expect(got.get("listens") == (0 if locked else 1), "voice mode %s the microphone while %s" % ("leaves" if locked else "opens", word))
     expect(got.get("replySpoken") == (0 if locked else 1) and got.get("allSpoken") == (0 if locked else 2),
            "voice mode reads %s aloud while %s" % ("nothing" if locked else "the reply and the routed result", word))
