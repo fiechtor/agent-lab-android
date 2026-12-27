@@ -124,6 +124,8 @@ final class ProfilesUi {
             part.sync("ext:" + e.id, p != null && p.extensions.contains(e.id) ? "1" : "");
             for (ToolInfo tool : extensionTools(e)) part.sync("grant:" + tool.name, grants.get(tool.name));
         }
+        // Grants of tools no card lists are kept as they are.
+        if (p != null) for (String tool : p.grants.keySet()) part.sync("grant:" + tool, p.grants.get(tool));
         if (p != null) for (Store.Rule rule : p.rules) part.sync(ruleField(rule), "");
         part.saver = new Saver();
         return part;
