@@ -443,6 +443,8 @@ public class McpSkillsTest {
         refused(() -> library.checkImport(server.id, entry), "not twice");
         library.approvePending(skill.id, skill.pendingVersion);
         equal(SkillLibrary.CURRENT, library.importState(server.id, entry), "up to date");
+        Served grown = new Served("", "refunds", "version one").with("scripts/run.sh", "echo 1").with("big", "y".repeat(Skills.PREVIEW_LIMIT + 1));
+        equal(SkillLibrary.UPDATE, library.importState(server.id, parsed(grown)), "a change that cannot be imported still shows");
         store.setProfileSkills(profile.id, Arrays.asList(skill.id));
         Store reloaded = McpTest.load(bytes, secrets);
         equal(served.uri, reloaded.findSkill(skill.id).uri, "origin is saved");

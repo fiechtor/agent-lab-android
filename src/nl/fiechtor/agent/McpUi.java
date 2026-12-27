@@ -228,12 +228,10 @@ final class McpUi {
                 Store store = sessions.store;
                 McpServers.Server now = store == null ? null : store.findServer(id);
                 if (!requests.is(id, request) || now == null || !now.url.equals(url) || !now.headers.equals(headers)) return;
-                if (list == null) { after.done("Could not fetch the tools: " + problem); return; }
+                if (skills == null) { after.done("Could not fetch the tools: " + problem); return; }
                 listed.put(id, new Listed(url, headers, skills));
-                if (list == null) {
-                    showForm(id, "The server gave no tools over the session protocol; those saved here are kept.");
-                    return;
-                }
+                // Skills but no tools: the server has no session protocol.
+                if (list == null) { after.done("The server gave no tools over the session protocol; those saved here are kept."); return; }
                 List<String> lost;
                 try { lost = store.setServerTools(id, list); }
                 catch (Exception ex) { after.done("Could not save the tools: " + ex.getMessage()); return; }

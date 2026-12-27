@@ -396,6 +396,8 @@ final class SkillLibrary {
         Store.Skill s = store.findImported(serverId, entry.uri);
         if (s == null) return NEW;
         if (s.pending()) return PENDING;
+        // An entry that cannot be imported is not the approved one, whatever part of it was read.
+        if (entry.problem != null) return UPDATE;
         try {
             return Skills.readVersionInfo(versionDir(s.id, s.currentVersion)).manifest.equals(entry.manifest()) ? CURRENT : UPDATE;
         } catch (IOException e) { return UPDATE; }
