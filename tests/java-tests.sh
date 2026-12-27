@@ -8,12 +8,18 @@ while read -r _ url; do
   grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
 done < deps.lock
 # commonmark-java jars for the Markdown parser tests, pinned in deps.lock.
+# Maven Central answers 429 to GitHub's shared runners, so its files come from Google's mirror of it, and from
+# Central only if that fails. Both are checked against the hash in deps.lock.
 mkdir -p build/test-deps
 while read -r sha url; do
   case "$url" in
     */org/commonmark/*)
       f=build/test-deps/${url##*/}
-      if [ ! -f "$f" ]; then curl -fsSL --retry 2 -o "$f.tmp" "$url"; mv "$f.tmp" "$f"; fi
+      if [ ! -f "$f" ]; then
+        curl -fsSL --retry 2 -o "$f.tmp" "${url/repo1.maven.org/maven-central.storage-download.googleapis.com}" ||
+          curl -fsSL --retry 6 -o "$f.tmp" "$url"
+        mv "$f.tmp" "$f"
+      fi
       python3 -c 'import hashlib,sys; h,f=sys.argv[1],sys.argv[2]; assert hashlib.sha256(open(f,"rb").read()).hexdigest()==h, f+" hash mismatch"' "$sha" "$f"
       ;;
   esac
