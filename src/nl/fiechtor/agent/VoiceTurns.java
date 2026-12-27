@@ -20,6 +20,9 @@ final class VoiceTurns {
         return spokenPrompt && !leftApp;
     }
 
+    // Behind the lock screen counts as having left the app, before onStop says so.
+    static boolean silent(boolean leftApp, boolean phoneLocked) { return leftApp || phoneLocked; }
+
     static View expand(View view) { return view == View.BAR ? View.FULL : view; }
 
     // "Show chat" returns from the full screen while keeping the voice bar alive.

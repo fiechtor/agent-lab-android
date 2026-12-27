@@ -103,7 +103,12 @@ public class MainActivity extends Activity {
     private SessionRuntime pendingWakeRuntime;
     private String pendingWakePrompt;
     private final BroadcastReceiver userPresentReceiver=new BroadcastReceiver(){
-        public void onReceive(Context context,Intent intent){if(!isLocked())onUnlocked();}
+        public void onReceive(Context context,Intent intent){
+            if(isLocked())return;
+            onUnlocked();
+            // The activity may have resumed behind the lock screen, where onResume does nothing.
+            if(voice!=null)voice.onResume();
+        }
     };
     private final SessionManager.Observer sessionObserver=new SessionManager.Observer(){
         public void runtimeChanged(SessionRuntime r){
@@ -193,6 +198,7 @@ public class MainActivity extends Activity {
                 return am.isMusicActive()||mode==android.media.AudioManager.MODE_IN_CALL
                     ||mode==android.media.AudioManager.MODE_IN_COMMUNICATION;
             }
+            public boolean phoneLocked(){return isLocked();}
             public void voiceShowChat(){showChat();}
             public void voiceShowFull(){showVoiceFull();}
             public void voiceToast(String message){toast(message);}

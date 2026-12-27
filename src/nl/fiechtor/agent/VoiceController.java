@@ -25,6 +25,7 @@ final class VoiceController {
         boolean hasVoiceMic();
         String toolTitle(Confirmations.Request request);
         boolean otherAudioPlaying();
+        boolean phoneLocked();
         void voiceShowChat();
         void voiceShowFull();
         void voiceToast(String message);
@@ -218,6 +219,17 @@ final class VoiceController {
         if (active && view != VoiceTurns.View.CHAT) updateTexts();
     }
 
+    // Nothing is read aloud and no turn starts behind the lock screen, also while the activity
+    // has not been stopped yet; onResume picks up again after unlocking.
+    private boolean silent() { return VoiceTurns.silent(left, host.phoneLocked()); }
+
+    private void settleLocked(ListenFor purpose) {
+        reading = false; notice = ""; pendingListen = false; pendingListenFor = null;
+        state = purpose == ListenFor.CONFIRM ? VoiceTurns.State.CONFIRMING
+            : purpose == ListenFor.ASK ? VoiceTurns.State.ASKING : VoiceTurns.State.IDLE;
+        render();
+    }
+
     private void applyKeepScreenOn() {
         boolean want = active && view == VoiceTurns.View.FULL && !left;
         if (want == keepScreenOn) return;
@@ -386,7 +398,7 @@ final class VoiceController {
     void onRuntimeChanged() {
         if (!active) return;
         trackQueuedMute();
-        if (launchAutoListenPending && view == VoiceTurns.View.FULL && !left) {
+        if (launchAutoListenPending && view == VoiceTurns.View.FULL && !silent()) {
             SessionRuntime runtime = host.currentRuntime();
             if (runtime == null || runtime.closed || (!runtime.ready && !runtime.starting)) {
                 launchAutoListenPending = false;
@@ -418,6 +430,7 @@ final class VoiceController {
 
     private void requestListen(ListenFor purpose) {
         if (!active) return;
+        if (host.phoneLocked()) { settleLocked(purpose); return; }
         notice = "";
         if (!host.hasVoiceMic()) {
             afterPermission = () -> prepareListen(purpose);
@@ -467,7 +480,7 @@ final class VoiceController {
             if (!active) return;
             notice = "";
             ListenFor purpose = pendingListenFor;
-            boolean listen = pendingListen && purpose != null && !left;
+            boolean listen = pendingListen && purpose != null && !silent();
             pendingListen = false; pendingListenFor = null;
             if (listen) startListening(purpose);
             else render();
@@ -544,6 +557,7 @@ final class VoiceController {
 
     private void startListening(final ListenFor purpose) {
         if (!active) return;
+        if (host.phoneLocked()) { settleLocked(purpose); return; }
         output.stop();
         final int gen = ++listenGeneration;
         listenTargetId = purpose == ListenFor.CONFIRM ? confirmReadId : purpose == ListenFor.ASK ? askReadId : null;
@@ -687,8 +701,9 @@ final class VoiceController {
             }
             return;
         }
-        if (!VoiceTurns.readsReply(runtime.lastRunSpoken, left)) {
-            if (left) {
+        final boolean silent = silent();
+        if (!VoiceTurns.readsReply(runtime.lastRunSpoken, silent)) {
+            if (silent) {
                 if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) {
                     state = VoiceTurns.State.IDLE; notice = ""; reading = false;
                     render();
@@ -699,11 +714,6 @@ final class VoiceController {
                 notice = "";
                 render();
             }
-            return;
-        }
-        if (left) {
-            if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) state = VoiceTurns.State.IDLE;
-            render();
             return;
         }
         String spoken = Voice.spokenText(lastAssistantText(runtime));
@@ -734,6 +744,7 @@ final class VoiceController {
 
     private void afterSpokenReplyDone() {
         if (!active || left) return;
+        if (host.phoneLocked()) { settleLocked(ListenFor.PROMPT); return; }
         if (syncCurrentPrompts()) return;
         state = VoiceTurns.State.IDLE; notice = ""; reading = false;
         render();
@@ -742,7 +753,7 @@ final class VoiceController {
 
     void onRoutedFinished(SessionRuntime runtime, String spoken, boolean handled) {
         if (!active || runtime == null || runtime != host.currentRuntime()) return;
-        if (left) {
+        if (silent()) {
             if (state == VoiceTurns.State.THINKING || state == VoiceTurns.State.SPEAKING) {
                 state = VoiceTurns.State.IDLE; notice = ""; reading = false;
                 render();
@@ -802,6 +813,7 @@ final class VoiceController {
 
     private void finishRoutedVoice(int gen) {
         if (!active || left || gen != speechGeneration) return;
+        if (host.phoneLocked()) { settleLocked(ListenFor.PROMPT); return; }
         SessionRuntime runtime = host.currentRuntime();
         if (runtime != null && runtime.running) {
             state = VoiceTurns.State.IDLE; notice = ""; reading = false;
@@ -835,7 +847,7 @@ final class VoiceController {
             } else render();
             return;
         }
-        if (!active || left) return;
+        if (!active || silent()) return;
         if (request.id.equals(confirmReadId)) return;
         confirmReadId = request.id;
         confirmTapRequired = VoiceTurns.tapRequiredForCall(host.otherAudioPlaying(),
@@ -893,7 +905,7 @@ final class VoiceController {
             } else render();
             return;
         }
-        if (!active || left) return;
+        if (!active || silent()) return;
         if (request.id.equals(askReadId)) return;
         askReadId = request.id;
         stopListening();

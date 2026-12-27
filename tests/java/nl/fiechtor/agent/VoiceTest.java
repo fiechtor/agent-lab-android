@@ -155,6 +155,10 @@ public class VoiceTest {
         check(VoiceTurns.readsReply(true, false), "spoken prompt reply is read");
         check(!VoiceTurns.readsReply(false, false), "typed prompt reply is silent");
         check(!VoiceTurns.readsReply(true, true), "leaving stops reading");
+        check(!VoiceTurns.silent(false, false), "in the app and unlocked, voice speaks");
+        check(VoiceTurns.silent(false, true), "a locked phone is silent before the activity stops");
+        check(VoiceTurns.silent(true, false) && VoiceTurns.silent(true, true), "having left stays silent");
+        check(!VoiceTurns.readsReply(true, VoiceTurns.silent(false, true)), "an earlier reply is not read on a locked phone");
         equal(VoiceTurns.View.FULL, VoiceTurns.expand(VoiceTurns.View.BAR), "bar expands to full screen");
         equal(VoiceTurns.View.BAR, VoiceTurns.showChat(VoiceTurns.View.FULL), "show chat returns to bar view");
         check(VoiceTurns.keepsListeningOnRoutedResult(true, false, false, false), "listening cancels routed-result interruption");
