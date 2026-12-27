@@ -57,3 +57,16 @@ jobs:
           echo "04d6f9b286ebef98944b4ea66c4d0de2336e6a14d47c43a6da5406fd49962421  pi-bolt.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/pi" && tar -xzf pi-bolt.tar.gz -C "$RUNNER_TEMP/pi"
       - run: python3 tests/test_rpc.py "$(find "$RUNNER_TEMP/pi" -type f \( -name pi -o -name pi-bolt \) -perm -u+x | head -1)"
+  mcp-skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/cache@v6
+        with:
+          path: build/test-deps
+          key: test-deps-${{ hashFiles('deps.lock') }}
+      # The official MCP skills example server and conformance client scenarios, at pinned versions.
+      - run: tests/mcp-skills.sh

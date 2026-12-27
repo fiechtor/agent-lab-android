@@ -7,13 +7,14 @@ while read -r _ url; do
   name=${url##*/}; name=${name%.[aj]ar}
   grep -qF -- "$name" licenses/LIBRARIES.md || { echo "FAIL: $name is missing from licenses/LIBRARIES.md" >&2; exit 1; }
 done < deps.lock
-# commonmark-java jars for the Markdown parser tests and jsoup for web search, pinned in deps.lock.
+# The jars the tests need (commonmark-java for Markdown, jsoup for web search, snakeyaml-engine for frontmatter),
+# pinned in deps.lock.
 # Maven Central answers 429 to GitHub's shared runners, so its files come from Google's mirror of it, and from
 # Central only if that fails. Both are checked against the hash in deps.lock.
 mkdir -p build/test-deps
 while read -r sha url; do
   case "$url" in
-    */org/commonmark/*|*/org/jsoup/*)
+    */org/commonmark/*|*/org/jsoup/*|*/org/snakeyaml/*)
       f=build/test-deps/${url##*/}
       if [ ! -f "$f" ]; then
         curl -fsSL --retry 2 -o "$f.tmp" "${url/repo1.maven.org/maven-central.storage-download.googleapis.com}" ||
@@ -63,6 +64,8 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/SessionReader.java \
   src/nl/fiechtor/agent/McpServers.java \
   src/nl/fiechtor/agent/McpClient.java \
+  src/nl/fiechtor/agent/McpSkills.java \
+  src/nl/fiechtor/agent/Yaml.java \
   src/nl/fiechtor/agent/DecisionsClient.java \
   src/nl/fiechtor/agent/PhoneTools.java \
   src/nl/fiechtor/agent/PhoneTargets.java \
@@ -124,6 +127,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/AskTest.java \
   tests/java/nl/fiechtor/agent/SessionReaderTest.java \
   tests/java/nl/fiechtor/agent/McpTest.java \
+  tests/java/nl/fiechtor/agent/McpSkillsTest.java \
   tests/java/nl/fiechtor/agent/DecisionsTest.java \
   tests/java/nl/fiechtor/agent/PhoneToolsTest.java \
   tests/java/nl/fiechtor/agent/PhoneTargetsTest.java \
@@ -164,6 +168,6 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/WakeGuardTest.java \
   tests/java/nl/fiechtor/agent/WakeHardeningTest.java \
   tests/java/nl/fiechtor/agent/WakeUiModelTest.java
-for suite in StoreTest ModelCatalogTest AuthTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest DecisionsTest PhoneToolsTest PhoneTargetsTest WebSearchTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest WakeStoreTest WakeHandoverTest SpeakerFactsTest SpeakerCheckTest WavAudioSourceTest WakeServiceStateTest AppAudioTest HeadlessListenTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest SessionServiceGuardTest TestObservationsTest WakeGuardTest WakeHardeningTest WakeUiModelTest; do
+for suite in StoreTest ModelCatalogTest AuthTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest McpSkillsTest DecisionsTest PhoneToolsTest PhoneTargetsTest WebSearchTest LaunchTest SkillsTest BuilderTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest WakeStoreTest WakeHandoverTest SpeakerFactsTest SpeakerCheckTest WavAudioSourceTest WakeServiceStateTest AppAudioTest HeadlessListenTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest SessionServiceGuardTest TestObservationsTest WakeGuardTest WakeHardeningTest WakeUiModelTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done
