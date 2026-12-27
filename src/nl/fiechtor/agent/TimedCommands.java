@@ -164,6 +164,17 @@ final class TimedCommands {
         return true;
     }
 
+    // Links an entry to the command and session it came from, once that command may be recorded.
+    // A restricted entry is never linked.
+    synchronized void attach(String id, String sessionPath, String sessionId, String utterance) throws IOException {
+        Entry e = internal(id);
+        if (e == null || e.restricted) return;
+        e.sessionPath = sessionPath == null ? "" : sessionPath;
+        e.sessionId = sessionId == null ? "" : sessionId;
+        e.utterance = utterance == null ? "" : utterance;
+        save();
+    }
+
     // Removes every scheduled command and pending result of a deleted profile.
     synchronized List<Entry> cancelProfile(String profileId) throws IOException {
         ArrayList<Entry> removed = new ArrayList<>();
@@ -197,7 +208,8 @@ final class TimedCommands {
         Entry e = internal(id);
         if (e == null) return false;
         entries.remove(e);
-        if (result != null && !e.restricted && !result.restricted) {
+        // Without a command text it belongs to no chat; only its notification is shown.
+        if (result != null && !e.restricted && !result.restricted && !result.utterance.isEmpty()) {
             Result copy = result.copy();
             if (copy.id == null || copy.id.isEmpty()) copy.id = id;
             results.add(copy);
@@ -217,7 +229,7 @@ final class TimedCommands {
             if (e.inFlight) continue;
             entries.remove(e);
             Result r = result(e, ChatModel.State.NOT_RUN.name(), ACCESS_MISSING_MESSAGE, now);
-            if (!e.restricted) results.add(r);
+            if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
             made.add(r.copy());
             changed = true;
         }
@@ -237,14 +249,14 @@ final class TimedCommands {
                 Result r = result(e, ChatModel.State.UNKNOWN.name(),
                     "Outcome unknown: the scheduled command may have run before the app interrupted it; it was not run again.",
                     now, true, false);
-                if (!e.restricted) results.add(r);
+                if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
                 made.add(r.copy());
                 changed = true;
             } else if (expired(e, now)) {
                 entries.remove(e);
                 Result r = result(e, ChatModel.State.NOT_RUN.name(),
                     "Not run: the scheduled command was more than two minutes overdue.", now);
-                if (!e.restricted) results.add(r);
+                if (!e.restricted && !r.utterance.isEmpty()) results.add(r);
                 made.add(r.copy());
                 changed = true;
             }

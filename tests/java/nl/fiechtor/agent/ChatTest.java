@@ -29,6 +29,16 @@ public class ChatTest {
     }
 
     public static void main(String[] args) {
+        ChatModel locked = new ChatModel(t -> t);
+        locked.owner("hello");
+        ChatModel.Item kept = locked.spokenOwner("turn on the lamp"), keptTurn = locked.routedTurn();
+        ChatModel.Item gone = locked.spokenOwner("open the gate"), goneTurn = locked.routedTurn();
+        locked.removeRouted(gone, goneTurn);
+        check(locked.items.size() == 3 && locked.items.get(1) == kept && locked.items.get(2) == keptTurn,
+            "a command that became restricted leaves the chat, the rest stays");
+        locked.removeRouted(gone, goneTurn);
+        locked.removeRouted(locked.items.get(0), null);
+        check(locked.items.size() == 3, "removing twice or a typed message changes nothing");
         live();
         history();
         routed();

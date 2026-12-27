@@ -376,6 +376,19 @@ public class WakeGuardTest {
         check(after.session().restricted(), "explicit latch restricts the session");
     }
 
+    static void midFlightLock() {
+        WakeGuard.Session session = WakeGuard.begin(new WakeGuard.Facts(false, WakeGuard.Speaker.MATCH, () -> false)).session();
+        check(WakeGuard.recordsAtEnd(session), "a wake command waits with its record while unlocked");
+        check(!WakeGuard.recordsAtEnd(null), "in-app commands are journaled as they run");
+        equal("turn on the lamp", WakeGuard.previousCommand(session, "turn on the lamp"), "an unlocked follow-up keeps the previous command");
+        equal("turn on the lamp", WakeGuard.previousCommand(null, "turn on the lamp"), "an in-app follow-up keeps it too");
+        check(WakeGuard.records(session), "still unlocked at the end is recorded");
+        WakeGuard.onScreenOff();
+        check(!WakeGuard.records(session), "locked during the command is not recorded, also after unlocking");
+        equal(null, WakeGuard.previousCommand(session, "turn on the lamp"), "a command locked before routing gets no earlier content");
+        equal(null, WakeGuard.previousCommand(restricted(WakeGuard.Speaker.MATCH), "turn on the lamp"), "a restricted command gets no earlier content");
+    }
+
     static void restrictedRuntimeBounds() {
         check(WakeGuard.canStartRestricted(false), "no other restricted command allows a new one");
         check(!WakeGuard.canStartRestricted(true), "an active restricted command refuses another");
@@ -398,6 +411,7 @@ public class WakeGuardTest {
         timedPersistence();
         feedback();
         screenOffLatch();
+        midFlightLock();
         restrictedRuntimeBounds();
         System.out.println("WakeGuardTest: " + checks + " checks passed.");
     }

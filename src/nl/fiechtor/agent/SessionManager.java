@@ -195,6 +195,11 @@ final class SessionManager {
         return true;
     }
 
+    void attachTimed(String id, SessionRuntime runtime, String utterance) {
+        if (timed == null || id == null || runtime == null) return;
+        try { timed.attach(id, runtime.sessionPath, runtime.sessionId, utterance); } catch (IOException ignored) {}
+    }
+
     // Arms an inexact backstop while a due command is starting, in case the process dies.
     void armTimedBackstop(String id) {
         if (timed == null || app == null || id == null) return;

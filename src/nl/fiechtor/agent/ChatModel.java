@@ -209,6 +209,14 @@ final class ChatModel {
         return item;
     }
 
+    // A wake command that became restricted leaves nothing in the chat.
+    void removeRouted(Item owner, Item turn) {
+        for (Iterator<Item> it = items.iterator(); it.hasNext();) {
+            Item item = it.next();
+            if (item.routed && (item == owner || item == turn)) it.remove();
+        }
+    }
+
     Part routedCall(Item turn, String callId, String tool, Map<?,?> callArgs) {
         Part p = new Part(Part.CALL, message, redact);
         p.callId = callId == null ? "" : callId;

@@ -313,7 +313,36 @@ public class TimedCommandsTest {
         }
     }
 
+    static void wakeLinks() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("timed-links");
+        File file = dir.resolve("timed.json").toFile();
+        try {
+            TimedCommands store = new TimedCommands(file);
+            for (String id : new String[]{"kept", "dropped", "closed"}) {
+                TimedCommands.Entry e = entry(id, "p1", "", 1000L);
+                e.sessionId = ""; e.utterance = "";
+                e.restricted = "closed".equals(id);
+                store.add(e);
+            }
+            store.attach("kept", "/sessions/a", "s1", "turn on the lamp for 5 minutes");
+            store.attach("closed", "/sessions/a", "s1", "turn on the gate");
+            store.attach("missing", "/sessions/a", "s1", "nothing");
+            TimedCommands again = new TimedCommands(file);
+            equal("turn on the lamp for 5 minutes", again.find("kept").utterance, "an unrestricted wake command is linked at its end");
+            equal("/sessions/a", again.find("kept").sessionPath, "with its session");
+            equal("", again.find("closed").utterance, "a restricted entry is never linked");
+            store.complete("kept", TimedCommands.result(store.find("kept"), ChatModel.State.DONE.name(), "ok", 2000L));
+            store.complete("dropped", TimedCommands.result(store.find("dropped"), ChatModel.State.DONE.name(), "ok", 2000L));
+            equal(1, store.results().size(), "an entry of a command that became restricted leaves no result for a chat");
+            check(store.takeResults("p1", "", "").isEmpty(), "nor for a new session without a path");
+            equal(1, store.takeResults("p1", "/sessions/a", "s1").size(), "the linked result reaches its session");
+        } finally {
+            java.nio.file.Files.deleteIfExists(file.toPath()); java.nio.file.Files.delete(dir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        wakeLinks();
         persistence();
         profileCancel();
         window();

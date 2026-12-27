@@ -140,6 +140,17 @@ final class WakeGuard {
         return session == null || !session.restricted();
     }
 
+    // The phone can lock at any moment before a wake command ends, so its title, journal record
+    // and session link are written only once it has ended unrestricted. A crash before that
+    // leaves no record of the command.
+    static boolean recordsAtEnd(Session session) { return session != null; }
+
+    // The earlier routed command is context for a follow-up like "turn it off", but earlier
+    // content never reaches a restricted command.
+    static String previousCommand(Session session, String previous) {
+        return records(session) ? previous : null;
+    }
+
     static final class Decision {
         final Kind kind;
         final String code, message, diagnostic;
