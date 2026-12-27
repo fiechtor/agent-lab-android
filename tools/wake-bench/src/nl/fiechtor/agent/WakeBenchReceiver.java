@@ -975,11 +975,12 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         return ((VoiceController.Host) field(field(activity, "voice"), "host")).currentRuntime();
     }
 
-    // Three commands in one session: a follow-up gets the command before it, a restricted one does not.
+    // Commands in the open session (another one closes when idle): a follow-up gets the command before it, a restricted one does not.
     private static JSONObject runFollowup(Context app, JSONObject job) throws Exception {
-        Setup setup = setup(app, "WakeFollowup", Store.GRANT_ALLOW);
-        final SessionManager manager = setup.manager;
-        final SessionRuntime runtime = openReady(manager, setup.profile.id);
+        final SessionManager manager = SessionManager.INSTANCE;
+        final SessionRuntime runtime = manager.activity == null ? null : onMain(() -> currentRuntime(manager.activity));
+        if (runtime == null || runtime.closed || !runtime.ready) throw new IllegalStateException("No open session");
+        manager.store.setRouteSimpleCommands(runtime.profileId, true);
         JSONArray said = job.getJSONArray("utterances");
         for (int i = 0; i < said.length(); i++) {
             final String utterance = said.getString(i);

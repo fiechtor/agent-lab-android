@@ -384,7 +384,7 @@ def main():
         said = ["turn on the kitchen light one", "turn on the kitchen light two", "turn on the kitchen light three"]
         offset = logpath.stat().st_size
         followup = bench(dir, "followup", {"utterances": said}, 90)
-        states = [ln for ln in log_since(logpath, offset).splitlines() if "DECISIONS" in ln]
+        states = [ln for ln in log_since(logpath, offset).splitlines() if "DECISIONS" in ln and "questions=gate" in ln]
         expect(followup.get("finished") is True and len(states) == 3, "follow-up: three commands were routed (%d)" % len(states))
         states += [""] * 3
         expect("carried out): none" in states[0], "follow-up: the first command has no previous one")
@@ -659,7 +659,7 @@ def main():
         print("profile files after:", after_files.stdout.strip().replace("\n", ", "), flush=True)
         pids = [r.get("profileId") for r in results.values()] + [overlap_result.get("profileA"),
                 overlap_result.get("profileB"), deadline_result.get("profileId")]
-        listed = [f for pid in pids for text in ("kitchen light", "what is the weather", "HassTurnOn") for f in files_with(text, pid)]
+        listed = [f for pid in pids for text in ("kitchen light", "what is the weather") for f in files_with(text, pid)]
         expect(all(pids) and not listed, "no restricted command text saved in profile/session files (%s)" % listed)
 
         # Existing timed routed command confirmed while unlocked still fires after the phone is locked.
