@@ -133,7 +133,7 @@ final class PhoneTools {
         new Tool("set_flashlight_brightness", CONTROL, true, "Set the flashlight brightness", "Change the flashlight brightness?",
             NONE, "level"),
 
-        new Tool("web_search", WEB, false, "Search the web", "Search the web?",
+        new Tool("web_search", WEB, false, "Search the web (DuckDuckGo, else Mwmbl and Wikipedia)", "Search the web?",
             NONE, "query", "limit"),
         new Tool("fetch_webpage", WEB, false, "Fetch a web page's readable text", "Fetch this web page?",
             NONE, "url", "max_length")
