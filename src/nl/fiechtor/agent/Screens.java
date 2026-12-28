@@ -116,7 +116,9 @@ final class Screens {
     // The profile that answers when Agent Lab is the phone's default assistant.
     private void assistant(LinearLayout form) {
         SettingsDraft.Part part = ui().draft().part("assistant", "");
-        String picked = part.sync("profile", app.assistantProfileId());
+        // A deleted profile answers nothing, so it shows as none.
+        String stored = app.assistantProfileId();
+        String picked = part.sync("profile", app.store.findProfile(stored) == null ? "" : stored);
         if (!picked.isEmpty() && app.store.findProfile(picked) == null) part.reset("profile");
         part.saver = new SettingsDraft.Saver() {
             @Override String screen(SettingsDraft.Part p) { return "category:" + SettingsSearch.VOICE; }

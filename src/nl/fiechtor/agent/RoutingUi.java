@@ -125,6 +125,14 @@ final class RoutingUi {
         }
     }
 
+    private static final class Result {
+        final String of, text;
+        final int color;
+        final boolean running;
+        Result(String of, String text, int color, boolean running) { this.of = of; this.text = text; this.color = color; this.running = running; }
+    }
+    private final HashMap<String,Result> results = new HashMap<>();
+
     private void model(LinearLayout form, SettingsDraft.Part part, final boolean decision) {
         String title = decision ? "Decision model" : "Extraction model";
         String kind = decision ? "decision" : "extraction";
@@ -145,9 +153,14 @@ final class RoutingUi {
                     ui().refresh();
                 }));
 
-        final TextView status = app.text("", 12, app.MUTED, false);
+        // The last test of this model. It lives here because the screen may be redrawn while it runs.
+        final String tested = part.get(kind + "Provider") + "\n" + part.get(kind + "Model");
+        Result last = results.get(kind);
+        if (last != null && !last.of.equals(tested)) last = null;
+        final TextView status = app.text(last == null ? "" : last.text, 12, last == null ? app.MUTED : last.color, false);
         status.setLineSpacing(app.dp(2), 1f);
         TextView test = app.button("Test " + kind + " model", false, () -> {});
+        if (last != null && last.running) { test.setEnabled(false); test.setAlpha(.6f); }
         test.setOnClickListener(v -> {
             Store.Provider p = app.store.findProvider(part.get(kind + "Provider"));
             String modelId = part.get(kind + "Model").trim();
@@ -166,12 +179,9 @@ final class RoutingUi {
                 return;
             }
             final int request = decision ? ++decisionTest : ++extractionTest;
-            final View screen = app.frame;
             final Store.Provider target = p;
-            status.setTextColor(app.MUTED);
-            status.setText("Testing " + p.label() + " · " + modelId + "…");
-            test.setEnabled(false);
-            test.setAlpha(.6f);
+            results.put(kind, new Result(tested, "Testing " + p.label() + " · " + modelId + "…", app.MUTED, true));
+            ui().refresh();
             new Thread(() -> {
                 DecisionsClient.Reply reply;
                 String failure;
@@ -208,20 +218,12 @@ final class RoutingUi {
                 final DecisionsClient.Reply result = reply;
                 final String thrown = failure;
                 SessionManager.INSTANCE.main.post(() -> {
-                    if (app.isDestroyed() || app.frame != screen) return;
+                    if (app.isDestroyed()) return;
                     if (request != (decision ? decisionTest : extractionTest)) return;
-                    test.setEnabled(true);
-                    test.setAlpha(1f);
-                    if (thrown != null) {
-                        status.setTextColor(app.RED);
-                        status.setText("Failed: " + thrown);
-                    } else if (result.ok()) {
-                        status.setTextColor(app.GREEN);
-                        status.setText("Provider answered.");
-                    } else {
-                        status.setTextColor(app.RED);
-                        status.setText("Failed: " + result.error);
-                    }
+                    if (thrown != null) results.put(kind, new Result(tested, "Failed: " + thrown, app.RED, false));
+                    else if (result.ok()) results.put(kind, new Result(tested, "Provider answered.", app.GREEN, false));
+                    else results.put(kind, new Result(tested, "Failed: " + result.error, app.RED, false));
+                    if (ui().at("category:routing")) ui().refresh();
                 });
             }, "routing-test").start();
         });

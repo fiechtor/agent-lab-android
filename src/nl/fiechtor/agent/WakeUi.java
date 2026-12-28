@@ -500,7 +500,12 @@ final class WakeUi {
                     if (!replaced) all.add(candidate);
                     error = store.keywordProblem(all, ModelFiles.dictionary(app));
                 }
-                return error == null ? null : new SettingsDraft.Problem("phrase", error);
+                if (error == null) return null;
+                // Mark the field the message is about, when the form has one.
+                String field = error.contains("prompt") ? "prompt"
+                    : error.startsWith("Choose an Agent Lab profile") || error.startsWith("Choose voice or text")
+                    || error.startsWith("Choose who may") ? "" : "phrase";
+                return new SettingsDraft.Problem(field, error);
             } catch (Exception e) { return new SettingsDraft.Problem("phrase", message(e)); }
         }
         @Override SettingsDraft.Step save(SettingsDraft.Part part) throws Exception {
@@ -746,7 +751,7 @@ final class WakeUi {
         @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
             if (running()) return new SettingsDraft.Problem("", "Stop listening before changing wake settings.");
             String problem = WakeStore.settingsProblem(apply(part, WakeControl.loadStore(app).settings()));
-            return problem == null ? null : new SettingsDraft.Problem(part.on("wifi") ? "ssid" : "", problem);
+            return problem == null ? null : new SettingsDraft.Problem(problem.contains("Wi-Fi") ? "ssid" : "", problem);
         }
         @Override SettingsDraft.Step save(SettingsDraft.Part part) {
             WakeStore store = WakeControl.loadStore(app);

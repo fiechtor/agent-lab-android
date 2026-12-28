@@ -37,6 +37,8 @@ final class McpUi {
     }
 
     void list(LinearLayout form) {
+        // A server opened from the list starts without an old fetch message.
+        messages.clear();
         if (app.store.mcpServers.isEmpty())
             ui().warn(form, "No servers yet. A server gives profiles the tools you grant them.", app.MUTED);
         SettingsDraft draft = ui().draft();
@@ -233,7 +235,11 @@ final class McpUi {
         if (server == null) return;
         if (server.keyError) { status(id, "Enter the header values again first."); return; }
         status(id, "Fetching tools and skills…");
-        fetch(server, message -> { if (!app.isDestroyed() && app.inSettings()) status(id, message); });
+        fetch(server, message -> {
+            if (app.isDestroyed()) return;
+            if (app.inSettings()) status(id, message);
+            else messages.put(id, message);
+        });
     }
 
     private interface Done { void done(String message); }

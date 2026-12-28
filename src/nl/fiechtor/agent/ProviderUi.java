@@ -190,6 +190,7 @@ final class ProviderUi {
         if (id.startsWith("new:") && !id.equals("new:custom") && app.store.findProvider(id.substring(4)) != null) {
             draft.remove("provider", id);
             ui().renamed(key, "provider:" + id.substring(4));
+            ui().drop("providers:add");
             id = id.substring(4);
         }
         final Store.Provider existing = id.startsWith("new:") ? null : app.store.findProvider(id);
