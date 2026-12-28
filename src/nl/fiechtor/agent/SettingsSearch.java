@@ -161,7 +161,7 @@ final class SettingsSearch {
         for (Map.Entry<String,String> g : p.grants.entrySet()) {
             int rules = store.rulesFor(p, g.getKey()).size();
             out.add(new Entry(prefix + g.getKey(), (Store.GRANT_ALLOW.equals(g.getValue()) ? "Allow" : "Ask")
-                + (rules == 0 ? "" : " · " + count(rules, "rule")), base + "/tools"));
+                + (rules == 0 ? "" : " · " + count(rules, "rule")), base + (Grants.tool(g.getKey()) != null ? "/tools" : "/addons")));
         }
         for (McpServers.Server s : store.serversFor(p))
             out.add(new Entry(prefix + s.name, "MCP server picked", base + "/addons"));

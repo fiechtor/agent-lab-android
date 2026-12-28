@@ -746,6 +746,14 @@ final class WakeUi {
         return s;
     }
 
+    // While listening a choice is shown but cannot be changed.
+    private void choiceRow(LinearLayout form, boolean editable, String title, String[] values, String[] labels,
+            SettingsDraft.Part part, String name) {
+        if (editable) { ui().choice(form, title, values, labels, part, name, null); return; }
+        int selected = Arrays.asList(values).indexOf(part.get(name));
+        ui().item(form, title, selected < 0 ? "" : labels[selected], app.MUTED, null).setAlpha(.5f);
+    }
+
     private final class ListenSaver extends SettingsDraft.Saver {
         @Override String screen(SettingsDraft.Part part) { return "wake:listening"; }
         @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
@@ -799,13 +807,13 @@ final class WakeUi {
             wifiNote.setVisibility(on ? View.VISIBLE : View.GONE);
         };
         ui().toggle(form, "Only while charging", null, part, "charging", null).setEnabled(editable);
-        if (editable) ui().choice(form, "Combine enabled conditions", new String[]{"", "1"},
-            new String[]{"All must match", "Any may match"}, part, "any", null);
+        choiceRow(form, editable, "Combine enabled conditions", new String[]{"", "1"},
+            new String[]{"All must match", "Any may match"}, part, "any");
 
         ui().section(form, "Detection");
         String[] sensitivities = new String[WakeUiModel.SENSITIVITY_LABELS.length];
         for (int i = 0; i < sensitivities.length; i++) sensitivities[i] = String.valueOf(i);
-        if (editable) ui().choice(form, "Sensitivity", sensitivities, WakeUiModel.SENSITIVITY_LABELS, part, "sensitivity", null);
+        choiceRow(form, editable, "Sensitivity", sensitivities, WakeUiModel.SENSITIVITY_LABELS, part, "sensitivity");
         ui().toggle(form, "Voice activity detection (experimental)", "Skips recognition during silence", part, "vad", null)
             .setEnabled(editable);
         ui().note(form, "The microphone stays active while armed.",
@@ -821,7 +829,7 @@ final class WakeUi {
             graces[i] = String.valueOf(WakeUiModel.GRACE_SECONDS[i]);
             graceLabels[i] = WakeUiModel.graceLabel(WakeUiModel.GRACE_SECONDS[i]);
         }
-        if (editable) ui().choice(form, "Microphone idle grace", graces, graceLabels, part, "rearmGrace", null);
+        choiceRow(form, editable, "Microphone idle grace", graces, graceLabels, part, "rearmGrace");
 
         // Permissions with explanation before asking.
         ui().section(form, "Permissions & access");

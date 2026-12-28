@@ -11,7 +11,6 @@ final class ProviderUi {
     private final MainActivity app;
     private final HashMap<String,String> testModels = new HashMap<>();
     private String search = "";
-    private boolean testing;
 
     ProviderUi(MainActivity app) { this.app = app; }
 
@@ -286,17 +285,21 @@ final class ProviderUi {
             : "Tests the current fields without saving them. Makes one small inference request.", 13, app.MUTED, false);
         TextView[] testButton = new TextView[1];
         testButton[0] = app.button("Test authentication", false, () -> {
-            if (testing) { app.toast("Authentication test already running"); return; }
-            testing = true;
-            testButton[0].setEnabled(false);
-            testButton[0].setText("Testing…");
-            testButton[0].setAlpha(.6f);
-            authStatus.setTextColor(app.MUTED);
-            authStatus.setText("Checking…");
-            test(saver, testKey, displayName, testButton[0], authStatus);
+            if (running != null) { app.toast("Authentication test already running"); return; }
+            running = testKey;
+            markRunning();
+            report(testKey, "Checking…", app.MUTED);
+            test(saver, testKey, displayName);
         });
         ui().add(keyBox, testButton[0]);
         keyBox.addView(authStatus);
+        // A test outlives a redraw of the form: show where it stands.
+        shownKey = testKey;
+        shownStatus = authStatus;
+        shownButton = testButton[0];
+        TestState state = states.get(testKey);
+        if (state != null) { authStatus.setText(state.text); authStatus.setTextColor(state.color); }
+        if (testKey.equals(running)) markRunning();
         if (existing == null) ui().danger(form, "Discard", () -> {
             draft.remove("provider", part.id);
             ui().close("provider:" + part.id);
@@ -311,14 +314,33 @@ final class ProviderUi {
         });
     }
 
-    private void resetTest(TextView button) {
-        testing = false;
-        button.setEnabled(true);
-        button.setText("Test authentication");
-        button.setAlpha(1f);
+    private static final class TestState {
+        final String text;
+        final int color;
+        TestState(String text, int color) { this.text = text; this.color = color; }
+    }
+    private final HashMap<String,TestState> states = new HashMap<>();
+    private String running, shownKey;
+    private TextView shownStatus, shownButton;
+
+    private void markRunning() {
+        shownButton.setEnabled(false);
+        shownButton.setText("Testing…");
+        shownButton.setAlpha(.6f);
+    }
+    private void report(String testKey, String text, int color) {
+        states.put(testKey, new TestState(text, color));
+        if (testKey.equals(shownKey)) { shownStatus.setText(text); shownStatus.setTextColor(color); }
+    }
+    private void resetTest() {
+        running = null;
+        if (shownButton == null) return;
+        shownButton.setEnabled(true);
+        shownButton.setText("Test authentication");
+        shownButton.setAlpha(1f);
     }
 
-    private void test(Form form, String testKey, String displayName, TextView button, TextView status) {
+    private void test(Form form, String testKey, String displayName) {
         try {
             Store.Provider existing = form.existing();
             boolean custom = form.custom;
@@ -331,17 +353,15 @@ final class ProviderUi {
             if (model == null || model.isEmpty()) {
                 model = app.testModelForProvider(existing == null ? null : existing.id, custom ? null : form.engineId, custom);
                 if (model == null && !custom && app.engineProviders() == null) {
-                    status.setTextColor(app.MUTED);
-                    status.setText("Loading models…");
+                    report(testKey, "Loading models…", app.MUTED);
                     app.loadEngineProviders(() -> {
                         if (app.isDestroyed()) return;
                         if (app.engineProviderInfo(form.engineId) == null) {
-                            resetTest(button);
-                            status.setTextColor(app.RED);
-                            status.setText(app.providerLoadError() == null ? "Could not load providers." : app.providerLoadError());
+                            resetTest();
+                            report(testKey, app.providerLoadError() == null ? "Could not load providers." : app.providerLoadError(), app.RED);
                             return;
                         }
-                        test(form, testKey, displayName, button, status);
+                        test(form, testKey, displayName);
                     });
                     return;
                 }
@@ -356,8 +376,7 @@ final class ProviderUi {
             final Engine.Config draft = new Engine.Config("", "", custom ? "Custom" : form.engineId, base, testModel, k, "", Store.DEFAULT_THINKING);
             if (!custom) draft.providerFields.putAll(fields);
             final Runnable run = () -> {
-                status.setTextColor(app.MUTED);
-                status.setText("Checking " + testedName + " · " + testModel + (draft.oauth ? " with the saved sign-in" : "") + "…");
+                report(testKey, "Checking " + testedName + " · " + testModel + (draft.oauth ? " with the saved sign-in" : "") + "…", app.MUTED);
                 Engine engine = new Engine(app, new Engine.Listener() {
                     public void event(JSONObject e) {}
                     public void status(String msg) {}
@@ -366,21 +385,18 @@ final class ProviderUi {
                     public void extensions(ExtensionCopies copies) {}
                 });
                 engine.testAuth(draft, (message, finished, passed) -> app.runOnUiThread(() -> {
-                    if (finished) resetTest(button);
+                    if (finished) resetTest();
                     if (app.isDestroyed()) return;
-                    status.setTextColor(finished ? (passed ? app.GREEN : app.RED) : app.MUTED);
-                    status.setText(testedName + " · " + testModel + "\n" + message);
+                    report(testKey, testedName + " · " + testModel + "\n" + message, finished ? (passed ? app.GREEN : app.RED) : app.MUTED);
                 }));
             };
             if (existing != null && existing.isOAuth() && !removeKey && typedKey.isEmpty()) {
                 if (!existing.hasLogin()) {
-                    resetTest(button);
-                    status.setTextColor(app.RED);
-                    status.setText("Sign in first, then test the saved sign-in.");
+                    resetTest();
+                    report(testKey, "Sign in first, then test the saved sign-in.", app.RED);
                     return;
                 }
-                status.setTextColor(app.MUTED);
-                status.setText("Checking the saved sign-in…");
+                report(testKey, "Checking the saved sign-in…", app.MUTED);
                 new Thread(() -> {
                     String token = null, failure = null;
                     try {
@@ -392,11 +408,10 @@ final class ProviderUi {
                     catch (Exception ex) { failure = "Could not use the saved sign-in. Try again."; }
                     final String got = token, problem = failure;
                     app.runOnUiThread(() -> {
-                        if (app.isDestroyed()) { resetTest(button); return; }
+                        if (app.isDestroyed()) { resetTest(); return; }
                         if (problem != null) {
-                            resetTest(button);
-                            status.setTextColor(app.RED);
-                            status.setText(problem);
+                            resetTest();
+                            report(testKey, problem, app.RED);
                             return;
                         }
                         draft.oauth = true;
@@ -408,9 +423,8 @@ final class ProviderUi {
             }
             run.run();
         } catch (Exception e) {
-            resetTest(button);
-            status.setTextColor(app.RED);
-            status.setText(e.getMessage());
+            resetTest();
+            report(testKey, e.getMessage(), app.RED);
         }
     }
 }
