@@ -7,7 +7,7 @@ import android.graphics.drawable.Drawable;
 final class Icons extends Drawable {
     static final int BACK = 0, CLOSE = 1, SAVE = 2, PENCIL = 3, INFO = 4, CHEVRON = 5,
         USER = 6, SERVER = 7, MIC = 8, ROUTE = 9, WRENCH = 10, CHAT = 11, FOLDER = 12,
-        PLUS = 13, HISTORY = 14, SETTINGS = 15, SEND = 16, STOP = 17, ATTACH = 18;
+        PLUS = 13, HISTORY = 14, SETTINGS = 15, SEND = 16, STOP = 17, ATTACH = 18, TRASH = 19;
     private final int icon, size;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -78,6 +78,10 @@ final class Icons extends Drawable {
                 break;
             case SEND: line(12, 20, 12, 5); line(6, 11, 12, 5, 18, 11); break;
             case STOP: box(7, 7, 17, 17, 1.5f); break;
+            case TRASH:
+                line(4, 7, 20, 7); line(9, 7, 9, 4, 15, 4, 15, 7);
+                line(6, 7, 7, 20, 17, 20, 18, 7); line(10, 11, 10, 16); line(14, 11, 14, 16);
+                break;
             case ATTACH:
                 path.moveTo(19, 11); path.lineTo(11.5f, 18.5f);
                 path.cubicTo(6, 24, 0, 17, 5.5f, 12);

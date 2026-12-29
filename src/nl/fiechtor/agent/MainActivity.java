@@ -80,6 +80,9 @@ public class MainActivity extends Activity {
     private boolean awaitingExactAlarm=false;
     int retentionDays;
     private boolean settings;
+    // The saved sessions, in a menu that slides over the chat from the left.
+    private boolean sessionsOpen;
+    private View drawer;
     private String state="Not configured";
     private final Handler uiHandler=new Handler(Looper.getMainLooper());
     private Confirmations.Request shownGate;
@@ -241,7 +244,7 @@ public class MainActivity extends Activity {
         }
         if(isLocked()){
             setIntent(cleanIntent());
-            showChat();
+            sessionsOpen=false;showChat();
         }else{
             boolean handled=!pendingLaunches.isEmpty()&&drainPendingLaunches();
             if(!handled){openCurrentSelection();showChat();}
@@ -626,6 +629,7 @@ public class MainActivity extends Activity {
         confirmOverlay=null; confirmCountdown=null; askOverlay=null; askCountdown=null; todoBox=null;
         bannerRow=null; bannerLabel=null; bannerRuntime=null;
         filesAccessStatus=null; filesAccessButton=null;
+        drawer=null;
         composer=null; send=null; stop=null; status=null; chatList=null; scroll=null; modelLabel=null; if(chatViews!=null)chatViews.closeViewer(); chatViews=null;
     }
     private String exportFolder(Store.Profile p){
@@ -897,7 +901,7 @@ public class MainActivity extends Activity {
         bottom.addView(input);space(bottom,6);
         slashRefresh=SlashUi.attach(this,bottom,bottom.indexOfChild(input),composer,()->runtime==null?null:runtime.slashCommands());
         bottom.addView(text("Remote inference · Local execution · Saved sessions",11,MUTED,false));
-        root.addView(bottom);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
+        root.addView(bottom);if(sessionsOpen)addSessionsDrawer(false);sessions.setLooking(runtime);updateStatus();updateControls();updateBanner();syncConfirmationUi();syncAskUi();
         if(voice!=null)voice.onRuntimeChanged();
     }
     private void newSessionClicked(){
@@ -934,7 +938,7 @@ public class MainActivity extends Activity {
         if(profile==null){updateBanner();return;}
         try{store.setActiveProfile(profile.id);}catch(Exception ignored){}
         currentSessionPath=r.sessionPath==null?"":r.sessionPath;newSessionSelected=r.sessionPath==null;
-        setRuntime(r);showChat();
+        setRuntime(r);sessionsOpen=false;showChat();
     }
     private void renderChat(){
         if(settings||chatList==null)return;
@@ -1126,7 +1130,7 @@ public class MainActivity extends Activity {
     // A bare page for one Settings screen; the shell draws the header and the form.
     LinearLayout settingsBase(){
         if(!settings&&voice!=null)voice.close();
-        settings=true;base();redraw=settingsUi::refresh;sessions.setLooking(null);
+        sessionsOpen=false;settings=true;base();redraw=settingsUi::refresh;sessions.setLooking(null);
         return root;
     }
     SettingsSearch.Facts facts(){
@@ -1170,7 +1174,7 @@ public class MainActivity extends Activity {
     void switchProfile(String id){
         try{
             store.setActiveProfile(id);currentSessionPath="";newSessionSelected=false;
-            openCurrentSelection();showChat();
+            openCurrentSelection();sessionsOpen=false;showChat();
         }catch(Exception ex){toast(ex.getMessage());}
     }
     private Engine catalogEngine(){
@@ -1400,38 +1404,77 @@ public class MainActivity extends Activity {
             .setPositiveButton("Delete",(dialog,which)->action.run()));
     }
     private void showSessions(){
-        if(voice!=null)voice.close();
-        settingsUi.left();settings=true;base();redraw=this::showSessions;sessions.setLooking(null);
-        LinearLayout bar=row();pad(bar,20,16);expand(bar,text("Sessions",22,FG,true));bar.addView(button("Done",false,this::showChat));root.addView(bar);
-        ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,20,12);sv.addView(form);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
+        if(voice!=null&&voice.isActive())voice.close();
+        if(composer!=null){hideKeyboard(composer);composer.clearFocus();}
+        sessionsOpen=true;addSessionsDrawer(true);
+    }
+    private void closeSessions(){
+        sessionsOpen=false;
+        View closing=drawer;drawer=null;
+        if(closing==null)return;
+        root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        ViewGroup layers=(ViewGroup)closing;
+        View scrim=layers.getChildAt(0),panel=layers.getChildAt(1);
+        scrim.setClickable(false);
+        scrim.animate().alpha(0f).setDuration(160);
+        panel.animate().translationX(-panel.getWidth()).setDuration(160).withEndAction(()->frame.removeView(closing));
+    }
+    // Redraws the chat behind the menu without losing what was typed.
+    private void refreshSessions(){
+        if(composer!=null&&composer.getText().length()>0)pendingComposerText=composer.getText().toString();
+        showChat();
+    }
+    private void addSessionsDrawer(boolean slide){
+        if(drawer!=null)frame.removeView(drawer);
+        FrameLayout layers=new FrameLayout(this);
+        View scrim=new View(this);scrim.setBackgroundColor(0x99000000);scrim.setContentDescription("Close sessions");
+        scrim.setOnClickListener(v->closeSessions());
+        layers.addView(scrim,new FrameLayout.LayoutParams(-1,-1));
+        int width=Math.min(dp(340),(int)(getResources().getDisplayMetrics().widthPixels*.86f));
+        LinearLayout panel=column();panel.setBackgroundColor(BG);panel.setClickable(true);
+        layers.addView(panel,new FrameLayout.LayoutParams(width,-1,Gravity.LEFT));
+        fillSessions(panel);
+        drawer=layers;frame.addView(layers,new FrameLayout.LayoutParams(-1,-1));
+        root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        if(slide){
+            scrim.setAlpha(0f);scrim.animate().alpha(1f).setDuration(200);
+            panel.setTranslationX(-width);panel.animate().translationX(0).setDuration(200).setInterpolator(new android.view.animation.DecelerateInterpolator());
+        }
+    }
+    private void fillSessions(LinearLayout panel){
+        LinearLayout bar=row();pad(bar,16,14);expand(bar,text("Sessions",22,FG,true));bar.addView(iconButton(Icons.CLOSE,"Close",false,this::closeSessions));panel.addView(bar);
+        ScrollView sv=new ScrollView(this);LinearLayout form=column();pad(form,16,4);sv.addView(form);panel.addView(sv,new LinearLayout.LayoutParams(-1,0,1));
         Store.Profile active=store.activeProfile();
         if(active==null){form.addView(text("Add a profile first.",14,MUTED,false));return;}
-        form.addView(text(active.name,24,FG,true));space(form,5);
-        form.addView(text("All sessions are saved. A resumed session uses the profile's current settings.",14,MUTED,false));space(form,16);
+        form.addView(text(active.name,16,FG,true));space(form,3);
+        form.addView(text("A resumed session uses the profile's current settings.",12,MUTED,false));space(form,12);
         form.addView(button("New session",true,()->{
             if(deleting){toast("Wait for the deletion to finish");return;}
             newSessionSelected=true;currentSessionPath="";
             SessionRuntime next=sessions.openNew(active.id);setRuntime(next);
             if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
-            showChat();
-        }));space(form,16);
+            sessionsOpen=false;showChat();
+        }));space(form,14);
         List<SessionIndex.Session> savedSessions=indexFor(active).scan(sessionDir(active));
         if(savedSessions.isEmpty()){form.addView(text("No saved sessions yet.",14,MUTED,false));space(form,10);return;}
         for(SessionIndex.Session session:savedSessions){
             boolean current=runtime!=null&&runtime.sessionPath!=null&&session.file.getPath().equals(runtime.sessionPath);
-            LinearLayout r=column();pad(r,14,11);r.setBackground(shape(PANEL,LINE,10));
-            r.addView(text(session.displayTitle(),15,FG,true));space(r,3);
-            r.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));space(r,8);
-            LinearLayout actions=row();
-            actions.addView(button("Open",false,()->{
+            // The whole card opens the session; deleting is the small cross beside it.
+            LinearLayout r=row();pad(r,12,10);r.setBackground(shape(current?SUB:PANEL,LINE,10));
+            LinearLayout names=column();
+            TextView title=text(session.displayTitle(),14,FG,true);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            names.addView(title);space(names,3);
+            names.addView(text(date(session.lastUsed)+(current?" · Open now":""),12,current?GREEN:MUTED,false));
+            expand(r,names);
+            marginLeft(r,iconButton(Icons.TRASH,"Delete session",false,()->deleteSession(active,session,current)),8);
+            r.setClickable(true);r.setOnClickListener(v->{
                 if(deleting){toast("Wait for the deletion to finish");return;}
+                if(current){closeSessions();return;}
                 newSessionSelected=false;currentSessionPath=session.file.getPath();
                 SessionRuntime next=sessions.openExisting(active.id,currentSessionPath);setRuntime(next);
                 if(next==null)state=activeKeyUnavailable()?KEY_WARNING:"Not configured";
-                showChat();
-            }));
-            marginLeft(actions,button("Delete",false,()->deleteSession(active,session,current)),6);
-            r.addView(actions);
+                sessionsOpen=false;showChat();
+            });
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(8);form.addView(r,lp);
         }
     }
@@ -1450,12 +1493,12 @@ public class MainActivity extends Activity {
                     deleting=false;
                     alert("Delete error",ex.getMessage());
                     if(current){currentSessionPath="";newSessionSelected=true;openCurrentSelection();}
-                    showSessions();
+                    refreshSessions();
                     return;
                 }
                 if(current){currentSessionPath="";newSessionSelected=true;openCurrentSelection();}
                 deleting=false;
-                showSessions();
+                refreshSessions();
             });
         });
     }
@@ -1864,7 +1907,7 @@ public class MainActivity extends Activity {
         else voice.openBar();
     }
     private void showVoiceFull(){
-        settingsUi.left();settings=false;base();redraw=this::showVoiceFull;
+        sessionsOpen=false;settingsUi.left();settings=false;base();redraw=this::showVoiceFull;
         if(voice!=null)voice.attachFull(root);
         sessions.setLooking(runtime);
         syncConfirmationUi();syncAskUi();
@@ -2077,6 +2120,7 @@ public class MainActivity extends Activity {
             else denyCurrent();
             return;
         }
+        if(!settings&&sessionsOpen){closeSessions();return;}
         if(settings)settingsUi.back();else super.onBackPressed();
     }
     @Override protected void onDestroy(){
