@@ -151,6 +151,11 @@ public class SettingsTest {
         check(targets(SettingsSearch.search(index, "tiny-model")).contains("profile:" + profile.id + "/model"), "a value");
         equal("provider:" + provider.id, targets(SettingsSearch.search(index, "home box")).get(0), "title matches come first");
         check(targets(SettingsSearch.search(index, "routing")).contains("category:routing"), "a category");
+        check(targets(SettingsSearch.search(index, "recognition engine")).contains("category:voice"), "recognition engine is searchable");
+        check(targets(SettingsSearch.search(index, "sherpa")).contains("category:voice"), "sherpa model is searchable");
+        store.setRecognitionEngine(Store.RECOGNITION_SHERPA);
+        List<SettingsSearch.Entry> sherpaIndex = SettingsSearch.index(store, facts);
+        equal("sherpa-onnx", SettingsSearch.search(sherpaIndex, "recognition engine").get(0).value, "recognition engine status follows the store");
         check(SettingsSearch.search(index, "  ").isEmpty(), "no query, no results");
         for (String secret : new String[]{"sk-secret", "prompt-text", "rule-argument", "header-token"})
             check(SettingsSearch.search(index, secret).isEmpty(), "not searchable: " + secret);

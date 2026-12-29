@@ -215,12 +215,19 @@ public class VoiceTest {
         store.updateProfile(profile.id, "Work", "", provider.id, "m", "medium",
             Voice.MODE_VOICE, "en-us-x-tpf-local", "en-GB");
         store.setSpeechEngine("com.google.android.tts");
+        store.setRecognitionEngine(Store.RECOGNITION_SHERPA);
         Store reloaded = Store.load(bytes, new Secrets(), null);
         Store.Profile saved = reloaded.findProfile(profile.id);
         equal(Voice.MODE_VOICE, saved.voiceMode, "voice mode reloads");
         equal("en-us-x-tpf-local", saved.voiceName, "voice name reloads");
         equal("en-GB", saved.voiceLanguage, "language reloads");
         equal("com.google.android.tts", reloaded.speechEngine, "speech engine reloads");
+        equal(Store.RECOGNITION_SHERPA, reloaded.recognitionEngine, "recognition engine reloads");
+        equal(Store.RECOGNITION_ANDROID, Store.load(new Bytes(), new Secrets(), null).recognitionEngine, "recognition defaults to Android");
+        bytes.map.put("recognition_engine", "unknown");
+        equal(Store.RECOGNITION_ANDROID, Store.load(bytes, new Secrets(), null).recognitionEngine, "unknown stored recognition engine falls back to Android");
+        store.setRecognitionEngine("other");
+        equal(Store.RECOGNITION_ANDROID, store.recognitionEngine, "unknown recognition engine normalizes to Android");
 
         store.updateProfile(profile.id, "Renamed", "", provider.id, "m", "medium");
         equal(Voice.MODE_VOICE, store.findProfile(profile.id).voiceMode, "plain update keeps voice mode");

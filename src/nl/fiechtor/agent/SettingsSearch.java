@@ -113,6 +113,8 @@ final class SettingsSearch {
             out.add(new Entry(w.phrase, "Wake word" + (p == null ? "" : " · " + p.name), "wake:" + w.id));
         }
         out.add(new Entry("Speech engine", store.speechEngine.isEmpty() ? "System default" : store.speechEngine, "category:voice"));
+        out.add(new Entry("Recognition engine", Store.RECOGNITION_SHERPA.equals(store.recognitionEngine) ? "sherpa-onnx" : "Android on-device", "category:voice"));
+        out.add(new Entry("sherpa-onnx speech model", SherpaModel.sizeText() + " · English", "category:voice"));
         out.add(new Entry("Voice screen", Store.VOICE_WAVES.equals(store.voiceStyle) ? "Waves" : Store.VOICE_HYBRID.equals(store.voiceStyle) ? "Hybrid" : "Hologram", "category:voice"));
         out.add(new Entry("Answering profile", "The phone's default assistant", "category:voice"));
         out.add(new Entry("Listening conditions & permissions", "Microphone, Bluetooth, Wi-Fi, charging", "wake:listening"));
