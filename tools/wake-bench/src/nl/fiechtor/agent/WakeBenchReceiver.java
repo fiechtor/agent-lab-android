@@ -1080,18 +1080,26 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         String wavName = job.getString("wav");
         File wavFile = new File(benchDir(app), wavName);
         short[] pcm = readWav(wavFile);
+        long factoryStarted = android.os.SystemClock.elapsedRealtime();
         WakeSpeech.Factory speech = SpeechInputs.handover(app, Store.RECOGNITION_SHERPA);
+        out.put("factoryMs", android.os.SystemClock.elapsedRealtime() - factoryStarted);
         out.put("available", speech.available());
         out.put("reason", speech.unavailableReason());
         out.put("modelInstalled", SherpaModelManager.installed(app));
         out.put("summary", SherpaModelManager.summary(app));
         out.put("samples", pcm.length);
-        if (!speech.available()) return out;
+        long waitMs = job.optLong("waitMs", 0);
+        if (waitMs > 0) Thread.sleep(waitMs);
+        if (!speech.available()) {
+            out.put("loadMs", speech instanceof SherpaHandoverSpeech ? ((SherpaHandoverSpeech) speech).loadMs() : -1);
+            return out;
+        }
         final CountDownLatch done = new CountDownLatch(1);
         final JSONArray partials = new JSONArray();
         final AtomicReference<String> result = new AtomicReference<>();
         final AtomicReference<String> error = new AtomicReference<>();
         final boolean[] ended = {false};
+        long startAt = android.os.SystemClock.elapsedRealtime();
         WakeSpeech.Session session = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
             public void onPartial(String text) { partials.put(text); }
             public void onResult(String text) { result.set(text); done.countDown(); }
@@ -1099,12 +1107,18 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             public void onEndOfSpeech() { ended[0] = true; }
         });
         out.put("started", session != null);
+        out.put("startMs", android.os.SystemClock.elapsedRealtime() - startAt);
         if (session == null) return out;
         long started = android.os.SystemClock.elapsedRealtime();
-        session.feed(pcm, 0, pcm.length);
+        int chunk = Math.max(1, job.optInt("chunk", 512));
+        for (int off = 0; off < pcm.length; off += chunk) {
+            int count = Math.min(chunk, pcm.length - off);
+            session.feed(pcm, off, count);
+        }
         session.finish();
         out.put("waited", done.await(30, TimeUnit.SECONDS));
         out.put("runMs", android.os.SystemClock.elapsedRealtime() - started);
+        out.put("loadMs", speech instanceof SherpaHandoverSpeech ? ((SherpaHandoverSpeech) speech).loadMs() : -1);
         session.cancel();
         out.put("result", nullable(result.get()));
         out.put("error", nullable(error.get()));
