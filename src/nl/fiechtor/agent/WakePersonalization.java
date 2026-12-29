@@ -44,7 +44,7 @@ final class WakePersonalization {
     }
 
     void recordTake(final String wakeWordId, final boolean positive) {
-        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder(app);
         synchronized (lock) {
             if (busy) return;
             busy = true; recorder = activeRecorder; message = "Listening — speak now…";
@@ -77,7 +77,7 @@ final class WakePersonalization {
     }
 
     void recordEval(final String wakeWordId, final boolean actualPositive, final String speaker) {
-        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder(app);
         synchronized (lock) {
             if (busy) return;
             busy = true; recorder = activeRecorder; lastResult = null; message = "Listening — speak now…";

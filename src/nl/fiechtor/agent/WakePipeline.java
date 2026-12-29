@@ -134,7 +134,10 @@ final class WakePipeline {
         if (profile == null || !profile.eligible()) return true;
         long start = System.nanoTime();
         try {
-            WakeTemplate template = WakeTemplate.fromPcm(recent);
+            // Compare speech with speech, as the takes were saved; silence or noise never matches.
+            short[] said = SpeechTake.trim(recent, CommandVoice.speechFrames(modelDir, recent));
+            if (said == null) return false;
+            WakeTemplate template = WakeTemplate.fromPcm(said);
             WakeVerifier.Decision decision = WakeVerifier.verify(template, profile.positives, profile.negatives, profile.threshold);
             if (!decision.accepted) {
                 // A one-breath command can begin before the KWS emits its phrase result, so the
@@ -202,7 +205,9 @@ final class WakePipeline {
 
     private int templateCandidate(short[] recent) {
         WakeTemplate candidate;
-        try { candidate = WakeTemplate.fromPcm(recent); }
+        short[] said = SpeechTake.trim(recent, CommandVoice.speechFrames(modelDir, recent));
+        if (said == null) return TEMPLATE_NONE;
+        try { candidate = WakeTemplate.fromPcm(said); }
         catch (IllegalArgumentException e) { return TEMPLATE_NONE; }
         int best = -1;
         float bestRatio = Float.MAX_VALUE;
