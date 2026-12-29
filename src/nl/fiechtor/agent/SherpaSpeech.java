@@ -25,7 +25,8 @@ final class SherpaSpeech {
         model.setTokens(new File(dir, "tokens.txt").getAbsolutePath());
         model.setNumThreads(1);
         model.setProvider("cpu");
-        model.setModelType("zipformer");
+        // Kroko-ASR models are zipformer2 (their metadata is "streaming zipformer2r").
+        model.setModelType("zipformer2");
         FeatureConfig features = new FeatureConfig();
         features.setSampleRate(AudioFeatures.SAMPLE_RATE);
         features.setFeatureDim(80);
