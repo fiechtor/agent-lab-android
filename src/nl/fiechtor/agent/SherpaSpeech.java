@@ -53,10 +53,13 @@ final class SherpaSpeech {
         return text(recognizer, stream);
     }
 
-    // The streaming model needs trailing silence (0.8 s, like the sherpa-onnx Java example)
-    // to emit the last words of the clip before the stream ends.
+    // Feed enough trailing silence for the model's last full chunk to decode the final words.
+    // Kroko's encoder has a 141-frame (1.41 s) chunk, larger than the 0.66-0.8 s padding in the
+    // generic sherpa-onnx examples, so use 1.6 s.
+    static final int TAIL_PADDING_MS = 1600;
+
     static String finish(OnlineRecognizer recognizer, OnlineStream stream) {
-        float[] padding = new float[AudioFeatures.SAMPLE_RATE * 800 / 1000];
+        float[] padding = new float[AudioFeatures.SAMPLE_RATE * TAIL_PADDING_MS / 1000];
         stream.acceptWaveform(padding, AudioFeatures.SAMPLE_RATE);
         while (recognizer.isReady(stream)) recognizer.decode(stream);
         stream.inputFinished();
