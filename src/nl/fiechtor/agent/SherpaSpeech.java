@@ -53,7 +53,12 @@ final class SherpaSpeech {
         return text(recognizer, stream);
     }
 
+    // The streaming model needs trailing silence (0.8 s, like the sherpa-onnx Java example)
+    // to emit the last words of the clip before the stream ends.
     static String finish(OnlineRecognizer recognizer, OnlineStream stream) {
+        float[] padding = new float[AudioFeatures.SAMPLE_RATE * 800 / 1000];
+        stream.acceptWaveform(padding, AudioFeatures.SAMPLE_RATE);
+        while (recognizer.isReady(stream)) recognizer.decode(stream);
         stream.inputFinished();
         while (recognizer.isReady(stream)) recognizer.decode(stream);
         return text(recognizer, stream);

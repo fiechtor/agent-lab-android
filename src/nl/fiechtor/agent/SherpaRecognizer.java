@@ -58,7 +58,7 @@ final class SherpaRecognizer implements VoiceIO.Input {
             return;
         }
         if (!SherpaModelManager.installed(app)) {
-            fail(gen, 9, "English speech is not downloaded. Download it in Settings → Voice & wake words.");
+            fail(gen, 9, SherpaModel.missingNotice());
             return;
         }
         Thread thread = new Thread(next, "agentlab-sherpa-asr");
@@ -206,9 +206,16 @@ final class SherpaRecognizer implements VoiceIO.Input {
                         post(() -> { if (isCurrent(gen)) listener.onPartial(partial); });
                     }
                     if (endpoint) {
-                        final String result = text;
-                        if (result.isEmpty()) error(6, "No speech heard.");
-                        else post(() -> { if (isCurrent(gen)) listener.onResult(result); });
+                        String result;
+                        try {
+                            result = SherpaSpeech.finish(rec, s);
+                        } catch (Throwable e) {
+                            if (!cancelled) error(9, "sherpa-onnx speech recognition failed.");
+                            return;
+                        }
+                        final String finalResult = result;
+                        if (finalResult.isEmpty()) error(6, "No speech heard.");
+                        else post(() -> { if (isCurrent(gen)) listener.onResult(finalResult); });
                         return;
                     }
                 }
