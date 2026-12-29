@@ -130,7 +130,7 @@ final class VoiceController {
         fullProfile = main.text(profileLabel(), 12, main.MUTED, false);
         titleCol.addView(fullProfile);
         main.expand(header, titleCol);
-        header.addView(main.button("Show chat", false, this::showChatView));
+        header.addView(main.iconButton(Icons.CHAT, "Show chat", false, this::showChatView));
         page.addView(header);
 
         LinearLayout body = main.column();
@@ -149,13 +149,17 @@ final class VoiceController {
         body.addView(scroller, capParams);
         page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout bottom = main.column();
+        LinearLayout bottom = main.row();
         main.pad(bottom, 20, 14);
-        fullMic = main.button(micLabel(), true, this::tapMic);
-        fullMic.setTextSize(17);
-        addFull(bottom, fullMic, 8);
         TextView exit = main.button("Exit voice", false, this::closeAndShowChat);
-        addFull(bottom, exit, 0);
+        fullMic = main.button(micLabel(), true, this::tapMic);
+        exit.setTextSize(17);
+        fullMic.setTextSize(17);
+        // Side by side at the same height, the main action under the thumb.
+        bottom.addView(exit, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(0, -1, 1);
+        micParams.leftMargin = main.dp(10);
+        bottom.addView(fullMic, micParams);
         page.addView(bottom);
         updateTexts();
     }
@@ -192,12 +196,6 @@ final class VoiceController {
             return state == VoiceTurns.State.THINKING ? main.MUTED : main.FG;
         }
     };
-
-    private void addFull(LinearLayout layout, View v, int bottom) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.bottomMargin = main.dp(bottom);
-        layout.addView(v, p);
-    }
 
     private String profileLabel() {
         Store.Profile p = host.currentProfile();
