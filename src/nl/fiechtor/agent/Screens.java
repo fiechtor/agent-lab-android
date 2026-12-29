@@ -26,7 +26,8 @@ final class Screens {
         } else {
             if (category != null) out.add("category:" + category);
             if (target.startsWith("wake:") && !target.equals("wake:listening") && !target.equals("wake:training")
-                    && !target.equals("wake:diagnostics") && !target.equals("wake:words")) out.add("wake:words");
+                    && !target.equals("wake:diagnostics") && !target.equals("wake:words")
+                    && !target.equals("wake:clips")) out.add("wake:words");
             if (target.startsWith("server:")) out.add("tools:mcp");
             if (target.startsWith("extension:")) out.add("tools:extensions");
             out.add(target);
