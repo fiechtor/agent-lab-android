@@ -117,10 +117,9 @@ final class VoiceController {
         if (container == null) return;
         container.removeAllViews();
         if (!active || view != VoiceTurns.View.FULL) return;
-        // The hologram or the waves lie behind the whole screen; everything else is drawn over them.
+        // The picked look lies behind the whole screen; everything else is drawn over them.
         FrameLayout layers = new FrameLayout(main);
-        layers.addView(Store.VOICE_WAVES.equals(main.store.voiceStyle) ? new WaveView(main, visual) : new HologramView(main, visual, Palette.night(main.getResources().getConfiguration())),
-            new FrameLayout.LayoutParams(-1, -1));
+        addVisual(layers);
         LinearLayout page = main.column();
         layers.addView(page, new FrameLayout.LayoutParams(-1, -1));
         container.addView(layers, new LinearLayout.LayoutParams(-1, -1));
@@ -159,6 +158,21 @@ final class VoiceController {
         addFull(bottom, exit, 0);
         page.addView(bottom);
         updateTexts();
+    }
+
+    private void addVisual(FrameLayout layers) {
+        boolean night = Palette.night(main.getResources().getConfiguration());
+        String style = main.store.voiceStyle;
+        FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(-1, -1);
+        if (Store.VOICE_WAVES.equals(style)) layers.addView(new WaveView(main, visual, 0.62f), all);
+        else if (Store.VOICE_HYBRID.equals(style)) {
+            // The ribbons run through the pool of the fountain, in its blue.
+            layers.addView(new WaveView(main, new HologramView.Source() {
+                @Override public float level() { return visual.level(); }
+                @Override public int tint() { return HologramView.blue(night); }
+            }, HologramView.FLOOR), all);
+            layers.addView(new HologramView(main, visual, night, false), all);
+        } else layers.addView(new HologramView(main, visual, night, true), all);
     }
 
     private final HologramView.Source visual = new HologramView.Source() {

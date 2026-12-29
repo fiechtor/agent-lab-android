@@ -18,14 +18,17 @@ final class WaveView extends View {
     private final float[][] sparks = new float[SPARKS][4];
     private final float[] top = new float[POINTS + 1], bottom = new float[POINTS + 1];
     private final float density;
+    // Where the ribbons run, as a share of the height.
+    private final float middle;
     private LinearGradient fade, glow;
     private int shaded, tint, width, height;
     private float level, phase;
     private long last;
 
-    WaveView(Context context, HologramView.Source source) {
+    WaveView(Context context, HologramView.Source source, float middle) {
         super(context);
         this.source = source;
+        this.middle = middle;
         density = context.getResources().getDisplayMetrics().density;
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(density);
@@ -74,7 +77,7 @@ final class WaveView extends View {
         }
         canvas.drawRect(0, 0, w, h, back);
 
-        float centre = h * 0.62f;
+        float centre = h * middle;
         float swing = h * (0.035f + 0.13f * level);
         for (int r = 0; r < RIBBONS; r++) {
             float offset = r * 1.35f, depth = 1f - r * 0.13f;

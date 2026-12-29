@@ -13,10 +13,17 @@ final class HologramView extends View {
     // Asked once a frame for how loud it is now (0..1) and the colour of the state.
     interface Source { float level(); int tint(); }
 
+    // Where the pool lies, as a share of the height.
+    static final float FLOOR = 0.70f;
+    // The blue of the light, on a dark and on a light screen.
+    static int blue(boolean night) { return night ? 0xff4f9dff : 0xff1f5fbf; }
+
     private static final int STREAKS = 150, RINGS = 5, POINTS = 72;
     private final Source source;
     // Light adds up on a dark screen; on a light one it is drawn as ink.
     private final boolean night;
+    // Whether to draw the arcs of the room behind.
+    private final boolean arcs;
     private final int body, core;
     private final Paint soft = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG),
         line = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -30,11 +37,12 @@ final class HologramView extends View {
     private float level, phase;
     private long last;
 
-    HologramView(Context context, Source source, boolean night) {
+    HologramView(Context context, Source source, boolean night, boolean arcs) {
         super(context);
         this.source = source;
         this.night = night;
-        body = night ? 0xff4f9dff : 0xff1f5fbf;
+        this.arcs = arcs;
+        body = blue(night);
         core = night ? 0xffcfe8ff : 0xff0d3f94;
         density = context.getResources().getDisplayMetrics().density;
         line.setStyle(Paint.Style.STROKE);
@@ -105,9 +113,9 @@ final class HologramView extends View {
         level += (target - level) * Math.min(1f, dt * (target > level ? 16f : 5f));
         if (moving) phase += dt * (1f + 2.2f * level);
 
-        float cx = w / 2f, floor = h * 0.70f, radius = w * 0.47f, tall = h * 0.48f;
+        float cx = w / 2f, floor = h * FLOOR, radius = w * 0.47f, tall = h * 0.48f;
 
-        room(canvas, w, h);
+        if (arcs) room(canvas, w, h);
 
         // The haze the fountain stands in.
         draw(canvas, blob, cx, floor - tall * (0.35f + 0.7f * level), w * 0.8f, floor + tall * 0.2f, body, 0.30f + 0.25f * level);

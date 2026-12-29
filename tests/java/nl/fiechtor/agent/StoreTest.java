@@ -1168,6 +1168,10 @@ public class StoreTest {
         equal(Store.VOICE_HOLOGRAM, reloaded.voiceStyle, "the voice screen is a hologram by default");
         reloaded.setVoiceStyle(Store.VOICE_WAVES);
         equal(Store.VOICE_WAVES, Store.load(bytes, secrets, null).voiceStyle, "the voice screen style survives reload");
+        reloaded.setVoiceStyle(Store.VOICE_HYBRID);
+        equal(Store.VOICE_HYBRID, Store.load(bytes, secrets, null).voiceStyle, "the hybrid look survives reload");
+        reloaded.setVoiceStyle("unknown");
+        equal(Store.VOICE_HOLOGRAM, reloaded.voiceStyle, "an unknown style falls back to the hologram");
     }
 
     static void engineToolFlags() {
