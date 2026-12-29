@@ -33,9 +33,68 @@ final class WakeClips {
         if (!flag.isFile() && !flag.createNewFile()) throw new IOException("Cannot turn on saving");
     }
 
-    static String labelText(String label) {
-        return ME.equals(label) ? "Me saying it" : OTHER.equals(label) ? "Someone else saying it"
-            : NO.equals(label) ? "Not the wake word" : "Not labelled";
+    // What a clip can be labelled as; wake tells training whether the wake word is in it.
+    static final class Label {
+        final String id, name;
+        final boolean wake;
+        Label(String id, String name, boolean wake) { this.id = id; this.name = name; this.wake = wake; }
+    }
+
+    // The built-in labels, then the owner's own.
+    List<Label> labels() {
+        ArrayList<Label> out = new ArrayList<>();
+        out.add(new Label(ME, "Me saying it", true));
+        out.add(new Label(OTHER, "Someone else saying it", true));
+        out.add(new Label(NO, "Not the wake word", false));
+        out.addAll(custom());
+        return out;
+    }
+
+    List<Label> custom() {
+        ArrayList<Label> out = new ArrayList<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(new File(dir, "labels")), "UTF-8"))) {
+            for (String line; (line = in.readLine()) != null; ) {
+                String[] parts = line.split("\t");
+                if (parts.length == 3) out.add(new Label(parts[0], parts[2], "yes".equals(parts[1])));
+            }
+        } catch (IOException ignored) {}
+        return out;
+    }
+
+    // Returns why the label cannot be added, or null once it is.
+    String addLabel(String name, boolean wake, long time) throws IOException {
+        String clean = name == null ? "" : name.replaceAll("\\s+", " ").trim();
+        if (clean.isEmpty()) return "Give the label a name.";
+        if (clean.length() > 40) return "Keep the name under 40 characters.";
+        synchronized (LOCK) {
+            for (Label label : labels()) if (label.name.equalsIgnoreCase(clean)) return "That label already exists.";
+            List<Label> all = custom();
+            all.add(new Label("c" + time, clean, wake));
+            writeLabels(new File(dir, "labels"), all);
+            return null;
+        }
+    }
+
+    // Clips with a removed label count as unlabelled again.
+    void removeLabel(String id) throws IOException {
+        synchronized (LOCK) {
+            List<Label> kept = new ArrayList<>();
+            for (Label label : custom()) if (!label.id.equals(id)) kept.add(label);
+            writeLabels(new File(dir, "labels"), kept);
+            for (Clip clip : list()) if (clip.label.equals(id)) label(clip, UNLABELLED);
+        }
+    }
+
+    private void writeLabels(File file, List<Label> labels) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create the clip folder");
+        try (Writer out = new OutputStreamWriter(new FileOutputStream(file), "UTF-8")) {
+            for (Label label : labels) out.write(label.id + "\t" + (label.wake ? "yes" : "no") + "\t" + label.name + "\n");
+        }
+    }
+
+    String labelText(String id) {
+        for (Label label : labels()) if (label.id.equals(id)) return label.name;
+        return "Not labelled";
     }
 
     // Newest first.
@@ -102,6 +161,8 @@ final class WakeClips {
                 }
                 count++;
             }
+            // What each label in the file names stands for.
+            writeLabels(new File(to, "labels.tsv"), labels());
             return count;
         }
     }

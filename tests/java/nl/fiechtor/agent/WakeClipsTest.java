@@ -35,8 +35,16 @@ public class WakeClipsTest {
         check(list.size() == WakeClips.MAX_CLIPS, "capped");
         check(list.get(list.size() - 1).label.equals(WakeClips.ME), "labelled clips outlive unlabelled ones");
 
+        check(clips.addLabel("  TV\t", false, 9000) == null, "own label added");
+        check(clips.addLabel("tv", true, 9001) != null && clips.addLabel(" ", true, 9002) != null, "duplicate and blank refused");
+        check(clips.labels().size() == 4 && !clips.labels().get(3).wake && clips.labelText("c9000").equals("TV"), "label kept");
+        clips.label(clips.list().get(0), "c9000");
+        check(clips.list().get(0).label.equals("c9000"), "a clip takes it");
+        clips.removeLabel("c9000");
+        check(clips.list().get(0).label.equals(WakeClips.UNLABELLED) && clips.labels().size() == 3, "removing unlabels its clips");
+
         File out = new File(root, "export");
-        check(clips.export(out) == WakeClips.MAX_CLIPS && out.list().length == WakeClips.MAX_CLIPS, "exported");
+        check(clips.export(out) == WakeClips.MAX_CLIPS && out.list().length == WakeClips.MAX_CLIPS + 1, "exported with the label names");
         clips.delete(clips.list().get(0));
         check(clips.list().size() == WakeClips.MAX_CLIPS - 1, "deleted one");
         clips.deleteAll();

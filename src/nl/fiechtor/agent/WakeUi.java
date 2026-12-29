@@ -1140,11 +1140,48 @@ final class WakeUi {
     }
 
     private void labelClip(final WakeClips clips, final WakeClips.Clip clip) {
-        final String[] labels = {WakeClips.ME, WakeClips.OTHER, WakeClips.NO};
-        final String[] names = new String[labels.length];
-        for (int i = 0; i < labels.length; i++) names[i] = WakeClips.labelText(labels[i]);
+        final List<WakeClips.Label> labels = clips.labels();
+        final String[] names = new String[labels.size() + 1];
+        for (int i = 0; i < labels.size(); i++) names[i] = labels.get(i).name;
+        names[labels.size()] = "New label…";
         app.sheet(new android.app.AlertDialog.Builder(app).setTitle("What is in this clip?")
-            .setItems(names, (dialog, which) -> { stopClip(); clips.label(clip, labels[which]); ui().refresh(); }));
+            .setItems(names, (dialog, which) -> {
+                stopClip();
+                if (which == labels.size()) newLabel(clips, clip);
+                else { clips.label(clip, labels.get(which).id); ui().refresh(); }
+            }));
+    }
+
+    private void newLabel(final WakeClips clips, final WakeClips.Clip clip) {
+        final android.widget.EditText name = new android.widget.EditText(app);
+        name.setHint("Name, for example TV");
+        name.setSingleLine(true);
+        app.sheet(new android.app.AlertDialog.Builder(app).setTitle("New label: is the wake word said?").setView(name)
+            .setPositiveButton("Wake word said", (d, w) -> addLabel(clips, clip, name.getText().toString(), true))
+            .setNegativeButton("Not said", (d, w) -> addLabel(clips, clip, name.getText().toString(), false))
+            .setNeutralButton("Cancel", null));
+    }
+
+    private void addLabel(WakeClips clips, WakeClips.Clip clip, String name, boolean wake) {
+        try {
+            long now = System.currentTimeMillis();
+            String error = clips.addLabel(name, wake, now);
+            if (error != null) { app.toast(error); return; }
+            clips.label(clip, "c" + now);
+        } catch (java.io.IOException e) { app.toast("Could not save the label."); }
+        ui().refresh();
+    }
+
+    private void removeLabels(final WakeClips clips) {
+        final List<WakeClips.Label> labels = clips.custom();
+        final String[] names = new String[labels.size()];
+        for (int i = 0; i < names.length; i++) names[i] = labels.get(i).name;
+        app.sheet(new android.app.AlertDialog.Builder(app).setTitle("Remove which label?")
+            .setItems(names, (dialog, which) -> {
+                try { clips.removeLabel(labels.get(which).id); }
+                catch (java.io.IOException e) { app.toast("Could not remove the label."); }
+                ui().refresh();
+            }));
     }
 
     private void clips(LinearLayout form) {
@@ -1173,6 +1210,7 @@ final class WakeUi {
                 app.runOnUiThread(() -> app.toast(notice));
             }, "wake-clip-export").start();
         });
+        if (!clips.custom().isEmpty()) ui().button(form, "Remove a label", () -> removeLabels(clips));
         ui().danger(form, "Delete all clips", () -> app.confirm("Delete all clips?",
             list.size() + " recordings are removed. Exported copies stay.", () -> { stopClip(); clips.deleteAll(); ui().refresh(); }));
         final java.text.DateFormat when = new java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.US);
@@ -1181,7 +1219,7 @@ final class WakeUi {
                 + (WakeClips.MISSED.equals(clip.origin) ? " · missed" : " · woke"));
             LinearLayout row = app.row();
             row.addView(app.button("Play", false, () -> playClip(clip.file)));
-            app.marginLeft(row, app.button(WakeClips.labelText(clip.label), false, () -> labelClip(clips, clip)), 6);
+            app.marginLeft(row, app.button(clips.labelText(clip.label), false, () -> labelClip(clips, clip)), 6);
             app.marginLeft(row, app.button("Delete", false, () -> { stopClip(); clips.delete(clip); ui().refresh(); }), 6);
             ui().add(form, row);
         }
