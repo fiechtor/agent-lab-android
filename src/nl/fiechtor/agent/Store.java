@@ -56,8 +56,22 @@ final class Store {
         boolean needsSignIn() { return isOAuth() && !hasLogin(); }
         // Custom endpoints are told apart by their URL wherever a provider is named.
         String label() {
-            if (custom()) return base == null || base.isEmpty() ? CUSTOM : CUSTOM + " · " + base;
+            if (custom()) {
+                if (named()) return name;
+                String host = host();
+                return host.isEmpty() ? CUSTOM : host;
+            }
             return name == null || name.isEmpty() ? id : name;
+        }
+        // A custom provider without a name is stored as "Custom" and shown by its host.
+        boolean named() { return name != null && !name.isEmpty() && !(custom() && CUSTOM.equals(name)); }
+        String host() {
+            if (base == null || base.isEmpty()) return "";
+            try {
+                java.net.URI uri = new java.net.URI(base);
+                if (uri.getHost() != null) return uri.getPort() < 0 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
+            } catch (java.net.URISyntaxException ignored) {}
+            return base;
         }
         String decisionBase() { return custom() ? base : ModelCatalog.decisionBase(engineId()); }
         String decisionBaseFor(String accessToken) {
@@ -970,11 +984,23 @@ final class Store {
         return addBuiltInProvider(engineId, name, "", key, fields);
     }
 
-    synchronized Provider addCustomProvider(String base, String key) throws Exception {
+    Provider addCustomProvider(String base, String key) throws Exception { return addCustomProvider("", base, key); }
+
+    // An empty name is allowed: the provider is then shown by its host.
+    static String checkCustomName(String name) {
+        String n = name == null ? "" : name.trim();
+        if (n.length() > 60) throw new IllegalArgumentException("Use a name of 60 characters or fewer.");
+        for (int i = 0; i < n.length(); i++)
+            if (Character.isISOControl(n.charAt(i))) throw new IllegalArgumentException("Use one line for the name.");
+        return n.isEmpty() ? Provider.CUSTOM : n;
+    }
+
+    synchronized Provider addCustomProvider(String name, String base, String key) throws Exception {
+        String n = checkCustomName(name);
         String b = normalizeBase(base);
         String k = cleanKey(key);
         Provider provider = new Provider(UUID.randomUUID().toString(), Provider.CUSTOM, b, k);
-        provider.name = Provider.CUSTOM;
+        provider.name = n;
         provider.keyError = false;
         provider.authType = Provider.API_KEY;
         Write w = new Write();
@@ -1000,7 +1026,7 @@ final class Store {
         Provider staged;
         if (existing.custom()) {
             staged = new Provider(id, Provider.CUSTOM, normalizeBase(base), cleanKey(key));
-            staged.name = Provider.CUSTOM;
+            staged.name = name == null ? existing.name : checkCustomName(name);
         } else {
             String k = cleanKey(key);
             if (k.isEmpty()) throw new IllegalArgumentException("Enter an API key.");
@@ -1034,7 +1060,7 @@ final class Store {
     synchronized void updateProvider(String id, String preset, String base, String key) throws Exception {
         Provider existing = findProvider(id);
         if (existing == null) throw new IllegalArgumentException("Provider not found.");
-        if (existing.custom()) updateProvider(id, Provider.CUSTOM, base, key, Collections.<String,String>emptyMap());
+        if (existing.custom()) updateProvider(id, existing.name, base, key, Collections.<String,String>emptyMap());
         else updateProvider(id, existing.name, base == null || base.trim().isEmpty() ? existing.base : base, key, existing.fields);
     }
 
@@ -1344,6 +1370,8 @@ final class Store {
         for (Rule r : profile.rules) if (tool.equals(r.tool)) out.add(r);
         return out;
     }
+    // Rules only work while their tool is on Ask. On Allow or Off they are kept but frozen.
+    static boolean rulesFrozen(String level) { return !GRANT_ASK.equals(level); }
     void setGrant(String profileId, String tool, String level) {
         if (tool == null || tool.isEmpty()) throw new IllegalArgumentException("Tool not found.");
         if (Builder.isTool(tool)) throw new IllegalArgumentException("The Builder's own tools cannot be changed.");
@@ -1352,17 +1380,11 @@ final class Store {
         String nextLevel = normalizeGrantLevel(level);
         LinkedHashMap<String,String> next = new LinkedHashMap<>(profile.grants);
         if (nextLevel == null) next.remove(tool); else next.put(tool, nextLevel);
-        ArrayList<Rule> kept = new ArrayList<>(profile.rules);
-        if (nextLevel == null || !GRANT_ASK.equals(nextLevel)) kept.removeIf(r -> tool.equals(r.tool));
-        boolean grantsChanged = !next.equals(profile.grants);
-        boolean rulesChanged = kept.size() != profile.rules.size();
-        if (!grantsChanged && !rulesChanged) return;
+        if (next.equals(profile.grants)) return;
         Write w = new Write();
-        if (grantsChanged) w.put(grantsKey(profile.id), encodeGrants(next));
-        if (rulesChanged) w.put(rulesKey(profile.id), encodeRules(kept));
+        w.put(grantsKey(profile.id), encodeGrants(next));
         w.commit(bytes);
-        if (grantsChanged) { profile.grants.clear(); profile.grants.putAll(next); }
-        if (rulesChanged) { profile.rules.clear(); profile.rules.addAll(kept); }
+        profile.grants.clear(); profile.grants.putAll(next);
     }
     void setGrants(String profileId, Map<String,String> levels) {
         Profile profile = findProfile(profileId);
@@ -1375,7 +1397,6 @@ final class Store {
             if (Builder.isTool(e.getKey())) throw new IllegalArgumentException("The Builder's own tools cannot be changed.");
             String level = normalizeGrantLevel(e.getValue());
             if (level == null) next.remove(e.getKey()); else next.put(e.getKey(), level);
-            if (level == null || !GRANT_ASK.equals(level)) kept.removeIf(r -> e.getKey().equals(r.tool));
         }
         Set<String> valid = mcpToolNames(profile);
         next.keySet().removeIf(t -> t.startsWith(McpServers.PREFIX) && !valid.contains(t));
@@ -1417,11 +1438,15 @@ final class Store {
         return rule;
     }
     void deleteRule(String profileId, Rule rule) {
-        if (rule == null) return;
+        if (rule != null) deleteRules(profileId, Collections.singletonList(rule));
+    }
+    // Matches by value, so rules picked before a reload are still found.
+    void deleteRules(String profileId, Collection<Rule> rules) {
         Profile profile = findProfile(profileId);
         if (profile == null) throw new IllegalArgumentException("Profile not found.");
         ArrayList<Rule> next = new ArrayList<>(profile.rules);
-        if (!next.remove(rule)) return;
+        next.removeIf(r -> { for (Rule gone : rules) if (r.tool.equals(gone.tool) && r.args.equals(gone.args)) return true; return false; });
+        if (next.size() == profile.rules.size()) return;
         Write w = new Write();
         w.put(rulesKey(profile.id), encodeRules(next));
         w.commit(bytes);
@@ -2369,7 +2394,7 @@ final class Store {
         return names;
     }
 
-    private void checkFreeName(String name, String exceptId) {
+    void checkFreeName(String name, String exceptId) {
         for (McpServers.Server s : mcpServers)
             if (!s.id.equals(exceptId) && McpServers.normalName(s.name).equalsIgnoreCase(McpServers.normalName(name)))
                 throw new IllegalArgumentException("There is already a server called " + s.name + ".");

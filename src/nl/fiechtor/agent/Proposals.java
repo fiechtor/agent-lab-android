@@ -793,6 +793,10 @@ final class Proposals {
                 return "Shell access is fully trusted and can reach the provider key, all app data and the network.";
             if (Store.GRANT_ALLOW.equals(c.level))
                 return "Lets " + c.tool + " run without asking.";
+            Store.Profile profile = store.findProfile(c.profile);
+            if (Store.GRANT_ASK.equals(c.level) && Store.rulesFrozen(store.grantFor(profile, c.tool))
+                && !store.rulesFor(profile, c.tool).isEmpty())
+                return "Its saved rules work again: matching calls run without asking.";
             return null;
         }
         if (ADD_RULE.equals(c.type)) return "Matching calls run without asking.";

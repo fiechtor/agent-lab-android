@@ -745,8 +745,23 @@ public class StoreTest {
         Store.Provider custom = reloaded.addCustomProvider("https://example.com/v1", "k");
         Store.Provider custom2 = reloaded.addCustomProvider("https://other.example.com/v1", "k2");
         check(custom.id.equals(custom2.id) == false, "custom provider ids differ");
-        check(!custom.label().equals(custom2.label()), "two custom providers have distinct labels with their URLs");
-        check(custom.label().contains("example.com"), "custom label carries its URL");
+        check(!custom.label().equals(custom2.label()), "two unnamed custom providers are told apart by host");
+        equal("example.com", custom.label(), "an unnamed custom provider shows its host");
+        equal("localhost:8080", reloaded.addCustomProvider("https://localhost:8080/v1", "").label(), "the host keeps its port");
+        Store.Provider named = reloaded.addCustomProvider("  Home server ", "https://home.example.com/v1", "k3");
+        equal("Home server", named.label(), "a named custom provider shows its name");
+        reloaded.updateProvider(named.id, null, "https://home.example.com/v2", "k3", null);
+        equal("Home server", named.label(), "no name given keeps the name");
+        reloaded.updateProvider(custom.id, "Office", custom.base, "k", null);
+        Store named2 = Store.load(bytes, secrets, null);
+        equal("Home server", named2.findProvider(named.id).label(), "the name reloads");
+        equal("Office", named2.findProvider(custom.id).label(), "an existing custom provider can be named");
+        reloaded.updateProvider(custom.id, "", custom.base, "k", null);
+        equal("example.com", Store.load(bytes, secrets, null).findProvider(custom.id).label(), "clearing the name shows the host again");
+        boolean badName = false;
+        try { reloaded.updateProvider(custom.id, "a\nb", custom.base, "k", null); }
+        catch (IllegalArgumentException expected) { badName = true; }
+        check(badName, "a name with a line break is rejected");
     }
 
     static void keyEditSafety() throws Exception {
@@ -1088,10 +1103,20 @@ public class StoreTest {
 
         before = bytes.commits;
         store.setGrant(profile.id, "write", "allow");
-        equal(before + 1, bytes.commits, "switching Ask to Allow drops rules in one commit");
-        check(store.rulesFor(profile, "write").isEmpty(), "rules dropped when grant no longer Ask");
+        equal(before + 1, bytes.commits, "switching Ask to Allow is one commit");
+        equal(2, store.rulesFor(profile, "write").size(), "rules are kept on Allow");
+        store.setGrant(profile.id, "write", "off");
+        equal(2, Store.load(bytes, secrets, null).findProfile(profile.id).rules.size(), "rules are kept on Off");
+        equal(Grants.BLOCK, Grants.check(profile, "write", matching, null).action, "a frozen rule does not allow a tool that is off");
+        LinkedHashMap<String,String> levels = new LinkedHashMap<>();
+        levels.put("write", "allow");
+        store.setGrants(profile.id, levels);
+        equal(2, store.rulesFor(profile, "write").size(), "setting several grants keeps rules too");
         store.setGrant(profile.id, "write", "ask");
-        Store.Rule second = store.addRule(profile.id, "write", pathRule);
+        equal(Grants.ALLOW, Grants.check(profile, "write", matching, null).action, "the rule works again on Ask");
+        store.deleteRules(profile.id, Collections.singletonList(new Store.Rule("write", other)));
+        equal(1, store.rulesFor(profile, "write").size(), "a rule is deleted by its value");
+        Store.Rule second = store.rulesFor(profile, "write").get(0);
         before = bytes.commits;
         store.deleteRule(profile.id, second);
         equal(before + 1, bytes.commits, "deleting a rule is one commit");
@@ -1106,8 +1131,8 @@ public class StoreTest {
         check(Grants.ruleMatches(reloaded.rulesFor(again, "write").get(0), "write", matching), "reloaded rule still matches");
         before = bytes.commits;
         store.setGrant(profile.id, "write", "off");
-        equal(before + 1, bytes.commits, "turning grant off drops rules in one commit");
-        check(store.rulesFor(profile, "write").isEmpty(), "rules dropped when grant removed");
+        equal(before + 1, bytes.commits, "turning a grant off is one commit");
+        equal(1, store.rulesFor(profile, "write").size(), "rules stay when the grant is removed");
     }
 
     static void confirmTimeoutSetting() {

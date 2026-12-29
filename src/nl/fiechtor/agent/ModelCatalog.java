@@ -50,6 +50,12 @@ final class ModelCatalog {
         boolean canSignInWithKey() { return hasApiKey; }
     }
 
+    // An invalid extra field, so the form can open it.
+    static final class FieldException extends IllegalArgumentException {
+        final String key;
+        FieldException(String key, String message) { super(message); this.key = key; }
+    }
+
     static final class Field {
         final String key, label, hint;
         final boolean required;
@@ -217,7 +223,7 @@ final class ModelCatalog {
     static LinkedHashMap<String,String> normalizeFields(String providerId, Map<String,String> input) {
         LinkedHashMap<String,String> out = new LinkedHashMap<>();
         if (input == null) input = Collections.emptyMap();
-        for (Field field : fieldsFor(providerId)) {
+        for (Field field : fieldsFor(providerId)) try {
             String value = clean(input.get(field.key));
             if (value.isEmpty()) {
                 if (field.required) throw new IllegalArgumentException("Enter " + field.label + ".");
@@ -235,7 +241,7 @@ final class ModelCatalog {
                 }
             }
             out.put(field.key, value);
-        }
+        } catch (IllegalArgumentException ex) { throw new FieldException(field.key, ex.getMessage()); }
         return out;
     }
 

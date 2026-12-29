@@ -5,7 +5,7 @@ import android.view.View;
 import android.widget.*;
 import java.util.*;
 
-// The Routing section in Settings: the app-wide decision and extraction models and a Test action.
+// The Routing category in Settings: the app-wide decision and extraction models and a Test action.
 // A test calls the provider off the UI thread and reports only its outcome.
 final class RoutingUi {
     private final MainActivity app;
@@ -13,19 +13,61 @@ final class RoutingUi {
 
     RoutingUi(MainActivity app) { this.app = app; }
 
-    void settingsSection(LinearLayout form) {
-        form.addView(app.text("Routing", 19, app.WHITE, true));
-        app.space(form, 4);
-        form.addView(app.text("App-wide decision and extraction models on the provider's /decisions endpoint. Spoken commands use them when a profile turns routing on.",
-            13, app.MUTED, false));
-        app.space(form, 10);
-        homeAssistantCard(form);
-        app.space(form, 8);
-        modelCard(form, true);
-        app.space(form, 8);
-        modelCard(form, false);
-        app.space(form, 8);
+    private SettingsUi ui() { return app.settingsUi; }
+
+    void screen(LinearLayout form) {
+        ui().note(form, "Spoken commands can skip the LLM.",
+            "App-wide decision and extraction models on the provider's /decisions endpoint. Spoken commands use them when a profile turns routing on.");
+        SettingsDraft.Part part = ui().draft().part("routing", "");
+        String ha = part.sync("ha", app.store.homeAssistantServerId);
+        // A server picked here and then deleted is no longer picked.
+        if (!ha.isEmpty() && app.store.findServer(ha) == null) part.reset("ha");
+        part.sync("decisionProvider", app.store.decisionProviderId);
+        part.sync("decisionModel", app.store.decisionModel);
+        part.sync("extractionProvider", app.store.extractionProviderId);
+        part.sync("extractionModel", app.store.extractionModel);
+        part.saver = new Saver();
+
+        ui().section(form, "Home Assistant");
+        String[] ids = new String[app.store.mcpServers.size() + 1], names = new String[ids.length];
+        ids[0] = "";
+        names[0] = "None";
+        for (int i = 1; i < ids.length; i++) {
+            ids[i] = app.store.mcpServers.get(i - 1).id;
+            names[i] = app.store.mcpServers.get(i - 1).name;
+        }
+        ui().choice(form, "Server", ids, names, part, "ha", null);
+        ui().note(form, "The MCP server that is Home Assistant.",
+            "A profile must also pick it and grant each tool a routed command uses; reading device names uses no grant.");
+        if (app.store.mcpServers.isEmpty()) ui().warn(form, "Add an MCP server first.", app.MUTED);
+
+        model(form, part, true);
+        model(form, part, false);
+        ui().section(form, "Timed commands");
         timedCard(form);
+    }
+
+    private final class Saver extends SettingsDraft.Saver {
+        @Override String screen(SettingsDraft.Part part) { return "category:routing"; }
+        @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
+            for (String kind : new String[]{"decision", "extraction"}) {
+                String model = part.get(kind + "Model").trim();
+                if (model.isEmpty()) continue;
+                try {
+                    Store.Provider p = app.store.findProvider(part.get(kind + "Provider"));
+                    if (p == null) throw new IllegalArgumentException("Choose a provider for the " + kind + " model.");
+                    if (!p.decisionAllowed()) throw new IllegalArgumentException("That provider cannot be used for decision models.");
+                    Store.checkModel(model);
+                } catch (Exception ex) { return new SettingsDraft.Problem(kind, ex.getMessage()); }
+            }
+            return null;
+        }
+        @Override SettingsDraft.Step save(SettingsDraft.Part part) {
+            app.store.setHomeAssistantServer(part.get("ha"));
+            app.store.setDecisionModel(part.get("decisionProvider"), part.get("decisionModel"));
+            app.store.setExtractionModel(part.get("extractionProvider"), part.get("extractionModel"));
+            return null;
+        }
     }
 
     private void timedCard(LinearLayout form) {
@@ -34,10 +76,8 @@ final class RoutingUi {
             ? new ArrayList<TimedCommands.Entry>() : app.sessions.timed.entries();
         entries.sort(Comparator.comparingLong(e -> e.dueAt));
         boolean exact = TimedAlarm.canScheduleExact(app);
-        form.addView(app.text("Timed commands", 15, app.WHITE, true));
-        app.space(form, 4);
-        form.addView(app.text("One-off delays and clock times for routed spoken commands. Alarms & reminders access is needed to schedule them.", 12, app.MUTED, false));
-        app.space(form, 8);
+        ui().note(form, "One-off delays and clock times.",
+            "One-off delays and clock times for routed spoken commands. Alarms & reminders access is needed to schedule them.");
         LinearLayout access = app.card();
         access.setClickable(false);
         access.addView(app.text("Alarms & reminders", 15, app.WHITE, true));
@@ -75,7 +115,7 @@ final class RoutingUi {
                 app.space(r, 8);
                 final String id = e.id;
                 r.addView(app.button("Cancel", false, () -> {
-                    if (app.sessions.cancelTimed(id)) app.showSettings();
+                    if (app.sessions.cancelTimed(id)) ui().refresh();
                     else app.toast("The command could not be cancelled");
                 }));
             }
@@ -85,114 +125,45 @@ final class RoutingUi {
         }
     }
 
-
-    private void homeAssistantCard(LinearLayout form) {
-        LinearLayout card = app.card();
-        card.setClickable(false);
-        card.addView(app.text("Home Assistant", 15, app.WHITE, true));
-        app.space(card, 4);
-        card.addView(app.text("The app-wide MCP server that is Home Assistant. A profile must also pick it and grant each tool a routed command uses; reading device names uses no grant.",
-            12, app.MUTED, false));
-        app.space(card, 8);
-        final McpServers.Server current = app.store.homeAssistantServer();
-        TextView pick = app.button("Server · " + (current == null ? "None" : current.name), false, this::pickHomeAssistant);
-        card.addView(pick);
-        if (app.store.mcpServers.isEmpty()) {
-            app.space(card, 4);
-            card.addView(app.text("Add an MCP server first.", 12, app.MUTED, false));
-        }
-        form.addView(card);
+    private static final class Result {
+        final String of, text;
+        final int color;
+        final boolean running;
+        Result(String of, String text, int color, boolean running) { this.of = of; this.text = text; this.color = color; this.running = running; }
     }
+    private final HashMap<String,Result> results = new HashMap<>();
 
-    private void pickHomeAssistant() {
-        if (app.store.mcpServers.isEmpty()) { app.toast("Add an MCP server first"); return; }
-        final List<McpServers.Server> list = new ArrayList<>(app.store.mcpServers);
-        String[] labels = new String[list.size() + 1];
-        labels[0] = "None";
-        int selected = 0;
-        for (int i = 0; i < list.size(); i++) {
-            McpServers.Server s = list.get(i);
-            labels[i + 1] = s.name + (s.id.equals(app.store.homeAssistantServerId) ? " · selected" : "");
-            if (s.id.equals(app.store.homeAssistantServerId)) selected = i + 1;
-        }
-        new AlertDialog.Builder(app).setTitle("Home Assistant server")
-            .setSingleChoiceItems(labels, selected, (d, which) -> {
-                d.dismiss();
-                try {
-                    app.store.setHomeAssistantServer(which == 0 ? "" : list.get(which - 1).id);
-                } catch (Exception ex) {
-                    app.alert("Routing error", ex.getMessage());
-                    return;
-                }
-                app.showSettings();
-            })
-            .setNegativeButton("Cancel", null).show();
-    }
-
-    private void modelCard(LinearLayout form, final boolean decision) {
+    private void model(LinearLayout form, SettingsDraft.Part part, final boolean decision) {
         String title = decision ? "Decision model" : "Extraction model";
-        String description = decision
-            ? "Sorts a spoken command: act at once, read a value first, or hand it to the LLM."
-            : "Reads the brightness, temperature, duration and clock time from a spoken command.";
+        String kind = decision ? "decision" : "extraction";
         String suggested = decision ? Store.SUGGESTED_DECISION_MODEL : Store.SUGGESTED_EXTRACTION_MODEL;
-        String savedModel = decision ? app.store.decisionModel : app.store.extractionModel;
-        Store.Provider savedProvider = decision ? app.store.decisionProvider() : app.store.extractionProvider();
+        ui().section(form, title);
+        ui().note(form, decision ? "Sorts a spoken command." : "Reads values from a spoken command.",
+            (decision ? "Sorts a spoken command: act at once, read a value first, or hand it to the LLM."
+                : "Reads the brightness, temperature, duration and clock time from a spoken command.")
+            + "\n\nThe engine's provider list gives chat models only; type the model ID. Suggested: " + suggested + ".");
+        Store.Provider provider = app.store.findProvider(part.get(kind + "Provider"));
+        ui().link(form, title + " provider", provider == null ? "Choose" : provider.label(),
+            () -> pickProvider(title + " provider", part, kind + "Provider"));
+        String model = part.get(kind + "Model");
+        ui().link(form, title + " ID", model.isEmpty() ? "Type an ID" : model, () ->
+            app.showModelSelector(title, app.store.findProvider(part.get(kind + "Provider")), part.get(kind + "Model"), true,
+                (picked, levels) -> {
+                    part.set(kind + "Model", picked == null ? "" : picked);
+                    ui().refresh();
+                }));
 
-        LinearLayout card = app.card();
-        card.setClickable(false);
-        card.addView(app.text(title, 15, app.WHITE, true));
-        app.space(card, 4);
-        card.addView(app.text(description, 12, app.MUTED, false));
-        app.space(card, 8);
-
-        final String[] providerChoice = {savedProvider != null && savedProvider.decisionAllowed() ? savedProvider.id : null};
-        final String[] modelChoice = {savedModel == null ? "" : savedModel};
-        final TextView[] providerButton = new TextView[1];
-        final TextView[] modelButton = new TextView[1];
-        final Runnable updateProvider = () -> {
-            Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            providerButton[0].setText("Provider · " + (p == null ? "Choose" : p.label()));
-        };
-        final Runnable updateModel = () -> modelButton[0].setText("Model · " + (modelChoice[0].isEmpty() ? "Type an ID" : modelChoice[0]));
-        providerButton[0] = app.button("", false, () -> pickProvider(title + " provider", providerChoice, updateProvider));
-        updateProvider.run();
-        card.addView(providerButton[0]);
-        app.space(card, 8);
-        modelButton[0] = app.button("", false, () -> {
-            Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            app.showModelSelector(title, p, modelChoice[0], true, (picked, levels) -> {
-                modelChoice[0] = picked == null ? "" : picked;
-                updateModel.run();
-            });
-        });
-        updateModel.run();
-        card.addView(modelButton[0]);
-        app.space(card, 4);
-        card.addView(app.text("The engine's provider list gives chat models only; type the model ID here. Suggested: " + suggested + ".", 12, app.MUTED, false));
-        app.space(card, 2);
-
-        final TextView status = app.text("", 12, app.MUTED, false);
+        // The last test of this model. It lives here because the screen may be redrawn while it runs.
+        final String tested = part.get(kind + "Provider") + "\n" + part.get(kind + "Model");
+        Result last = results.get(kind);
+        if (last != null && !last.of.equals(tested)) last = null;
+        final TextView status = app.text(last == null ? "" : last.text, 12, last == null ? app.MUTED : last.color, false);
         status.setLineSpacing(app.dp(2), 1f);
-        LinearLayout buttons = app.row();
-        buttons.addView(app.button("Save", true, () -> {
-            Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            try {
-                if (decision) app.store.setDecisionModel(p == null ? "" : p.id, modelChoice[0]);
-                else app.store.setExtractionModel(p == null ? "" : p.id, modelChoice[0]);
-                boolean cleared = decision ? app.store.decisionModel.isEmpty() : app.store.extractionModel.isEmpty();
-                if (cleared) { modelChoice[0] = ""; updateModel.run(); }
-                status.setTextColor(app.GREEN);
-                status.setText(cleared ? "Cleared." : "Saved.");
-            } catch (Exception ex) {
-                status.setTextColor(app.RED);
-                status.setText(ex.getMessage() == null ? "Could not save." : ex.getMessage());
-            }
-        }));
-        TextView test = app.button("Test", false, () -> {});
-        app.marginLeft(buttons, test, 6);
+        TextView test = app.button("Test " + kind + " model", false, () -> {});
+        if (last != null && last.running) { test.setEnabled(false); test.setAlpha(.6f); }
         test.setOnClickListener(v -> {
-            Store.Provider p = providerChoice[0] == null ? null : app.store.findProvider(providerChoice[0]);
-            String modelId = modelChoice[0] == null ? "" : modelChoice[0].trim();
+            Store.Provider p = app.store.findProvider(part.get(kind + "Provider"));
+            String modelId = part.get(kind + "Model").trim();
             if (p == null) { status.setTextColor(app.RED); status.setText("Choose a provider."); return; }
             if (!p.decisionAllowed()) { status.setTextColor(app.RED); status.setText("That provider cannot be used for decision models."); return; }
             if (p.needsSignIn()) { status.setTextColor(app.RED); status.setText("Provider needs sign-in. Sign in in Settings first."); return; }
@@ -208,12 +179,9 @@ final class RoutingUi {
                 return;
             }
             final int request = decision ? ++decisionTest : ++extractionTest;
-            final View screen = app.frame;
             final Store.Provider target = p;
-            status.setTextColor(app.MUTED);
-            status.setText("Testing " + p.label() + " · " + modelId + "…");
-            test.setEnabled(false);
-            test.setAlpha(.6f);
+            results.put(kind, new Result(tested, "Testing " + p.label() + " · " + modelId + "…", app.MUTED, true));
+            ui().refresh();
             new Thread(() -> {
                 DecisionsClient.Reply reply;
                 String failure;
@@ -250,30 +218,20 @@ final class RoutingUi {
                 final DecisionsClient.Reply result = reply;
                 final String thrown = failure;
                 SessionManager.INSTANCE.main.post(() -> {
-                    if (app.isDestroyed() || app.frame != screen) return;
+                    if (app.isDestroyed()) return;
                     if (request != (decision ? decisionTest : extractionTest)) return;
-                    test.setEnabled(true);
-                    test.setAlpha(1f);
-                    if (thrown != null) {
-                        status.setTextColor(app.RED);
-                        status.setText("Failed: " + thrown);
-                    } else if (result.ok()) {
-                        status.setTextColor(app.GREEN);
-                        status.setText("Provider answered.");
-                    } else {
-                        status.setTextColor(app.RED);
-                        status.setText("Failed: " + result.error);
-                    }
+                    if (thrown != null) results.put(kind, new Result(tested, "Failed: " + thrown, app.RED, false));
+                    else if (result.ok()) results.put(kind, new Result(tested, "Provider answered.", app.GREEN, false));
+                    else results.put(kind, new Result(tested, "Failed: " + result.error, app.RED, false));
+                    if (ui().at("category:routing")) ui().refresh();
                 });
             }, "routing-test").start();
         });
-        card.addView(buttons);
-        app.space(card, 6);
-        card.addView(status);
-        form.addView(card);
+        ui().add(form, test);
+        form.addView(status);
     }
 
-    private void pickProvider(String title, final String[] choice, final Runnable changed) {
+    private void pickProvider(String title, SettingsDraft.Part part, String field) {
         final List<Store.Provider> list = new ArrayList<>();
         for (Store.Provider p : app.store.providers) if (p.decisionAllowed()) list.add(p);
         if (list.isEmpty()) { app.toast("Add a provider allowed for decision models first"); return; }
@@ -282,14 +240,11 @@ final class RoutingUi {
         for (int i = 0; i < list.size(); i++) {
             Store.Provider p = list.get(i);
             labels[i] = p.label() + (p.keyError ? " · Key unavailable" : (p.needsSignIn() ? " · Needs sign-in" : ""));
-            if (p.id.equals(choice[0])) selected = i;
+            if (p.id.equals(part.get(field))) selected = i;
         }
-        new AlertDialog.Builder(app).setTitle(title)
-            .setSingleChoiceItems(labels, selected, (d, which) -> {
-                choice[0] = list.get(which).id;
-                if (changed != null) changed.run();
-                d.dismiss();
-            })
-            .setNegativeButton("Cancel", null).show();
+        ui().pick(title, labels, selected, which -> {
+            part.set(field, list.get(which).id);
+            ui().refresh();
+        });
     }
 }

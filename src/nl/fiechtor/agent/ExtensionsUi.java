@@ -12,8 +12,8 @@ import android.widget.*;
 import java.io.File;
 import java.util.*;
 
-// The Extensions screens: the shared list and settings in Settings, the per-profile picks
-// and tool grants, the approval screen and the Builder's draft test prompt.
+// The Extensions screens: the shared list and each extension's settings in Settings, the
+// approval screen and the Builder's draft test prompt. Picks and grants are in the profile editor.
 final class ExtensionsUi {
     private final MainActivity app;
     private boolean importing;
@@ -21,6 +21,10 @@ final class ExtensionsUi {
     private boolean activeTestRunning;
 
     ExtensionsUi(MainActivity app) { this.app = app; }
+
+    private static final String TEST = "tools:test", RESULT = "tools:testresult";
+
+    private SettingsUi ui() { return app.settingsUi; }
 
     private static String message(Throwable e) {
         String m = e == null ? null : e.getMessage();
@@ -34,83 +38,44 @@ final class ExtensionsUi {
 
     // ---- Settings: shared list ----
 
-    void settingsSection(LinearLayout form) {
-        form.addView(app.heading("Extensions"));
+    void list(LinearLayout form) {
         ExtensionLibrary library = app.sessions == null ? null : app.sessions.extensions;
         List<Store.Extension> list = library == null ? Collections.<Store.Extension>emptyList() : library.approved();
-        if (list.isEmpty()) {
-            form.addView(app.text("No extensions yet. Only the Builder can submit one; approve it in Settings to use its tools.",
-                14, app.MUTED, false));
-            app.space(form, 10);
-        }
+        if (list.isEmpty())
+            ui().warn(form, "No extensions yet. Only the Builder can submit one; approve it here to use its tools.", app.MUTED);
         for (Store.Extension ext : list) {
-            LinearLayout c = app.card();
-            c.setClickable(false);
-            c.addView(app.text(ext.name, 16, app.WHITE, true));
-            app.space(c, 4);
-            TextView desc = app.text(McpServers.clean(ext.description), 12, app.MUTED, false);
-            desc.setMaxLines(3);
-            desc.setEllipsize(TextUtils.TruncateAt.END);
-            c.addView(desc);
-            app.space(c, 4);
             String info = "Version " + versionLabel(ext.currentVersion)
-                + " · " + ext.tools.size() + " tool" + (ext.tools.size() == 1 ? "" : "s")
+                + " · " + SettingsSearch.count(ext.tools.size(), "tool")
                 + (ext.previousVersion.isEmpty() ? "" : " · previous version kept")
                 + (ext.pending() ? " · update waiting for approval" : "");
-            c.addView(app.text(info, 12, app.GREEN, false));
-            app.space(c, 8);
-            LinearLayout actions = app.row();
-            actions.addView(app.button("Settings", false, () -> showSettingsForm(ext.id)));
-            if (!ext.previousVersion.isEmpty()) {
-                app.marginLeft(actions, app.button("Go back", false, () -> goBack(ext)), 6);
-                TextView remove = app.button("Remove", false, () -> remove(ext));
-                remove.setTextColor(app.RED);
-                app.marginLeft(actions, remove, 6);
-            } else {
-                TextView remove = app.button("Remove", false, () -> remove(ext));
-                remove.setTextColor(app.RED);
-                app.marginLeft(actions, remove, 6);
-            }
-            c.addView(actions);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = app.dp(8);
-            form.addView(c, lp);
+            ui().link(form, ext.name, McpServers.clean(ext.description) + "\n" + info, () -> ui().open("extension:" + ext.id));
         }
-        List<Store.Extension> pending = library == null ? Collections.<Store.Extension>emptyList() : library.pending();
-        if (!pending.isEmpty()) {
-            app.space(form, 8);
-            form.addView(app.heading("Waiting for approval"));
-            for (Store.Extension ext : pending) {
-                LinearLayout c = app.card();
-                String name = ext.pendingName == null || ext.pendingName.isEmpty() ? ext.displayName() : ext.pendingName;
-                String title = name == null || name.isEmpty() ? "New extension" : name
-                    + (ext.approved() ? " update" : "");
-                c.addView(app.text(title, 16, app.WHITE, true));
-                app.space(c, 4);
-                String reason = ext.pendingReason == null || ext.pendingReason.isEmpty()
-                    ? "No reason given." : McpServers.clean(ext.pendingReason);
-                TextView why = app.text(reason, 12, app.MUTED, false);
-                why.setMaxLines(3);
-                why.setEllipsize(TextUtils.TruncateAt.END);
-                c.addView(why);
-                app.space(c, 4);
-                c.addView(app.text("Submitted by the Builder · waiting for your approval", 12, app.AMBER, false));
-                app.space(c, 8);
-                c.addView(app.button("Review", false, () -> showApproval(ext.id)));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                lp.bottomMargin = app.dp(8);
-                form.addView(c, lp);
-            }
-            app.space(form, 8);
+        ui().note(form, "Extensions come only from the Builder.",
+            "Approved code runs inside the engine process and is as trusted as the shell.");
+    }
+
+    void pending(LinearLayout form) {
+        ExtensionLibrary library = app.sessions == null ? null : app.sessions.extensions;
+        if (library == null) return;
+        for (Store.Extension ext : library.pending()) {
+            String name = ext.pendingName == null || ext.pendingName.isEmpty() ? ext.displayName() : ext.pendingName;
+            String title = name == null || name.isEmpty() ? "New extension" : name + (ext.approved() ? " update" : "");
+            String reason = ext.pendingReason == null || ext.pendingReason.isEmpty()
+                ? "No reason given." : McpServers.clean(ext.pendingReason);
+            ui().link(form, title, reason, () -> showApproval(ext.id));
         }
-        form.addView(app.text("Extensions come only from the Builder. Approved code runs inside the engine process and is as trusted as the shell.",
-            12, app.MUTED, false));
     }
 
     private void remove(Store.Extension ext) {
         if (app.deleting) { app.toast("Wait for the change to finish"); return; }
         app.confirm("Remove extension?", "\"" + ext.name + "\" is removed from every profile and moved to quarantine.", () ->
-            app.removeExtensionAndQuarantine(ext.id, app::showSettings));
+            app.removeExtensionAndQuarantine(ext.id, () -> {
+                Store.Extension left = app.store.findExtension(ext.id);
+                if (left != null && left.approved()) { ui().refresh(); return; }
+                ui().draft(SettingsSearch.TOOLS).remove("extension", ext.id);
+                if (ui().at("extension:" + ext.id)) ui().open("tools:extensions");
+                else ui().refresh();
+            }));
     }
 
     private void goBack(Store.Extension ext) {
@@ -118,7 +83,7 @@ final class ExtensionsUi {
         try {
             Store.Extension changed = app.sessions.extensions.goBack(ext.id);
             app.toast("Now using the previous version of " + changed.name + " in new sessions");
-            app.showSettings();
+            ui().refresh();
         } catch (Exception ex) {
             app.alert("Extension error", message(ex));
         }
@@ -207,164 +172,90 @@ final class ExtensionsUi {
         };
     }
 
-    private void showSettingsForm(String extensionId) {
-        if (app.deleting) { app.toast("Wait for the change to finish"); return; }
+    String title(String key) {
+        Store.Extension ext = app.store.findExtension(key.substring("extension:".length()));
+        return ext == null ? "Extension" : ext.name;
+    }
+
+    // One extension: its settings (part of the draft), going back a version and removing it.
+    void page(LinearLayout form, String key) {
         final ExtensionLibrary library = app.sessions.extensions;
+        final String extensionId = key.substring("extension:".length());
         Store.Extension ext = app.store.findExtension(extensionId);
-        if (ext == null || !ext.approved()) { app.toast("That extension is not available."); app.showSettings(); return; }
+        if (ext == null || !ext.approved()) { ui().warn(form, "That extension is not available.", app.MUTED); return; }
         final Extensions.Manifest manifest;
         try { manifest = library.approvedManifest(ext); }
-        catch (Exception ex) { app.alert("Extension error", message(ex)); app.showSettings(); return; }
-        LinearLayout form = app.page("Extension settings", "Done", app::showSettings);
-        form.addView(app.text(manifest.name, 22, app.WHITE, true));
-        app.space(form, 4);
-        form.addView(app.text(McpServers.clean(manifest.description), 14, app.MUTED, false));
-        app.space(form, 16);
+        catch (Exception ex) {
+            ui().warn(form, message(ex), app.RED);
+            ui().danger(form, "Remove", () -> remove(ext));
+            return;
+        }
+        ui().warn(form, McpServers.clean(manifest.description), app.MUTED);
+        ui().section(form, "Settings");
         if (manifest.settings.isEmpty()) {
-            form.addView(app.text("This extension has no settings.", 14, app.MUTED, false));
-            return;
+            ui().draft().remove("extension", extensionId);
+            ui().warn(form, "This extension has no settings.", app.MUTED);
+        } else {
+            ui().note(form, "Shared by every profile. * is required.",
+                "One set of values is shared by every profile. Secrets are stored encrypted. Required settings are marked *; without them its tools are unavailable.");
+            SettingsDraft.Part part = ui().draft().part("extension", extensionId);
+            Map<String,String> values = Extensions.formValues(manifest, library.settingsFor(manifest.name));
+            part.startSync();
+            for (Extensions.Setting setting : manifest.settings) part.sync("set." + setting.key, values.get(setting.key));
+            part.endSync();
+            part.saver = new Saver(manifest, ext.currentVersion);
+            for (Extensions.Setting setting : manifest.settings) input(form, part, setting);
         }
-        form.addView(app.text("One set of values is shared by every profile. Secrets are stored encrypted. Required settings are marked *; without them its tools are unavailable.",
-            13, app.MUTED, false));
-        app.space(form, 16);
-        LinkedHashMap<String,String> values = Extensions.formValues(manifest, library.settingsFor(manifest.name));
-        final ValueCollector collector = buildSettingsForm(form, manifest, values, null);
-        app.space(form, 8);
-        form.addView(app.button("Save settings", true, () -> {
-            if (app.deleting) { app.toast("Wait for the change to finish"); return; }
-            Map<String,String> raw = collector.collect();
-            try {
-                library.saveSettings(manifest.name, manifest, raw);
-                app.hideKeyboardIfAny();
-                app.sessions.restartUsingExtension(extensionId, () -> {
-                    app.toast("Saved settings for " + manifest.name);
-                    app.showSettings();
-                });
-            } catch (Exception ex) {
-                app.alert("Settings error", message(ex));
+        if (!ext.previousVersion.isEmpty()) ui().button(form, "Go back", () -> goBack(ext));
+        ui().danger(form, "Remove", () -> remove(ext));
+    }
+
+    private void input(LinearLayout form, SettingsDraft.Part part, Extensions.Setting setting) {
+        String name = "set." + setting.key, label = setting.label + (setting.required ? " *" : "");
+        if (Extensions.TYPE_SWITCH.equals(setting.type)) {
+            LinearLayout r = ui().item(form, label, null, app.MUTED, null);
+            Switch sw = new Switch(app);
+            sw.setContentDescription(setting.label);
+            sw.setChecked("true".equals(part.get(name)));
+            sw.setOnCheckedChangeListener((v, on) -> { part.set(name, on ? "true" : "false"); ui().changed(); });
+            r.addView(sw);
+        } else if (Extensions.TYPE_CHOICE.equals(setting.type)) {
+            String[] choices = setting.choices.toArray(new String[0]);
+            ui().choice(form, label, choices, choices, part, name, null);
+        } else {
+            boolean secret = Extensions.TYPE_SECRET.equals(setting.type);
+            EditText e = ui().field(form, label, secret ? "Secret value" : setting.label, part, name, secret);
+            if (Extensions.TYPE_NUMBER.equals(setting.type))
+                e.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+            else if (!secret) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        }
+    }
+
+    private final class Saver extends SettingsDraft.Saver {
+        final Extensions.Manifest manifest;
+        final String version;
+        Saver(Extensions.Manifest manifest, String version) { this.manifest = manifest; this.version = version; }
+        private Map<String,String> raw(SettingsDraft.Part part) {
+            LinkedHashMap<String,String> out = new LinkedHashMap<>();
+            for (Extensions.Setting setting : manifest.settings) out.put(setting.key, part.get("set." + setting.key));
+            return out;
+        }
+        @Override String screen(SettingsDraft.Part part) { return "extension:" + part.id; }
+        @Override boolean gone(SettingsDraft.Part part) {
+            Store.Extension ext = app.store.findExtension(part.id);
+            return ext == null || !version.equals(ext.currentVersion);
+        }
+        @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
+            Map<String,String> raw = raw(part);
+            for (Extensions.Setting setting : manifest.settings) {
+                try { Extensions.checkSettingValue(setting, raw.get(setting.key)); }
+                catch (Exception ex) { return new SettingsDraft.Problem("set." + setting.key, message(ex)); }
             }
-        }));
-    }
-
-    // ---- profile editor ----
-
-    void profileSection(LinearLayout form, LinkedHashMap<String,String> grants, LinkedHashSet<String> picked,
-            Store.Profile existing) {
-        form.addView(app.text("Extensions", 14, app.WHITE, true));
-        app.space(form, 4);
-        form.addView(app.text("Pick an extension, then grant its tools one by one. New tools start off until granted.",
-            13, app.MUTED, false));
-        app.space(form, 10);
-        LinearLayout box = app.column();
-        form.addView(box);
-        app.space(form, 18);
-        render(box, grants, picked, existing, new HashSet<String>());
-    }
-
-    private static final class ToolInfo {
-        final String name, description;
-        ToolInfo(String name, String description) { this.name = name; this.description = description; }
-    }
-
-    private List<ToolInfo> toolsOf(ExtensionLibrary library, Store.Extension ext) {
-        ArrayList<ToolInfo> out = new ArrayList<>();
-        try {
-            Extensions.Manifest manifest = library.approvedManifest(ext);
-            for (Extensions.Tool tool : manifest.tools) out.add(new ToolInfo(tool.name, tool.description));
-        } catch (Exception ignored) {
-            for (String name : ext.tools) out.add(new ToolInfo(name, ""));
+            return null;
         }
-        return out;
-    }
-
-    private void render(LinearLayout box, LinkedHashMap<String,String> grants, LinkedHashSet<String> picked,
-            Store.Profile existing, Set<String> open) {
-        box.removeAllViews();
-        Runnable again = () -> render(box, grants, picked, existing, open);
-        ExtensionLibrary library = app.sessions.extensions;
-        if (library == null) return;
-        List<Store.Extension> list = library.approved();
-        if (list.isEmpty()) {
-            box.addView(app.text("No approved extensions yet. The Builder submits them for your approval in Settings.", 13, app.MUTED, false));
-            return;
-        }
-        for (Store.Extension ext : list) {
-            List<ToolInfo> tools = toolsOf(library, ext);
-            boolean on = picked.contains(ext.id), expanded = on && open.contains(ext.id);
-            int granted = 0;
-            for (ToolInfo tool : tools) if (grants.get(tool.name) != null) granted++;
-            LinearLayout card = app.column();
-            app.pad(card, 15, 12);
-            card.setBackground(app.shape(app.PANEL, app.LINE, 12));
-            LinearLayout head = app.row();
-            LinearLayout title = app.column();
-            title.addView(app.text((on ? (expanded ? "▾ " : "▸ ") : "") + ext.name, 16, app.WHITE, true));
-            title.addView(app.text(!on ? tools.size() + " tool" + (tools.size() == 1 ? "" : "s")
-                : granted + " of " + tools.size() + " tools granted", 12, app.MUTED, false));
-            title.setClickable(true);
-            title.setOnClickListener(v -> { if (!open.remove(ext.id)) open.add(ext.id); again.run(); });
-            app.expand(head, title);
-            Switch pick = new Switch(app);
-            pick.setChecked(on);
-            pick.setContentDescription("Use " + ext.name);
-            pick.setOnCheckedChangeListener((v, checked) -> {
-                if (checked) { picked.add(ext.id); open.add(ext.id); }
-                else {
-                    picked.remove(ext.id);
-                    for (ToolInfo tool : tools) grants.remove(tool.name);
-                }
-                again.run();
-            });
-            head.addView(pick);
-            card.addView(head);
-            if (expanded) for (ToolInfo tool : tools) {
-                String level = grants.get(tool.name);
-                LinearLayout toolBox = app.column();
-                app.pad(toolBox, 0, 8);
-                toolBox.addView(app.text(tool.name, 15, app.WHITE, true));
-                if (tool.description != null && !tool.description.isEmpty()) {
-                    TextView desc = app.text(McpServers.clean(tool.description), 12, app.MUTED, false);
-                    desc.setMaxLines(3);
-                    desc.setEllipsize(TextUtils.TruncateAt.END);
-                    toolBox.addView(desc);
-                }
-                LinearLayout choices = app.row();
-                choices.setBackground(app.shape(app.BG, app.LINE, 9));
-                app.pad(choices, 2, 2);
-                String[] values = {null, Store.GRANT_ASK, Store.GRANT_ALLOW}, labels = {"Off", "Ask", "Allow"};
-                for (int i = 0; i < values.length; i++) {
-                    final String value = values[i];
-                    boolean selected = value == null ? level == null : value.equals(level);
-                    TextView chip = app.text(labels[i], 12, selected ? app.INK : app.MUTED, true);
-                    app.pad(chip, 14, 6);
-                    chip.setClickable(true);
-                    chip.setBackground(app.shape(!selected ? app.BG : value == null ? app.MUTED
-                        : value.equals(Store.GRANT_ASK) ? app.AMBER : app.GREEN, 0, 7));
-                    chip.setOnClickListener(v -> {
-                        if (value == null) grants.remove(tool.name); else grants.put(tool.name, value);
-                        again.run();
-                    });
-                    choices.addView(chip);
-                }
-                app.space(toolBox, 4);
-                toolBox.addView(choices, new LinearLayout.LayoutParams(-2, -2));
-                if (Store.GRANT_ASK.equals(level) && existing != null) {
-                    for (Store.Rule rule : app.store.rulesFor(existing, tool.name)) {
-                        LinearLayout r = app.row();
-                        app.pad(r, 0, 6);
-                        app.expand(r, app.text("↷ " + Grants.ruleSentence(rule), 12, app.GREEN, false));
-                        app.marginLeft(r, app.button("Delete", false, () -> {
-                            try { app.store.deleteRule(existing.id, rule); again.run(); }
-                            catch (Exception ex) { app.toast(ex.getMessage()); }
-                        }), 8);
-                        toolBox.addView(r);
-                    }
-                }
-                card.addView(toolBox);
-            }
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.bottomMargin = app.dp(8);
-            box.addView(card, lp);
+        @Override SettingsDraft.Step save(SettingsDraft.Part part) throws Exception {
+            app.sessions.extensions.saveSettings(manifest.name, manifest, raw(part));
+            return done -> app.sessions.restartUsingExtension(part.id, done);
         }
     }
 
@@ -406,6 +297,16 @@ final class ExtensionsUi {
             app.showSettings();
             return;
         }
+        ui().open(new SettingsUi.Screen("tools:approve-extension:" + extensionId, "Approve extension",
+            form -> loadApproval(form, extensionId)));
+    }
+
+    private void loadApproval(final LinearLayout form, final String extensionId) {
+        final Store.Extension live = app.store.findExtension(extensionId);
+        if (live == null || !live.pending()) {
+            form.addView(app.text("That extension is no longer waiting for approval.", 14, app.MUTED, false));
+            return;
+        }
         final String shownVersion = live.pendingVersion;
         final String currentVersion = live.currentVersion == null ? "" : live.currentVersion;
         final String pendingName = live.pendingName == null ? "" : live.pendingName;
@@ -413,7 +314,6 @@ final class ExtensionsUi {
             pendingName.isEmpty() ? live.displayName() : pendingName);
         final LinkedHashMap<String,String> storedSettings = app.store.extensionSettings(
             pendingName.isEmpty() ? live.displayName() : pendingName);
-        final LinearLayout form = app.page("Approve extension", app::showSettings);
         form.addView(app.text("Loading the submission…", 14, app.MUTED, false));
         final View screen = app.frame;
         final ExtensionLibrary library = app.sessions.extensions;
@@ -443,15 +343,15 @@ final class ExtensionsUi {
             final LinkedHashMap<String,String> loadedHashes = hashes;
             final HashSet<String> loadedOldKeys = oldKeys;
             SessionManager.INSTANCE.main.post(() -> {
-                if (app.isDestroyed() || app.frame != screen) return;
+                if (app.isDestroyed() || !ui().showing(screen)) return;
                 if (!stillPending(extensionId, shownVersion)) {
                     app.toast("That extension changed. Open it again.");
-                    app.showSettings();
+                    ui().close("tools:approve-extension:");
                     return;
                 }
                 if (failure != null) {
                     app.alert("Extension error", failure);
-                    app.showSettings();
+                    ui().close("tools:approve-extension:");
                     return;
                 }
                 buildApproval(form, extensionId, shownVersion, loadedManifest, loadedPreviews, loadedAdded,
@@ -465,8 +365,6 @@ final class ExtensionsUi {
             LinkedHashMap<String,String> hashes, Store.ExtensionTest storedTest,
             LinkedHashMap<String,String> storedSettings, Set<String> oldKeys, ExtensionLibrary library) {
         form.removeAllViews();
-        form.addView(app.text("Approve extension", 22, app.WHITE, true));
-        app.space(form, 6);
         form.addView(app.text("Extension", 11, app.MUTED, true));
         form.addView(app.text(Proposals.visibleText(manifest.name), 19, app.WHITE, true));
         app.space(form, 4);
@@ -551,7 +449,7 @@ final class ExtensionsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(extensionId, shownVersion)) {
                 app.toast("That extension changed. Open it again.");
-                app.showSettings();
+                ui().close("tools:approve-extension:");
                 return;
             }
             busy[0] = true;
@@ -562,7 +460,7 @@ final class ExtensionsUi {
                 app.sessions.syncApprovals();
                 app.hideKeyboardIfAny();
                 app.toast("Approved " + saved.name + ". Pick it in a profile to use it.");
-                app.showSettings();
+                ui().close("tools:approve-extension:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Extension error", message(ex));
@@ -584,7 +482,7 @@ final class ExtensionsUi {
             if (busy[0] || app.deleting) return;
             if (!stillPending(extensionId, shownVersion)) {
                 app.toast("That extension changed. Open it again.");
-                app.showSettings();
+                ui().close("tools:approve-extension:");
                 return;
             }
             busy[0] = true;
@@ -593,7 +491,7 @@ final class ExtensionsUi {
                 Store.Extension saved = library.rejectPending(extensionId, note.getText().toString().trim());
                 app.sessions.syncApprovals();
                 app.toast("Rejected " + (saved.rejectedName.isEmpty() ? "the extension" : saved.rejectedName));
-                app.showSettings();
+                ui().close("tools:approve-extension:");
             } catch (Exception ex) {
                 busy[0] = false;
                 app.alert("Extension error", message(ex));
@@ -632,6 +530,13 @@ final class ExtensionsUi {
 
     // A pending test prompt cannot be answered after the screen is replaced; cancel its Builder call.
     void onScreenReplaced() {
+        if (app.settingsUi == null) return;
+        // A redraw of the test screen keeps its prompt. Anything else drawn over it ends it.
+        if (app.inSettings() && TEST.equals(ui().top())) return;
+        if (app.inSettings()) ui().drop(TEST);
+        cancelTestPrompt();
+    }
+    private void cancelTestPrompt() {
         if (activeTestPrompt != null && !activeTestRunning) {
             TestPrompt pending = activeTestPrompt;
             activeTestPrompt = null;
@@ -641,35 +546,32 @@ final class ExtensionsUi {
 
     // A pending test prompt cannot be answered after the activity is gone; cancel its Builder call.
     void destroy() {
-        onScreenReplaced();
+        cancelTestPrompt();
     }
 
-    // Back cancels a pending test prompt (but never a running test).
+    // Back on the test screens returns to the chat; it cancels a pending test prompt but
+    // never a running test.
     boolean onBackPressed() {
-        if (activeTestPrompt == null) return false;
+        String top = ui().top();
+        if (!TEST.equals(top) && !RESULT.equals(top)) return false;
         if (activeTestRunning) { app.toast("The test is still running"); return true; }
-        TestPrompt pending = activeTestPrompt;
-        activeTestPrompt = null;
-        pending.cancel();
-        return false;
+        app.showChat();
+        return true;
     }
 
     void promptTest(final TestRequest request, final TestPrompt prompt) {
         if (app.deleting) { prompt.cancel(); return; }
         final boolean[] running = {false};
         final View[] screen = {null};
-        final LinearLayout form = app.page("Test extension", "Cancel", () -> {
-            if (running[0]) { app.toast("The test is still running"); return; }
-            activeTestPrompt = null;
-            activeTestRunning = false;
-            prompt.cancel();
-            app.showChat();
-        });
+        cancelTestPrompt();
+        ui().open(new SettingsUi.Screen(TEST, "Test extension", form -> drawTest(form, request, prompt, running, screen)));
         activeTestPrompt = prompt;
         activeTestRunning = false;
+    }
+
+    private void drawTest(LinearLayout form, final TestRequest request, final TestPrompt prompt,
+            final boolean[] running, final View[] screen) {
         screen[0] = app.frame;
-        form.addView(app.text("Test extension", 22, app.WHITE, true));
-        app.space(form, 4);
         form.addView(app.text("Draft · not yet approved. Runs in a separate test process without the provider key.",
             13, app.AMBER, false));
         app.space(form, 12);
@@ -718,6 +620,7 @@ final class ExtensionsUi {
         final TextView[] runButton = new TextView[1];
         runButton[0] = app.button("Run test", true, () -> {
             if (running[0] || app.deleting) return;
+            if (activeTestPrompt != prompt) { app.toast("That test is no longer pending."); return; }
             Map<String,String> raw = collector == null ? new LinkedHashMap<String,String>() : collector.collect();
             try {
                 Extensions.normalizeValues(request.manifest, raw);
@@ -732,10 +635,14 @@ final class ExtensionsUi {
             runButton[0].setEnabled(false);
             runButton[0].setAlpha(.55f);
             prompt.run(raw, (passed, summary) -> {
-                activeTestPrompt = null;
-                activeTestRunning = false;
+                // A newer test may have taken over meanwhile; leave its state alone.
+                if (activeTestPrompt == prompt) {
+                    activeTestPrompt = null;
+                    activeTestRunning = false;
+                }
+                running[0] = false;
                 if (app.isDestroyed()) return;
-                if (app.frame == screen[0]) showTestResult(passed, summary);
+                if (ui().showing(screen[0])) showTestResult(passed, summary);
                 else app.toast("Extension test " + (passed ? "passed" : "failed") + ": " + summary);
             });
         });
@@ -743,18 +650,20 @@ final class ExtensionsUi {
     }
 
     private void showTestResult(boolean passed, String summary) {
-        LinearLayout form = app.page("Test result", "Done", app::showChat);
-        form.addView(app.text(passed ? "Test passed" : "Test failed", 22, passed ? app.GREEN : app.RED, true));
-        app.space(form, 10);
-        TextView text = app.text(Proposals.visibleText(summary), 15, app.WHITE, false);
-        text.setTextIsSelectable(true);
-        text.setLineSpacing(app.dp(2), 1f);
-        text.setBackground(app.shape(app.BG, app.LINE, 10));
-        app.pad(text, 12, 10);
-        form.addView(text);
-        app.space(form, 14);
-        form.addView(app.text("The result is kept for the extension's approval screen.", 13, app.MUTED, false));
-        app.space(form, 14);
-        form.addView(app.button("Done", true, app::showChat));
+        ui().open(new SettingsUi.Screen(RESULT, "Test result", form -> {
+            form.addView(app.text(passed ? "Test passed" : "Test failed", 22, passed ? app.GREEN : app.RED, true));
+            app.space(form, 10);
+            TextView text = app.text(Proposals.visibleText(summary), 15, app.WHITE, false);
+            text.setTextIsSelectable(true);
+            text.setLineSpacing(app.dp(2), 1f);
+            text.setBackground(app.shape(app.BG, app.LINE, 10));
+            app.pad(text, 12, 10);
+            form.addView(text);
+            app.space(form, 14);
+            form.addView(app.text("The result is kept for the extension's approval screen.", 13, app.MUTED, false));
+            app.space(form, 14);
+            form.addView(app.button("Done", true, app::showChat));
+        }));
+        ui().drop(TEST);
     }
 }
