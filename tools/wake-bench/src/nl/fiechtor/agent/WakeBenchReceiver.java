@@ -1023,6 +1023,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         public void chime(VoiceIO.Input.SpeakDone done) { spoken.put("(chime)"); }
         public void stop() {}
         public void shutdown() {}
+        public float level() { return -1f; }
         public List<String> voices(String language) { return Collections.emptyList(); }
         public List<String[]> engines() { return Collections.emptyList(); }
     }
