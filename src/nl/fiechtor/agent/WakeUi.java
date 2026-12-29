@@ -38,13 +38,13 @@ final class WakeUi {
     private String[] pendingPermissions;
     private final Set<String> permanentlyDeniedPermissions = new HashSet<>();
     private Runnable refreshListeningUi;
-    private String currentPage = "";
+    // What the evaluation and diagnostics choosers are set to; kept across redraws.
+    private String evalLabel = "positive", evalSpeaker = "self";
 
     // Main Wake words section status views.
     private TextView wakePill, wakeHeadline, wakeDetail, wakePermissions, wakeArmButton;
     // Editor personalisation views.
     private WakeStore.WakeWord editorWord;
-    private boolean editorExisting;
     private TextView persSummary, persMeterText, persMessage, evalResult, evalTotals, evalLatency, errorView;
     private ProgressBar persMeter;
     private boolean evalPending;
@@ -60,6 +60,44 @@ final class WakeUi {
     private String diagnosticsSignature = "";
 
     WakeUi(MainActivity app) { this.app = app; }
+
+    private SettingsUi ui() { return app.settingsUi; }
+
+    // The wake screen on show: "settings" is the Voice & wake words category.
+    private String currentPage() {
+        if (!app.inSettings()) return "";
+        String top = ui().top();
+        if (top.equals("category:" + SettingsSearch.VOICE)) return "settings";
+        if (!top.startsWith("wake:")) return "";
+        String name = top.substring(5);
+        if (name.equals("words") || name.equals("listening") || name.equals("diagnostics")) return name;
+        return name.equals("training") ? "voice" : "editor";
+    }
+
+    String title(String key) {
+        switch (key.substring(5)) {
+            case "words": return "Wake words";
+            case "listening": return "Listening conditions";
+            case "training": return "Voice training";
+            case "diagnostics": return "Wake diagnostics";
+            case "new": return "New wake word";
+            default: return "Edit wake word";
+        }
+    }
+
+    void draw(String key, LinearLayout form) {
+        stopPolling();
+        refreshListeningUi = null;
+        ensureControllers();
+        switch (key.substring(5)) {
+            case "words": words(form); break;
+            case "listening": listening(form); break;
+            case "training": training(form); break;
+            case "diagnostics": diagnostics(form); break;
+            case "new": editor(form, null); break;
+            default: editor(form, key.substring(5));
+        }
+    }
 
     // Activity field initializers run before attach, so controllers that call
     // getApplicationContext() are created on the first screen instead.
@@ -112,11 +150,12 @@ final class WakeUi {
     }
 
     void onResume() {
-        if ("listening".equals(currentPage)) refreshListening();
-        if ("diagnostics".equals(currentPage)) { refreshDiagnostics(); startPolling(this::refreshDiagnostics); }
-        if ("voice".equals(currentPage)) { ensureControllers(); refreshVoice(); startPolling(this::refreshVoice); }
-        if ("editor".equals(currentPage)) { ensureControllers(); refreshPersonalization(); startPolling(this::refreshPersonalization); }
-        if ("settings".equals(currentPage)) { refreshWakeStatus(); startPolling(this::refreshWakeStatus); }
+        String page = currentPage();
+        if ("listening".equals(page)) refreshListening();
+        if ("diagnostics".equals(page)) { refreshDiagnostics(); startPolling(this::refreshDiagnostics); }
+        if ("voice".equals(page)) { ensureControllers(); refreshVoice(); startPolling(this::refreshVoice); }
+        if ("editor".equals(page)) { ensureControllers(); refreshPersonalization(); startPolling(this::refreshPersonalization); }
+        if ("settings".equals(page)) { refreshWakeStatus(); startPolling(this::refreshWakeStatus); }
         else refreshWakeStatus();
     }
 
@@ -133,14 +172,16 @@ final class WakeUi {
     }
 
     private void refreshListening() {
-        if ("listening".equals(currentPage) && refreshListeningUi != null) refreshListeningUi.run();
+        // A redraw, so that rows that depend on a permission appear.
+        if ("listening".equals(currentPage())) ui().refresh();
     }
 
     private void refreshCurrentPage() {
-        if ("listening".equals(currentPage)) refreshListening();
-        else if ("voice".equals(currentPage)) { ensureControllers(); refreshVoice(); }
-        else if ("editor".equals(currentPage)) { ensureControllers(); refreshPersonalization(); }
-        else if ("diagnostics".equals(currentPage)) refreshDiagnostics();
+        String page = currentPage();
+        if ("listening".equals(page)) refreshListening();
+        else if ("voice".equals(page)) { ensureControllers(); refreshVoice(); }
+        else if ("editor".equals(page)) { ensureControllers(); refreshPersonalization(); }
+        else if ("diagnostics".equals(page)) refreshDiagnostics();
         else refreshWakeStatus();
     }
 
@@ -175,23 +216,16 @@ final class WakeUi {
             .setPositiveButton("Open settings", (d, w) -> openAppSettings()).show();
     }
 
-    boolean onBackPressed() {
-        if (!currentPage.isEmpty() && !"settings".equals(currentPage)) {
-            app.showSettings();
-            return true;
-        }
-        return false;
-    }
-
-    // ---- Settings section ----
+    // ---- the wake rows of the Voice & wake words category ----
 
     void settingsSection(LinearLayout form) {
-        currentPage = "settings";
+        stopPolling();
         ensureControllers();
-        form.addView(app.heading("Wake words"));
-        form.addView(app.text("On-device wake words open Agent Lab profiles, by voice or text. The microphone is released before the profile opens. Only Agent Lab profiles are launched; other apps are not routing targets.",
-            13, app.MUTED, false));
-        app.space(form, 10);
+        ui().section(form, "Wake words");
+        ui().note(form, "Say a phrase to open a profile.",
+            "On-device wake words open Agent Lab profiles, by voice or text. The microphone is released before the profile opens. Only Agent Lab profiles are launched; other apps are not routing targets.\n\n"
+            + WakeUiModel.SELF_NOTE);
+        ui().warn(form, WakeUiModel.MIGRATION_NOTE, app.AMBER);
         LinearLayout status = app.card();
         status.setClickable(false);
         LinearLayout top = app.row();
@@ -207,20 +241,14 @@ final class WakeUi {
         app.space(status, 8);
         wakeArmButton = app.button("Start listening", true, this::toggleArm);
         status.addView(wakeArmButton);
-        form.addView(status); app.space(form, 8);
+        ui().add(form, status);
 
         final List<WakeStore.WakeWord> words = WakeControl.loadStore(app).wakeWords();
-        form.addView(app.button("Wake words · " + words.size(), false, this::showWords)); app.space(form, 8);
-        form.addView(app.button("Listening conditions & permissions", false, this::showListening)); app.space(form, 8);
-        form.addView(app.button("Voice training", false, this::showVoice)); app.space(form, 8);
-        form.addView(app.button("Wake diagnostics", false, this::showDiagnostics)); app.space(form, 10);
-
-        TextView locked = app.text(WakeUiModel.LOCKED_PHONE_NOTE, 12, app.AMBER, false);
-        locked.setLineSpacing(app.dp(2), 1f); form.addView(locked); app.space(form, 8);
-        TextView migration = app.text(WakeUiModel.MIGRATION_NOTE, 12, app.AMBER, false);
-        migration.setLineSpacing(app.dp(2), 1f); form.addView(migration); app.space(form, 8);
-        TextView own = app.text(WakeUiModel.SELF_NOTE, 12, app.MUTED, false);
-        own.setLineSpacing(app.dp(2), 1f); form.addView(own);
+        ui().link(form, "Wake words", SettingsSearch.count(words.size(), "wake word"), () -> ui().open("wake:words"));
+        ui().link(form, "Listening conditions", "When the microphone may listen, and permissions", () -> ui().open("wake:listening"));
+        ui().link(form, "Voice training", "Recognise your own voice", () -> ui().open("wake:training"));
+        ui().link(form, "Wake diagnostics", "Event log and test mode", () -> ui().open("wake:diagnostics"));
+        ui().warn(form, WakeUiModel.LOCKED_PHONE_NOTE, app.AMBER);
         refreshWakeStatus();
         startPolling(this::refreshWakeStatus);
     }
@@ -373,51 +401,27 @@ final class WakeUi {
 
     // ---- Wake words list ----
 
-    private void showWords() {
-        if (app.deleting) return;
-        stopPolling();
-        currentPage = "words";
-        LinearLayout form = app.page("Wake words", "Done", app::showSettings);
-        WakeStore store = WakeControl.loadStore(app);
-        List<WakeStore.WakeWord> words = store.wakeWords();
-        form.addView(app.text("Wake words listen on this phone. A match opens the selected Agent Lab profile with the selected voice or text view.", 13, app.MUTED, false));
-        app.space(form, 10);
-        TextView add = app.button("Add wake word", true, () -> { if (canEdit()) showEditor(null); });
-        add.setEnabled(!running()); add.setAlpha(running() ? .5f : 1f);
-        form.addView(add); app.space(form, 12);
-        if (words.isEmpty()) {
-            form.addView(app.text("No wake words yet. Add one to choose a phrase and an Agent Lab profile.", 14, app.MUTED, false));
-        }
+    private void words(LinearLayout form) {
+        List<WakeStore.WakeWord> words = WakeControl.loadStore(app).wakeWords();
+        ui().note(form, "A match opens the selected profile.",
+            "Wake words listen on this phone. A match opens the selected Agent Lab profile with the selected voice or text view.");
+        if (running()) ui().warn(form, "Stop listening to change wake words.", app.AMBER);
+        if (words.isEmpty())
+            ui().warn(form, "No wake words yet. Add one to choose a phrase and an Agent Lab profile.", app.MUTED);
         for (final WakeStore.WakeWord w : words) {
-            LinearLayout card = app.card(); card.setClickable(false);
-            card.addView(app.text(w.phrase == null || w.phrase.trim().isEmpty() ? "Unnamed wake word" : w.phrase, 16, app.WHITE, true));
-            app.space(card, 4);
             String profile = WakeUiModel.profileLabel(app.store, w);
-            TextView sub = app.text(WakeUiModel.wordSubtitle(app.store, w), 12,
-                WakeStore.PROFILE_MISSING.equals(profile) ? app.RED : app.MUTED, false);
-            card.addView(sub); app.space(card, 4);
-            card.addView(app.text(WakeUiModel.wordBadges(w), 12, app.GREEN, false));
-            if (WakeStore.PROFILE_MISSING.equals(profile)) {
-                app.space(card, 4);
-                card.addView(app.text("profile missing — edit to choose an Agent Lab profile", 12, app.RED, false));
-            }
-            app.space(card, 8);
-            LinearLayout actions = app.row();
-            TextView edit = app.button("Edit", false, () -> { if (canEdit()) showEditor(w.id); });
-            actions.addView(edit);
-            TextView test = app.button("Test launch", false, () -> testLaunch(w));
-            app.marginLeft(actions, test, 6);
-            edit.setEnabled(!running()); edit.setAlpha(running() ? .5f : 1f);
-            test.setEnabled(!running()); test.setAlpha(running() ? .5f : 1f);
-            card.addView(actions); app.space(card, 6);
-            TextView del = app.button("Delete", false, () -> { if (canEdit()) deleteWord(w); });
-            del.setTextColor(app.RED); del.setTextSize(12); del.setEnabled(!running()); del.setAlpha(running() ? .5f : 1f);
-            card.addView(del);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = app.dp(8);
-            form.addView(card, lp);
+            boolean missing = WakeStore.PROFILE_MISSING.equals(profile);
+            SettingsDraft.Part part = ui().draft().find("wake", w.id);
+            ui().link(form, w.phrase == null || w.phrase.trim().isEmpty() ? "Unnamed wake word" : w.phrase,
+                WakeUiModel.wordSubtitle(app.store, w) + "\n" + (missing ? "Choose an Agent Lab profile" : WakeUiModel.wordBadges(w))
+                    + (part != null && part.changes() > 0 ? " · unsaved changes" : ""),
+                missing ? app.RED : app.MUTED, () -> { if (canEdit()) ui().open("wake:" + w.id); });
         }
-        app.space(form, 8);
-        form.addView(app.text(WakeUiModel.LOCKED_PHONE_NOTE, 12, app.AMBER, false));
+        SettingsDraft.Part unsaved = ui().draft().find("wake", "new");
+        if (unsaved != null && unsaved.changes() > 0)
+            ui().link(form, "New wake word", "Not saved yet", app.AMBER, () -> { if (canEdit()) ui().open("wake:new"); });
+        ui().button(form, "Add wake word", () -> { if (canEdit()) ui().open("wake:new"); });
+        ui().warn(form, WakeUiModel.LOCKED_PHONE_NOTE, app.AMBER);
     }
 
     private void deleteWord(final WakeStore.WakeWord word) {
@@ -425,7 +429,8 @@ final class WakeUi {
             + "\" and its personalization examples are removed from this device.", () -> {
             boolean ok = WakeControl.loadStore(app).removeWakeWord(word.id);
             app.toast(ok ? "Wake word deleted." : "That wake word was already gone.");
-            showWords();
+            ui().draft().remove("wake", word.id);
+            ui().open("wake:words");
         });
     }
 
@@ -449,111 +454,120 @@ final class WakeUi {
 
     // ---- Wake word editor ----
 
-    private void showEditor(String id) {
-        if (!canEdit()) return;
-        stopPolling();
-        ensureControllers();
-        currentPage = "editor";
+    private static final String[] WORD_FIELDS = {"phrase", "variants", "aliases", "prompt", "profile", "mode", "speaker", "personal"};
+
+    private SettingsDraft.Part wordPart(String id, WakeStore.WakeWord w) {
+        SettingsDraft.Part part = ui().draft().part("wake", id);
+        String[] stored = {w.phrase, w.variants ? "1" : "", w.aliases, w.prompt, w.profileId, Voice.normalizeMode(w.mode),
+            WakeStore.SPEAKER_OWNER.equals(w.speaker) ? WakeStore.SPEAKER_OWNER : WakeStore.SPEAKER_ANYONE, w.personal ? "1" : ""};
+        for (int i = 0; i < WORD_FIELDS.length; i++) part.sync(WORD_FIELDS[i], stored[i]);
+        part.saver = new WordSaver();
+        return part;
+    }
+
+    private static WakeStore.WakeWord apply(SettingsDraft.Part part, WakeStore.WakeWord w) {
+        w.phrase = part.get("phrase");
+        w.variants = part.on("variants");
+        w.aliases = part.get("aliases");
+        w.prompt = part.get("prompt");
+        w.profileId = part.get("profile");
+        w.mode = part.get("mode");
+        w.speaker = part.get("speaker");
+        w.personal = part.on("personal");
+        return w;
+    }
+
+    private final class WordSaver extends SettingsDraft.Saver {
+        @Override String screen(SettingsDraft.Part part) { return "wake:" + part.id; }
+        @Override boolean gone(SettingsDraft.Part part) {
+            return !part.id.equals("new") && WakeControl.loadStore(app).findWakeWord(part.id) == null;
+        }
+        private WakeStore.WakeWord candidate(WakeStore store, SettingsDraft.Part part) {
+            WakeStore.WakeWord w = part.id.equals("new") ? new WakeStore.WakeWord() : store.findWakeWord(part.id);
+            if (w == null) throw new IllegalArgumentException("That wake word no longer exists.");
+            return apply(part, w);
+        }
+        @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
+            if (running()) return new SettingsDraft.Problem("", "Stop listening before changing wake settings.");
+            try {
+                WakeStore store = WakeControl.loadStore(app);
+                WakeStore.WakeWord candidate = candidate(store, part);
+                String error = store.wakeWordProblem(candidate);
+                if (error == null) {
+                    List<WakeStore.WakeWord> all = store.wakeWords();
+                    boolean replaced = false;
+                    for (int i = 0; i < all.size(); i++) if (all.get(i).id.equals(candidate.id)) { all.set(i, candidate); replaced = true; }
+                    if (!replaced) all.add(candidate);
+                    error = store.keywordProblem(all, ModelFiles.dictionary(app));
+                }
+                if (error == null) return null;
+                // Mark the field the message is about, when the form has one.
+                String field = error.contains("prompt") ? "prompt"
+                    : error.startsWith("Choose an Agent Lab profile") || error.startsWith("Choose voice or text")
+                    || error.startsWith("Choose who may") ? "" : "phrase";
+                return new SettingsDraft.Problem(field, error);
+            } catch (Exception e) { return new SettingsDraft.Problem("phrase", message(e)); }
+        }
+        @Override SettingsDraft.Step save(SettingsDraft.Part part) throws Exception {
+            WakeStore store = WakeControl.loadStore(app);
+            WakeStore.WakeWord candidate = candidate(store, part);
+            if (part.id.equals("new")) {
+                HashSet<String> before = new HashSet<>();
+                for (WakeStore.WakeWord w : store.wakeWords()) before.add(w.id);
+                store.addWakeWord(candidate);
+                for (WakeStore.WakeWord w : store.wakeWords()) if (!before.contains(w.id)) part.id = w.id;
+                ui().renamed("wake:new", "wake:" + part.id);
+            } else store.updateWakeWord(candidate);
+            return null;
+        }
+    }
+
+    private void editor(LinearLayout form, String id) {
         WakeStore store = WakeControl.loadStore(app);
         WakeStore.WakeWord existing = id == null ? null : store.findWakeWord(id);
-        if (id != null && existing == null) { app.toast("That wake word no longer exists."); showWords(); return; }
+        if (id != null && existing == null) { ui().warn(form, "That wake word no longer exists.", app.MUTED); return; }
         final WakeStore.WakeWord word = existing == null ? new WakeStore.WakeWord() : existing.copy();
-        editorWord = word; editorExisting = existing != null;
+        editorWord = word;
         final String savedId = existing == null ? null : existing.id;
+        final SettingsDraft.Part part = wordPart(id == null ? "new" : id, word);
         evalPending = false;
-        LinearLayout form = app.page(existing == null ? "New wake word" : "Edit wake word", "Done", app::showSettings);
-        form.addView(app.text("A wake word opens one Agent Lab profile. It does not launch other apps.", 13, app.MUTED, false));
-        app.space(form, 12);
-        final EditText phrase = app.field(form, "Wake phrase", "e.g. hey computer", word.phrase, false);
-        final Switch variants = new Switch(app);
-        variants.setText("Natural prefixes"); variants.setTextColor(app.WHITE); variants.setTextSize(15);
-        variants.setChecked(word.variants);
-        form.addView(variants);
-        app.space(form, 4);
-        form.addView(app.text("Allows hey, okay, ok and uh/um variations around the phrase.", 12, app.MUTED, false));
-        app.space(form, 12);
-        final EditText aliases = app.field(form, "Extra aliases", "Other ways you say it, comma separated", word.aliases, false);
-        final EditText prompt = app.field(form, "Optional prompt", "Sent when no command follows the wake phrase", word.prompt, false);
+        ui().note(form, "Opens one Agent Lab profile.", "A wake word opens one Agent Lab profile. It does not launch other apps.");
+        if (running()) ui().warn(form, "Stop listening to change wake words.", app.AMBER);
+        ui().field(form, "Wake phrase", "e.g. hey computer", part, "phrase", false);
+        ui().toggle(form, "Natural prefixes", "Also hey, okay, ok and uh/um around the phrase", part, "variants", null);
+        ui().field(form, "Extra aliases", "Other ways you say it, comma separated", part, "aliases", false);
+        ui().field(form, "Optional prompt", "Sent when no command follows the wake phrase", part, "prompt", false);
 
-        final String[] profileIds = new String[app.store.profiles.size()];
-        final String[] profileLabels = new String[app.store.profiles.size()];
-        for (int i = 0; i < app.store.profiles.size(); i++) {
-            profileIds[i] = app.store.profiles.get(i).id;
-            profileLabels[i] = app.store.profiles.get(i).name;
-        }
-        final String[] chosenProfile = {word.profileId == null ? "" : word.profileId};
-        final String[] profileText = {"Choose Agent Lab profile"};
-        for (int i = 0; i < profileIds.length; i++) if (profileIds[i].equals(chosenProfile[0])) profileText[0] = "Profile · " + profileLabels[i];
-        if (!chosenProfile[0].isEmpty() && !profileText[0].startsWith("Profile · ")) profileText[0] = "Profile · " + WakeStore.PROFILE_MISSING;
-        final TextView[] profileButton = new TextView[1];
-        profileButton[0] = app.button(profileText[0], false, () -> {
-            if (profileIds.length == 0) { app.toast("Add an Agent Lab profile first."); return; }
-            final String[] labels = new String[profileIds.length + 1];
-            labels[0] = "Choose profile";
-            int selected = 0;
-            for (int i = 0; i < profileIds.length; i++) {
-                labels[i + 1] = profileLabels[i];
-                if (profileIds[i].equals(chosenProfile[0])) selected = i + 1;
-            }
-            new AlertDialog.Builder(app).setTitle("Agent Lab profile")
-                .setSingleChoiceItems(labels, selected, (d, which) -> {
-                    d.dismiss();
-                    if (which == 0) { chosenProfile[0] = ""; profileButton[0].setText("Choose Agent Lab profile"); }
-                    else { chosenProfile[0] = profileIds[which - 1]; profileButton[0].setText("Profile · " + profileLabels[which - 1]); }
-                }).setNegativeButton("Cancel", null).show();
-        });
-        form.addView(profileButton[0]); app.space(form, 12);
-
-        final String[] modeChoice = {Voice.normalizeMode(word.mode)};
-        final TextView[] modeButton = new TextView[1];
-        modeButton[0] = app.button("Open as · " + WakeUiModel.modeLabel(modeChoice[0]), false, () -> {
-            final String[] labels = {"Voice", "Text"};
-            final String[] values = {Voice.MODE_VOICE, Voice.MODE_TEXT};
-            int selected = Voice.MODE_TEXT.equals(modeChoice[0]) ? 1 : 0;
-            new AlertDialog.Builder(app).setTitle("Open Agent Lab as")
-                .setSingleChoiceItems(labels, selected, (d, which) -> {
-                    d.dismiss(); modeChoice[0] = values[which];
-                    modeButton[0].setText("Open as · " + WakeUiModel.modeLabel(modeChoice[0]));
-                }).setNegativeButton("Cancel", null).show();
-        });
-        form.addView(modeButton[0]); app.space(form, 12);
-
-        final String[] speakerChoice = {WakeStore.SPEAKER_OWNER.equals(word.speaker) ? WakeStore.SPEAKER_OWNER : WakeStore.SPEAKER_ANYONE};
-        final TextView[] speakerButton = new TextView[1];
-        final TextView[] speakerDesc = new TextView[1];
-        speakerButton[0] = app.button("Speaker · " + WakeUiModel.speakerLabel(speakerChoice[0]), false, () -> {
-            String[] labels = {"Anyone", "Enrolled owner only"};
-            String[] values = {WakeStore.SPEAKER_ANYONE, WakeStore.SPEAKER_OWNER};
-            int selected = WakeStore.SPEAKER_OWNER.equals(speakerChoice[0]) ? 1 : 0;
-            new AlertDialog.Builder(app).setTitle("Who may use this wake word?")
-                .setSingleChoiceItems(labels, selected, (d, which) -> {
-                    d.dismiss(); speakerChoice[0] = values[which];
-                    speakerButton[0].setText("Speaker · " + WakeUiModel.speakerLabel(speakerChoice[0]));
-                    speakerDesc[0].setText(WakeUiModel.speakerDescription(speakerChoice[0]));
-                }).setNegativeButton("Cancel", null).show();
-        });
-        form.addView(speakerButton[0]); app.space(form, 4);
-        speakerDesc[0] = app.text(WakeUiModel.speakerDescription(speakerChoice[0]), 12, app.MUTED, false);
-        speakerDesc[0].setLineSpacing(app.dp(2), 1f); form.addView(speakerDesc[0]);
-        app.space(form, 8);
-        TextView advice = app.text(WakeUiModel.TRAINING_ADVICE, 12, app.AMBER, false);
-        advice.setLineSpacing(app.dp(2), 1f); form.addView(advice);
-        app.space(form, 14);
-
-        final Switch personal = new Switch(app);
-        if (savedId != null) {
-            personal.setText("Use personalized verifier"); personal.setTextColor(app.WHITE); personal.setTextSize(15);
-            personal.setChecked(word.personal);
-            form.addView(personal); app.space(form, 4);
-            form.addView(app.text("Opt-in. Needs at least 2 positive examples; otherwise baseline detection stays active.", 12, app.MUTED, false));
-            app.space(form, 10);
-        }
+        String chosen = part.get("profile");
+        Store.Profile profile = app.store.findProfile(chosen);
+        ui().link(form, "Profile", profile != null ? profile.name : chosen.isEmpty() ? "Choose Agent Lab profile" : WakeStore.PROFILE_MISSING,
+            profile == null && !chosen.isEmpty() ? app.RED : app.MUTED, () -> {
+                if (app.store.profiles.isEmpty()) { app.toast("Add an Agent Lab profile first."); return; }
+                final String[] labels = new String[app.store.profiles.size()];
+                int selected = -1;
+                for (int i = 0; i < labels.length; i++) {
+                    labels[i] = app.store.profiles.get(i).name;
+                    if (app.store.profiles.get(i).id.equals(part.get("profile"))) selected = i;
+                }
+                ui().pick("Agent Lab profile", labels, selected, which -> {
+                    part.set("profile", app.store.profiles.get(which).id);
+                    ui().refresh();
+                });
+            });
+        ui().choice(form, "Open as", new String[]{Voice.MODE_VOICE, Voice.MODE_TEXT}, new String[]{"Voice", "Text"}, part, "mode", null);
+        ui().choice(form, "Speaker", new String[]{WakeStore.SPEAKER_ANYONE, WakeStore.SPEAKER_OWNER},
+            new String[]{"Anyone", "Enrolled owner only"}, part, "speaker", null);
+        ui().note(form, WakeUiModel.speakerDescription(part.get("speaker")), "");
+        ui().warn(form, WakeUiModel.TRAINING_ADVICE, app.AMBER);
+        if (savedId != null)
+            ui().toggle(form, "Use personalized verifier",
+                "Needs at least 2 positive examples; otherwise baseline detection stays active", part, "personal", null);
 
         // Personalisation panel for a saved wake word.
         if (savedId != null) {
-            form.addView(app.text("Personalization", 18, app.WHITE, true)); app.space(form, 4);
-            form.addView(app.text("Experimental, opt-in per wake word. Tap Record, say the phrase, and recording stops after a short silence. Raw audio is discarded; only compact templates stay on this device (at most 5 positive and 5 negative takes).",
-                12, app.MUTED, false)); app.space(form, 6);
+            ui().section(form, "Personalization");
+            ui().note(form, "Experimental, opt-in per wake word.",
+                "Tap Record, say the phrase, and recording stops after a short silence. Raw audio is discarded; only compact templates stay on this device (at most 5 positive and 5 negative takes).");
             persSummary = app.text("", 12, app.GREEN, false); form.addView(persSummary); app.space(form, 4);
             persMessage = app.text("", 12, app.MUTED, false); form.addView(persMessage); app.space(form, 4);
             persMeter = new ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal);
@@ -568,33 +582,31 @@ final class WakeUi {
             app.marginLeft(persActions, clear, 6);
             form.addView(persActions); app.space(form, 8);
             form.addView(app.text("Held-out comparison · not stored", 13, app.WHITE, true)); app.space(form, 4);
-            final String[] evalLabel = {"positive"};
-            final String[] evalSpeakerChoice = {"self"};
             LinearLayout evalRow = app.row();
             final TextView[] evalLabelButton = new TextView[1];
             final TextView[] evalSpeakerButton = new TextView[1];
-            evalLabelButton[0] = app.button("Sample · Wake phrase", false, () -> {
+            evalLabelButton[0] = app.button("Sample · " + ("positive".equals(evalLabel) ? "Wake phrase" : "Not wake phrase"), false, () -> {
                 String[] labels = {"Wake phrase", "Not wake phrase"};
-                int selected = "positive".equals(evalLabel[0]) ? 0 : 1;
+                int selected = "positive".equals(evalLabel) ? 0 : 1;
                 new AlertDialog.Builder(app).setTitle("Evaluation sample")
                     .setSingleChoiceItems(labels, selected, (d, which) -> {
-                        d.dismiss(); evalLabel[0] = which == 0 ? "positive" : "negative";
+                        d.dismiss(); evalLabel = which == 0 ? "positive" : "negative";
                         evalLabelButton[0].setText("Sample · " + labels[which]);
                     }).setNegativeButton("Cancel", null).show();
             });
             evalRow.addView(evalLabelButton[0]);
-            evalSpeakerButton[0] = app.button("Speaker · Same speaker (me)", false, () -> {
+            evalSpeakerButton[0] = app.button("Speaker · " + ("self".equals(evalSpeaker) ? "Same speaker (me)" : "Different speaker"), false, () -> {
                 String[] labels = {"Same speaker (me)", "Different speaker"};
-                int selected = "other".equals(evalSpeakerChoice[0]) ? 1 : 0;
+                int selected = "other".equals(evalSpeaker) ? 1 : 0;
                 new AlertDialog.Builder(app).setTitle("Evaluation speaker")
                     .setSingleChoiceItems(labels, selected, (d, which) -> {
-                        d.dismiss(); evalSpeakerChoice[0] = which == 0 ? "self" : "other";
+                        d.dismiss(); evalSpeaker = which == 0 ? "self" : "other";
                         evalSpeakerButton[0].setText("Speaker · " + labels[which]);
                     }).setNegativeButton("Cancel", null).show();
             });
             app.marginLeft(evalRow, evalSpeakerButton[0], 6);
             form.addView(evalRow); app.space(form, 6);
-            form.addView(app.button("Record & compare", false, () -> recordEval(savedId, "positive".equals(evalLabel[0]), evalSpeakerChoice[0]))); app.space(form, 4);
+            form.addView(app.button("Record & compare", false, () -> recordEval(savedId, "positive".equals(evalLabel), evalSpeaker))); app.space(form, 4);
             form.addView(app.text("Tap, say the phrase, and recording stops after ~0.7 s of silence. Compare same-speaker and different-speaker results before keeping personalization on.",
                 12, app.MUTED, false)); app.space(form, 6);
             evalResult = app.text("", 12, app.WHITE, false); evalResult.setLineSpacing(app.dp(2), 1f); form.addView(evalResult); app.space(form, 6);
@@ -611,65 +623,14 @@ final class WakeUi {
             form.addView(app.text("Save this wake word first, then reopen it to record personalization examples.", 12, app.MUTED, false));
             app.space(form, 12);
         }
-        errorView = app.text("", 12, app.RED, false); errorView.setLineSpacing(app.dp(2), 1f); form.addView(errorView); app.space(form, 8);
-        LinearLayout actions = app.row();
-        actions.addView(app.button("Save wake word", true, () -> saveEditor(savedId, phrase, variants, aliases, prompt, chosenProfile, modeChoice, speakerChoice, personal)));
-        if (editorExisting) {
-            TextView del = app.button("Delete", false, () -> { if (canEdit()) deleteWord(word); });
-            del.setTextColor(app.RED); app.marginLeft(actions, del, 6);
-        }
-        form.addView(actions); app.space(form, 8);
-        form.addView(app.button("Test launch", false, () -> {
+        ui().button(form, "Test launch", () -> {
             if (!canEdit()) return;
-            WakeStore.WakeWord draft = word.copy();
-            draft.phrase = phrase.getText().toString();
-            draft.variants = variants.isChecked();
-            draft.aliases = aliases.getText().toString();
-            draft.profileId = chosenProfile[0];
-            draft.mode = modeChoice[0];
-            draft.prompt = prompt.getText().toString();
-            draft.speaker = speakerChoice[0];
-            draft.personal = personal != null && personal.isChecked();
-            testLaunch(draft);
-        }));
-        editorWord = word;
+            testLaunch(apply(part, word.copy()));
+        });
+        if (savedId != null) ui().danger(form, "Delete wake word", () -> { if (canEdit()) deleteWord(word); });
+        else ui().danger(form, "Discard", () -> { ui().draft().remove("wake", "new"); ui().close("wake:new"); });
         refreshPersonalization();
         startPolling(this::refreshPersonalization);
-    }
-
-    private void saveEditor(String savedId, EditText phrase, Switch variants, EditText aliases, EditText prompt,
-            String[] chosenProfile, String[] modeChoice, String[] speakerChoice, Switch personal) {
-        if (!canEdit()) return;
-        WakeStore store = WakeControl.loadStore(app);
-        WakeStore.WakeWord candidate = savedId == null ? new WakeStore.WakeWord() : (store.findWakeWord(savedId) == null ? new WakeStore.WakeWord() : store.findWakeWord(savedId));
-        candidate.phrase = phrase.getText().toString();
-        candidate.variants = variants.isChecked();
-        candidate.aliases = aliases.getText().toString();
-        candidate.profileId = chosenProfile[0];
-        candidate.mode = modeChoice[0];
-        candidate.prompt = prompt.getText().toString();
-        candidate.speaker = speakerChoice[0];
-        candidate.personal = personal != null && personal.isChecked();
-        String error = store.wakeWordProblem(candidate);
-        if (error == null) {
-            List<WakeStore.WakeWord> all = store.wakeWords();
-            boolean replaced = false;
-            for (int i = 0; i < all.size(); i++) if (all.get(i).id.equals(candidate.id)) { all.set(i, candidate); replaced = true; }
-            if (!replaced) all.add(candidate);
-            try { error = store.keywordProblem(all, ModelFiles.dictionary(app)); }
-            catch (IOException e) { error = message(e); }
-            catch (IllegalArgumentException e) { error = e.getMessage(); }
-        }
-        if (error != null) { if (errorView != null) errorView.setText(error); return; }
-        try {
-            if (savedId == null) store.addWakeWord(candidate);
-            else store.updateWakeWord(candidate);
-            app.toast("Wake word saved.");
-            showWords();
-        } catch (Exception e) {
-            if (errorView != null) errorView.setText(message(e));
-            else app.alert("Wake word error", message(e));
-        }
     }
 
     private void requireMicThen(String what, Runnable action) {
@@ -750,180 +711,130 @@ final class WakeUi {
 
     // ---- Listening conditions and permissions ----
 
-    private void showListening() {
-        stopPolling();
-        currentPage = "listening";
-        LinearLayout form = app.page("Wake listening", "Done", app::showSettings);
-        final WakeStore store = WakeControl.loadStore(app);
-        final WakeStore.Settings draft = store.settings();
+    // The listening settings are one draft, also shown in part on the diagnostics screen.
+    private SettingsDraft.Part listenPart(WakeStore.Settings s) {
+        SettingsDraft.Part part = ui().draft().part("listen", "");
+        part.sync("bluetooth", s.bluetooth ? "1" : "");
+        part.sync("address", s.address);
+        part.sync("device", s.device);
+        part.sync("wifi", s.wifi ? "1" : "");
+        part.sync("ssid", s.ssid);
+        part.sync("charging", s.charging ? "1" : "");
+        part.sync("any", s.any ? "1" : "");
+        part.sync("sensitivity", String.valueOf(s.sensitivity));
+        part.sync("vad", s.vad ? "1" : "");
+        part.sync("testMode", s.testMode ? "1" : "");
+        part.sync("autoRearm", s.autoRearm ? "1" : "");
+        part.sync("rearmGrace", String.valueOf(s.rearmGrace));
+        part.saver = new ListenSaver();
+        return part;
+    }
+
+    private static WakeStore.Settings apply(SettingsDraft.Part part, WakeStore.Settings s) {
+        s.bluetooth = part.on("bluetooth");
+        s.address = part.get("address");
+        s.device = part.get("device");
+        s.wifi = part.on("wifi");
+        s.ssid = part.get("ssid");
+        s.charging = part.on("charging");
+        s.any = part.on("any");
+        s.sensitivity = Integer.parseInt(part.get("sensitivity"));
+        s.vad = part.on("vad");
+        s.testMode = part.on("testMode");
+        s.autoRearm = part.on("autoRearm");
+        s.rearmGrace = Integer.parseInt(part.get("rearmGrace"));
+        return s;
+    }
+
+    // While listening a choice is shown but cannot be changed.
+    private void choiceRow(LinearLayout form, boolean editable, String title, String[] values, String[] labels,
+            SettingsDraft.Part part, String name) {
+        if (editable) { ui().choice(form, title, values, labels, part, name, null); return; }
+        int selected = Arrays.asList(values).indexOf(part.get(name));
+        ui().item(form, title, selected < 0 ? "" : labels[selected], app.MUTED, null).setAlpha(.5f);
+    }
+
+    private final class ListenSaver extends SettingsDraft.Saver {
+        @Override String screen(SettingsDraft.Part part) { return "wake:listening"; }
+        @Override SettingsDraft.Problem check(SettingsDraft.Part part) {
+            if (running()) return new SettingsDraft.Problem("", "Stop listening before changing wake settings.");
+            String problem = WakeStore.settingsProblem(apply(part, WakeControl.loadStore(app).settings()));
+            return problem == null ? null : new SettingsDraft.Problem(problem.contains("Wi-Fi") ? "ssid" : "", problem);
+        }
+        @Override SettingsDraft.Step save(SettingsDraft.Part part) {
+            WakeStore store = WakeControl.loadStore(app);
+            store.saveSettings(apply(part, store.settings()));
+            return null;
+        }
+    }
+
+    private void listening(LinearLayout form) {
+        final SettingsDraft.Part part = listenPart(WakeControl.loadStore(app).settings());
         final boolean editable = !running();
-        form.addView(app.text("Choose when the microphone may listen. Changes are saved together; stop listening before changing them.", 13, app.MUTED, false));
-        app.space(form, 12);
+        ui().note(form, "When the microphone may listen.",
+            "With no condition on, the microphone may listen whenever the service is armed. Conditions use Android callbacks and broadcasts, never scans; unmet conditions release the microphone and pause.");
+        if (!editable) ui().warn(form, "Stop listening to change these settings.", app.AMBER);
 
-        // Listening conditions.
-        form.addView(app.text("Listening conditions", 18, app.WHITE, true)); app.space(form, 4);
-        form.addView(app.text("With no condition on, the microphone may listen whenever the service is armed. Conditions use Android callbacks and broadcasts, never scans; unmet conditions release the microphone and pause.", 12, app.MUTED, false)); app.space(form, 10);
-        final Switch bluetooth = new Switch(app);
-        bluetooth.setText("Only with a selected paired Bluetooth device"); bluetooth.setTextColor(app.WHITE); bluetooth.setTextSize(14);
-        bluetooth.setChecked(draft.bluetooth); bluetooth.setEnabled(editable);
-        form.addView(bluetooth); app.space(form, 4);
-        final TextView bluetoothLine = app.text("", 12, app.MUTED, false); form.addView(bluetoothLine); app.space(form, 6);
-        final TextView bluetoothPermission = app.text("", 12, app.AMBER, false); form.addView(bluetoothPermission); app.space(form, 6);
-        final TextView[] deviceButton = new TextView[1];
-        final String[] deviceAddress = {draft.address == null ? "" : draft.address};
-        final String[] deviceName = {draft.device == null ? "" : draft.device};
-        final Runnable updateDevice = () -> deviceButton[0].setText("Paired device · "
-            + (deviceAddress[0].isEmpty() ? "Choose" : (deviceName[0].isEmpty() ? deviceAddress[0] : deviceName[0])));
-        final Runnable refreshDeviceUi = () -> {
-            boolean needBt = bluetooth.isChecked();
-            boolean btAllowed = ContextMonitor.bluetoothAllowed(app);
-            bluetoothPermission.setText(needBt && !btAllowed ? WakeUiModel.BLUETOOTH_EXPLANATION : "");
-            bluetoothPermission.setVisibility(needBt && !btAllowed ? View.VISIBLE : View.GONE);
-            deviceButton[0].setVisibility(needBt && btAllowed ? View.VISIBLE : View.GONE);
-            bluetoothLine.setVisibility(needBt ? View.VISIBLE : View.GONE);
-            bluetoothLine.setText(needBt && btAllowed ? "No Bluetooth scan is run; the paired device is matched from Android's bonded list." : "");
-            updateDevice.run();
-        };
-        bluetooth.setOnCheckedChangeListener((v, on) -> { draft.bluetooth = on; refreshDeviceUi.run(); });
-        deviceButton[0] = app.button("Paired device · Choose", false, () ->
-            pickBluetoothDeviceFor(deviceAddress, deviceName, deviceButton[0]));
-        form.addView(deviceButton[0]); app.space(form, 6);
-        refreshDeviceUi.run();
-
-        final Switch wifi = new Switch(app);
-        wifi.setText("Only on a named Wi-Fi network"); wifi.setTextColor(app.WHITE); wifi.setTextSize(14);
-        wifi.setChecked(draft.wifi); wifi.setEnabled(editable);
-        form.addView(wifi); app.space(form, 4);
-        final TextView wifiNote = app.text("", 12, app.MUTED, false); wifiNote.setLineSpacing(app.dp(2), 1f); form.addView(wifiNote); app.space(form, 4);
-        final EditText ssid = app.field(form, "Network name (SSID)", "Wi-Fi SSID", draft.ssid == null ? "" : draft.ssid, false);
-        ssid.setEnabled(editable && draft.wifi);
-        final TextView[] useCurrent = {app.button("Use current Wi-Fi", false, () -> {
+        ui().section(form, "Listening conditions");
+        ui().toggle(form, "Only with a selected paired Bluetooth device", "No scan is run", part, "bluetooth", ui()::refresh)
+            .setEnabled(editable);
+        if (part.on("bluetooth")) {
+            if (!ContextMonitor.bluetoothAllowed(app)) ui().warn(form, WakeUiModel.BLUETOOTH_EXPLANATION, app.AMBER);
+            else ui().link(form, "Paired device", part.get("address").isEmpty() ? "Choose"
+                : part.get("device").isEmpty() ? part.get("address") : part.get("device"), () -> pickBluetoothDevice(part));
+        }
+        ui().toggle(form, "Only on a named Wi-Fi network", null, part, "wifi", ui()::refresh).setEnabled(editable);
+        final TextView wifiNote = ui().warn(form, "", app.MUTED);
+        final EditText ssid = ui().field(form, "Network name (SSID)", "Wi-Fi SSID", part, "ssid", false);
+        final TextView useCurrent = app.button("Use current Wi-Fi", false, () -> {
             if (!canEdit()) return;
             String current = ContextMonitor.currentSsid(app);
             if (current == null || current.isEmpty()) { app.toast("No visible Wi-Fi network."); return; }
-            ssid.setText(current); draft.ssid = current;
-        })};
-        form.addView(useCurrent[0]); app.space(form, 4);
+            ssid.setText(current);
+        });
+        ui().add(form, useCurrent);
         final Runnable refreshWifiUi = () -> {
-            boolean on = wifi.isChecked();
+            boolean on = part.on("wifi");
             boolean editableNow = !running();
             boolean precise = has(Manifest.permission.ACCESS_FINE_LOCATION);
             boolean approximate = !precise && has(Manifest.permission.ACCESS_COARSE_LOCATION);
             boolean locationServicesOn = ContextMonitor.locationOn(app);
             ssid.setEnabled(editableNow && on);
-            useCurrent[0].setEnabled(editableNow && on && precise && locationServicesOn);
-            useCurrent[0].setAlpha(on ? 1f : .5f);
+            useCurrent.setEnabled(editableNow && on && precise && locationServicesOn);
+            useCurrent.setAlpha(on ? 1f : .5f);
             wifiNote.setText(on ? WakeUiModel.wifiConditionNote(precise, approximate, locationServicesOn,
                 permanentlyDeniedPermissions.contains(Manifest.permission.ACCESS_FINE_LOCATION)) : "");
             wifiNote.setVisibility(on ? View.VISIBLE : View.GONE);
         };
-        wifi.setOnCheckedChangeListener((v, on) -> { draft.wifi = on; refreshWifiUi.run(); });
-        refreshWifiUi.run(); app.space(form, 8);
+        ui().toggle(form, "Only while charging", null, part, "charging", null).setEnabled(editable);
+        choiceRow(form, editable, "Combine enabled conditions", new String[]{"", "1"},
+            new String[]{"All must match", "Any may match"}, part, "any");
 
-        final Switch charging = new Switch(app);
-        charging.setText("Only while charging"); charging.setTextColor(app.WHITE); charging.setTextSize(14);
-        charging.setChecked(draft.charging); charging.setEnabled(editable);
-        charging.setOnCheckedChangeListener((v, on) -> draft.charging = on);
-        form.addView(charging); app.space(form, 8);
-        final boolean[] any = {draft.any};
-        final TextView[] anyButton = new TextView[1];
-        anyButton[0] = app.button("Combine enabled conditions · " + (any[0] ? "Any may match" : "All must match"), false, () -> {
-            if (!canEdit()) return;
-            String[] labels = {"All must match", "Any may match"};
-            int selected = any[0] ? 1 : 0;
-            new AlertDialog.Builder(app).setTitle("Combine enabled conditions")
-                .setSingleChoiceItems(labels, selected, (d, which) -> {
-                    d.dismiss(); any[0] = which == 1;
-                    anyButton[0].setText("Combine enabled conditions · " + labels[which]);
-                }).setNegativeButton("Cancel", null).show();
-        });
-        anyButton[0].setEnabled(editable);
-        form.addView(anyButton[0]); app.space(form, 14);
+        ui().section(form, "Detection");
+        String[] sensitivities = new String[WakeUiModel.SENSITIVITY_LABELS.length];
+        for (int i = 0; i < sensitivities.length; i++) sensitivities[i] = String.valueOf(i);
+        choiceRow(form, editable, "Sensitivity", sensitivities, WakeUiModel.SENSITIVITY_LABELS, part, "sensitivity");
+        ui().toggle(form, "Voice activity detection (experimental)", "Skips recognition during silence", part, "vad", null)
+            .setEnabled(editable);
+        ui().note(form, "The microphone stays active while armed.",
+            "Silero VAD skips keyword inference during silence. The microphone stays active while armed; VAD errors fall back to continuous recognition.");
+        ui().toggle(form, "Test mode", "Log matches without launching", part, "testMode", null).setEnabled(editable);
 
-        // Detection.
-        form.addView(app.text("Detection", 18, app.WHITE, true)); app.space(form, 4);
-        final String[] sensitivity = {String.valueOf(draft.sensitivity)};
-        final TextView[] sensitivityButton = new TextView[1];
-        sensitivityButton[0] = app.button("Sensitivity · " + WakeUiModel.sensitivityLabel(draft.sensitivity), false, () -> {
-            if (!canEdit()) return;
-            new AlertDialog.Builder(app).setTitle("Sensitivity")
-                .setSingleChoiceItems(WakeUiModel.SENSITIVITY_LABELS, Integer.parseInt(sensitivity[0]), (d, which) -> {
-                    d.dismiss(); sensitivity[0] = String.valueOf(which);
-                    sensitivityButton[0].setText("Sensitivity · " + WakeUiModel.sensitivityLabel(which));
-                }).setNegativeButton("Cancel", null).show();
-        });
-        sensitivityButton[0].setEnabled(editable); form.addView(sensitivityButton[0]); app.space(form, 8);
-        final Switch vad = new Switch(app);
-        vad.setText("Voice activity detection (experimental)"); vad.setTextColor(app.WHITE); vad.setTextSize(14);
-        vad.setChecked(draft.vad); vad.setEnabled(editable);
-        form.addView(vad); app.space(form, 4);
-        form.addView(app.text("Silero VAD skips keyword inference during silence. The microphone stays active while armed; VAD errors fall back to continuous recognition.", 12, app.MUTED, false));
-        app.space(form, 8);
-        final Switch testMode = new Switch(app);
-        testMode.setText("Test mode (log matches without launching)"); testMode.setTextColor(app.WHITE); testMode.setTextSize(14);
-        testMode.setChecked(draft.testMode); testMode.setEnabled(editable);
-        form.addView(testMode); app.space(form, 14);
-
-        // After a match.
-        form.addView(app.text("After a match", 18, app.WHITE, true)); app.space(form, 4);
-        final Switch autoRearm = new Switch(app);
-        autoRearm.setText("Automatically re-arm"); autoRearm.setTextColor(app.WHITE); autoRearm.setTextSize(14);
-        autoRearm.setChecked(draft.autoRearm); autoRearm.setEnabled(editable);
-        form.addView(autoRearm); app.space(form, 4);
-        form.addView(app.text("Waits until other apps release the microphone, then resumes after the grace period below. Android does not expose another app's conversation state.", 12, app.MUTED, false));
-        app.space(form, 6);
-        final String[] grace = {String.valueOf(draft.rearmGrace)};
-        final TextView[] graceButton = new TextView[1];
-        graceButton[0] = app.button("Microphone idle grace · " + WakeUiModel.graceLabel(draft.rearmGrace), false, () -> {
-            if (!canEdit()) return;
-            String[] labels = new String[WakeUiModel.GRACE_SECONDS.length];
-            int selected = 0;
-            for (int i = 0; i < labels.length; i++) {
-                labels[i] = WakeUiModel.graceLabel(WakeUiModel.GRACE_SECONDS[i]);
-                if (WakeUiModel.GRACE_SECONDS[i] == Integer.parseInt(grace[0])) selected = i;
-            }
-            new AlertDialog.Builder(app).setTitle("Microphone idle grace period")
-                .setSingleChoiceItems(labels, selected, (d, which) -> {
-                    d.dismiss(); grace[0] = String.valueOf(WakeUiModel.GRACE_SECONDS[which]);
-                    graceButton[0].setText("Microphone idle grace · " + labels[which]);
-                }).setNegativeButton("Cancel", null).show();
-        });
-        graceButton[0].setEnabled(editable); form.addView(graceButton[0]); app.space(form, 14);
-
-        // Save controls before permissions so status changes after granting remain visible.
-        final Runnable applyDraft = () -> {
-            draft.bluetooth = bluetooth.isChecked();
-            draft.wifi = wifi.isChecked();
-            draft.charging = charging.isChecked();
-            draft.any = any[0];
-            draft.sensitivity = Integer.parseInt(sensitivity[0]);
-            draft.vad = vad.isChecked();
-            draft.testMode = testMode.isChecked();
-            draft.autoRearm = autoRearm.isChecked();
-            draft.rearmGrace = Integer.parseInt(grace[0]);
-            draft.ssid = ssid.getText().toString();
-            draft.address = deviceAddress[0];
-            draft.device = deviceName[0];
-        };
-        final TextView error = app.text("", 12, app.RED, false); form.addView(error); app.space(form, 6);
-        TextView save = app.button("Save listening settings", true, () -> {
-            if (!canEdit()) return;
-            applyDraft.run();
-            try {
-                store.saveSettings(draft);
-                app.toast("Listening settings saved.");
-                showListening();
-            } catch (Exception e) { error.setText(message(e)); }
-        });
-        save.setEnabled(editable); save.setAlpha(editable ? 1f : .5f);
-        form.addView(save);
-        if (!editable) { app.space(form, 4); form.addView(app.text("Stop listening to change these settings.", 12, app.AMBER, false)); }
-        app.space(form, 16);
+        ui().section(form, "After a match");
+        ui().toggle(form, "Automatically re-arm", null, part, "autoRearm", null).setEnabled(editable);
+        ui().note(form, "Resumes when the microphone is free.",
+            "Waits until other apps release the microphone, then resumes after the grace period below. Android does not expose another app's conversation state.");
+        String[] graces = new String[WakeUiModel.GRACE_SECONDS.length], graceLabels = new String[graces.length];
+        for (int i = 0; i < graces.length; i++) {
+            graces[i] = String.valueOf(WakeUiModel.GRACE_SECONDS[i]);
+            graceLabels[i] = WakeUiModel.graceLabel(WakeUiModel.GRACE_SECONDS[i]);
+        }
+        choiceRow(form, editable, "Microphone idle grace", graces, graceLabels, part, "rearmGrace");
 
         // Permissions with explanation before asking.
-        form.addView(app.text("Permissions & access", 18, app.WHITE, true)); app.space(form, 6);
-        form.addView(app.text("Each permission is requested only after you read why Android needs it. Bluetooth and Wi-Fi permissions are needed only when those listening conditions are on.", 12, app.MUTED, false));
-        app.space(form, 8);
+        ui().section(form, "Permissions & access");
+        ui().note(form, "Asked only after you read why.",
+            "Each permission is requested only after you read why Android needs it. Bluetooth and Wi-Fi permissions are needed only when those listening conditions are on.");
         final PermissionCard micCard = permissionCard(form, "Microphone", WakeUiModel.MIC_EXPLANATION);
         final PermissionCard notificationsCard = permissionCard(form, "Notifications", WakeUiModel.NOTIFICATION_EXPLANATION);
         final PermissionCard nearbyCard = Build.VERSION.SDK_INT >= 31
@@ -932,7 +843,8 @@ final class WakeUi {
         final PermissionCard locationServicesCard = permissionCard(form, "Location services", WakeUiModel.LOCATION_SERVICES_EXPLANATION);
         final PermissionCard overlayCard = permissionCard(form, "Display over other apps", WakeUiModel.OVERLAY_EXPLANATION);
         app.space(form, 10);
-        form.addView(app.text("Android can still block background launches. If a wake launch is blocked, the app shows a detection notification you can tap.", 12, app.MUTED, false));
+        ui().note(form, "Android may block a background launch.",
+            "Android can still block background launches. If a wake launch is blocked, the app shows a detection notification you can tap.");
 
         refreshListeningUi = () -> {
             if (app.isDestroyed()) return;
@@ -945,8 +857,6 @@ final class WakeUi {
                 permanentlyDeniedPermissions.remove(Manifest.permission.BLUETOOTH_CONNECT);
             if (has(Manifest.permission.ACCESS_FINE_LOCATION))
                 permanentlyDeniedPermissions.remove(Manifest.permission.ACCESS_FINE_LOCATION);
-            refreshDeviceUi.run();
-            deviceButton[0].setEnabled(editableNow);
             refreshWifiUi.run();
 
             boolean micGranted = has(Manifest.permission.RECORD_AUDIO);
@@ -1020,14 +930,14 @@ final class WakeUi {
                 overlayAllowed ? app.GREEN : app.AMBER, WakeUiModel.OVERLAY_EXPLANATION,
                 overlayAllowed ? "Manage" : "Open settings", editableNow, this::openOverlaySettings);
         };
-        refreshListening();
+        refreshListeningUi.run();
     }
 
-    private void pickBluetoothDeviceFor(final String[] address, final String[] name, final TextView button) {
+    private void pickBluetoothDevice(final SettingsDraft.Part part) {
         if (!canEdit()) return;
         if (!ContextMonitor.bluetoothAllowed(app)) {
             askPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, "Nearby devices",
-                WakeUiModel.BLUETOOTH_EXPLANATION, () -> pickBluetoothDeviceFor(address, name, button));
+                WakeUiModel.BLUETOOTH_EXPLANATION, () -> pickBluetoothDevice(part));
             return;
         }
         final List<String[]> devices = pairedDevices();
@@ -1037,18 +947,14 @@ final class WakeUi {
         for (int i = 0; i < devices.size(); i++) {
             String[] d = devices.get(i);
             labels[i + 1] = (d[1] == null || d[1].isEmpty() ? d[0] : d[1] + " · " + d[0]);
-            if (d[0].equals(address[0])) selected = i + 1;
+            if (d[0].equals(part.get("address"))) selected = i + 1;
         }
-        new AlertDialog.Builder(app).setTitle("Paired Bluetooth device")
-            .setSingleChoiceItems(labels, selected, (dial, which) -> {
-                dial.dismiss();
-                if (which == 0) { address[0] = ""; name[0] = ""; button.setText("Paired device · Choose"); }
-                else {
-                    String[] d = devices.get(which - 1);
-                    address[0] = d[0]; name[0] = d[1] == null ? d[0] : d[1];
-                    button.setText("Paired device · " + name[0]);
-                }
-            }).setNegativeButton("Cancel", null).show();
+        ui().pick("Paired Bluetooth device", labels, selected, which -> {
+            String[] d = which == 0 ? new String[]{"", ""} : devices.get(which - 1);
+            part.set("address", d[0]);
+            part.set("device", d[1] == null ? d[0] : d[1]);
+            ui().refresh();
+        });
     }
 
     private List<String[]> pairedDevices() {
@@ -1101,11 +1007,7 @@ final class WakeUi {
 
     // ---- Voice training ----
 
-    private void showVoice() {
-        stopPolling();
-        ensureControllers();
-        currentPage = "voice";
-        LinearLayout form = app.page("Voice training", "Done", app::showSettings);
+    private void training(LinearLayout form) {
         form.addView(app.text(WakeUiModel.TRAINING_ADVICE, 13, app.AMBER, false)); app.space(form, 12);
         WakeStore store = WakeControl.loadStore(app);
         SpeakerProfile profile = store.speakerProfile();
@@ -1115,9 +1017,9 @@ final class WakeUi {
         form.addView(voiceStatus); app.space(form, 4);
         voiceProfileInfo = app.text("", 12, app.MUTED, false); voiceProfileInfo.setLineSpacing(app.dp(2), 1f);
         form.addView(voiceProfileInfo); app.space(form, 10);
-        form.addView(app.text("Enrollment", 18, app.WHITE, true)); app.space(form, 6);
-        form.addView(app.text("Speak each prompt naturally. Tap Record, say the sentence, and recording stops automatically after ~0.7 s of silence. Raw audio is discarded; only normalized embeddings stay on this device. Three samples are needed for a ready profile.",
-            12, app.MUTED, false)); app.space(form, 8);
+        ui().section(form, "Enrollment");
+        ui().note(form, "Three samples make a ready profile.",
+            "Speak each prompt naturally. Tap Record, say the sentence, and recording stops automatically after ~0.7 s of silence. Raw audio is discarded; only normalized embeddings stay on this device.");
         voicePrompt = app.text(WakeUiModel.voicePrompt(samples), 15, app.WHITE, false);
         voicePrompt.setLineSpacing(app.dp(2), 1f); form.addView(voicePrompt); app.space(form, 8);
         voiceMeter = new ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal);
@@ -1139,11 +1041,11 @@ final class WakeUi {
         app.marginLeft(enrollActions, voiceResetButton, 6);
         form.addView(enrollActions); app.space(form, 14);
 
-        form.addView(app.text("Verification test", 18, app.WHITE, true)); app.space(form, 6);
-        form.addView(app.text("Record held-out speech and check cosine similarity against your profile. This uses the same 0.6 s minimum speech rule as live candidate verification. Speaker matching is a convenience filter, not secure authentication; short wake phrases are less reliable than the enrollment sentences.",
-            12, app.MUTED, false)); app.space(form, 8);
+        ui().section(form, "Verification test");
+        ui().note(form, "A convenience filter, not authentication.",
+            "Record held-out speech and check cosine similarity against your profile. This uses the same 0.6 s minimum speech rule as live candidate verification. Speaker matching is a convenience filter, not secure authentication; short wake phrases are less reliable than the enrollment sentences.");
         final TextView[] labelButton = new TextView[1];
-        labelButton[0] = app.button("Test speaker · My voice", false, () -> {
+        labelButton[0] = app.button("Test speaker · " + (voiceOwnerLabel ? "My voice" : "Another speaker"), false, () -> {
             new AlertDialog.Builder(app).setTitle("Test speaker label")
                 .setSingleChoiceItems(new String[]{"My voice", "Another speaker"}, voiceOwnerLabel ? 0 : 1, (d, which) -> {
                     d.dismiss(); voiceOwnerLabel = which == 0;
@@ -1209,41 +1111,24 @@ final class WakeUi {
 
     // ---- Diagnostics ----
 
-    private void showDiagnostics() {
-        stopPolling();
-        ensureControllers();
-        currentPage = "diagnostics";
-        LinearLayout form = app.page("Wake diagnostics", "Done", app::showSettings);
+    private void diagnostics(LinearLayout form) {
         final WakeStore store = WakeControl.loadStore(app);
-        form.addView(app.text("Diagnostics are local: the last 100 events, observations and test results only. No recordings, notes, transcripts, SSIDs or device identifiers are stored.",
-            13, app.MUTED, false)); app.space(form, 10);
+        ui().note(form, "Kept on this phone only.",
+            "The last 100 events, observations and test results only. No recordings, notes, transcripts, SSIDs or device identifiers are stored.");
         LinearLayout top = app.row();
         top.addView(app.button("Export JSON", false, this::exportDiagnostics));
         app.marginLeft(top, app.button("Refresh", false, this::refreshDiagnostics), 6);
         app.marginLeft(top, app.button("Clear", false, () -> {
             app.confirm("Clear diagnostics?", "All local wake diagnostics and observations are removed.", () -> {
                 store.clearDiagnostics();
-                showDiagnostics();
+                ui().refresh();
             });
         }), 6);
-        form.addView(top); app.space(form, 10);
-        final WakeStore.Settings settings = store.settings();
-        final Switch testMode = new Switch(app);
-        testMode.setText("Test mode (log matches without launching)"); testMode.setTextColor(app.WHITE); testMode.setTextSize(14);
-        testMode.setChecked(settings.testMode);
-        testMode.setEnabled(!running());
-        testMode.setOnCheckedChangeListener((v, on) -> {
-            if (running()) { v.setChecked(settings.testMode); return; }
-            try {
-                WakeStore fresh = WakeControl.loadStore(app);
-                WakeStore.Settings s = fresh.settings();
-                s.testMode = on;
-                fresh.saveSettings(s);
-            } catch (Exception e) { app.toast(message(e)); v.setChecked(!on); }
-        });
-        form.addView(testMode); app.space(form, 4);
-        form.addView(app.text("Test mode logs matches without launching profiles, so you can mark Correct / False trigger and record missed triggers.", 12, app.MUTED, false));
-        app.space(form, 10);
+        ui().add(form, top);
+        ui().toggle(form, "Test mode", "Log matches without launching", listenPart(store.settings()), "testMode", null)
+            .setEnabled(!running());
+        ui().note(form, "Mark matches and record missed triggers.",
+            "Test mode logs matches without launching profiles, so you can mark Correct / False trigger and record missed triggers.");
 
         diagnosticsSummary = app.text("", 13, app.GREEN, true); form.addView(diagnosticsSummary); app.space(form, 6);
         final List<WakeStore.WakeWord> words = store.wakeWords();
@@ -1280,7 +1165,7 @@ final class WakeUi {
         })); app.space(form, 4);
         form.addView(app.text("Available while listening in test mode. No audio or notes are stored.", 12, app.MUTED, false));
         app.space(form, 10);
-        form.addView(app.text("Event log", 18, app.WHITE, true)); app.space(form, 6);
+        ui().section(form, "Event log");
         diagnosticsList = app.column(); form.addView(diagnosticsList);
         diagnosticsSignature = null;
         refreshDiagnostics();

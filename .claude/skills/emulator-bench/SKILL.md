@@ -36,7 +36,7 @@ tools/emulator.sh stop
 
 The first run of `probe.sh` needs Docker and downloads the engine inputs; `ui.py wait "Engine ready"` after each install. `probe.sh` builds committed work only, so commit first.
 
-Setting up: notifications prompt, tap `ALLOW` or `DON’T ALLOW`; `Configure inference`; `Add provider`, `Custom`, base URL `https://10.0.2.2:8787/v1`, key `dummy-secret`, `Save provider`; `Add profile`, name it, `swipe up` to `Save profile`; `Done`.
+Setting up: notifications prompt, tap `ALLOW` or `DON’T ALLOW`; `Configure inference`; `Providers`, `Add provider`, `Custom`, base URL `https://10.0.2.2:8787/v1`, key `dummy-secret`, the save icon (`tap "Save "`); `Back` until the main page; `Profiles`, `Add profile`, name it, `MCP, skills, extensions` and `Tools` as needed, `Model` to pick one, the save icon; `Close`. An app from before the Settings categories (#120) has one long page with `Save provider` and `Save profile` buttons and `Done`.
 
 ## Screen
 

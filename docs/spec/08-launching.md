@@ -10,4 +10,4 @@
 
 ## Wake words in Agent Lab
 
-Wake words and their profiles are configured in Agent Lab's Settings → Wake words; the old Wake Router app is retired and its settings cannot be imported. Any app can read profile names from the provider, so names are not private.
+Wake words and their profiles are configured in Agent Lab's Settings → Voice & wake words; the old Wake Router app is retired and its settings cannot be imported. Any app can read profile names from the provider, so names are not private.

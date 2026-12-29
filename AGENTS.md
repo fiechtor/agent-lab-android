@@ -7,7 +7,12 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 `MainActivity` → `Engine.send` → engine child process (stdin/stdout, one JSON object per line) → events back to `MainActivity.handle`.
 
 - `src/nl/fiechtor/agent/`: the whole app, in plain Java with views built in code.
-  - `MainActivity.java`: chat and settings UI, provider list and form, profile list and editor with grant cards, confirmation sheet, RPC event handling; delegates provider sign-in UI to `AuthUi`.
+  - `MainActivity.java`: chat UI, model selector, confirmation sheet, RPC event handling; delegates Settings to `SettingsUi` and provider sign-in UI to `AuthUi`.
+  - `SettingsUi.java`: the Settings shell: screen stack keyed like `category:routing` or `profile:<id>/tools`, header with back and the save icon, search, discard prompt and the row widgets. A screen redraws from the store and its draft.
+  - `Screens.java`: which screen a key names, and the Voice & wake words, Tools & add-ons, Chat, Files and About screens.
+  - `ProviderUi.java` and `ProfilesUi.java`: the provider list and form, and the profile list and editor with grant cards, frozen rules and MCP/skill/extension picks. `Icons.java` draws the header icons.
+  - `SettingsDraft.java`: pure-Java unsaved changes of one category or profile: check all parts, then save, then run the session restarts one at a time.
+  - `SettingsSearch.java`: pure-Java category status lines and search entries; never keys, tokens or system prompt text.
   - `Store.java`: pure-Java provider, profile, grant, rule and app setting records, validation, upgrade from the single provider setting and schema 2, the per-profile route-simple-commands switch and routed-result voice (speak/chime/silence), and the app-wide Home Assistant MCP server pick.
   - `Grants.java`: pure-Java tool catalog, gate decision and exact rule matching.
   - `ShellGuard.java`: pure-Java cc-safety-net policy with the shell guard's protected paths.
@@ -27,10 +32,10 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionReader.java` and `Json.java`: pure-Java reading of the profile's session files for the two session tools.
   - `McpServers.java` and `McpClient.java`: pure-Java MCP server records, address rule, pasted JSON, engine tool names (must match Pi-Bolt's), per-start `mcp.json` and environment, and the streamable HTTP client for listing tools and skills, reading a skill's files (protocol 2026-07-28 for skills, which some servers need, with the session protocol as fallback) and calling a tool, with UnsentException/RejectedException separating definitely-not-run calls from unknown outcomes.
   - `DecisionsClient.java`: pure-Java one-request client for a provider's `POST /decisions` endpoint (choice and extraction questions, timeouts, errors, refusals; the key stays in the request header and out of errors).
-  - `RoutingUi.java`: the Routing section in Settings for the Home Assistant server picker, the app-wide decision and extraction models with a Test action, and the scheduled timed-command list and exact-alarm access status.
+  - `RoutingUi.java`: the Routing category in Settings for the Home Assistant server picker, the app-wide decision and extraction models with a Test action, and the scheduled timed-command list and exact-alarm access status.
   - `TimedCommands.java`: pure-Java storage and policy for timed routed commands (due window, retry, grant checks, cancellation, restart reconciliation, pending results).
   - `TimedAlarm.java`, `TimedCommandReceiver.java`, `TimedCommandService.java`: Android exact alarms, boot/permission reconciliation and the foreground service that runs a due command with a wake lock and retries Home Assistant only when the action was not sent.
-  - `McpUi.java`: MCP server list and form, and the picks and tool grants in the profile editor.
+  - `McpUi.java`: MCP server list and form, and the description of MCP calls for the confirmation sheet.
   - `PhoneTools.java`: pure-Java catalog of the phone tools (name, area, Android access, confirmation wording) and the checks on their arguments.
   - `PhoneTargets.java`: pure-Java lookup details and change checks for phone tools that act on one notification, calendar event or contact.
   - `AccessWait.java` and `PhoneAccess.java`: the wait for a missing Android access (pure Java, with its deadline) and what asks Android for it, including special-access settings screens.
@@ -40,11 +45,11 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `McpSkills.java` and `Yaml.java`: pure-Java skills an MCP server offers (`io.modelcontextprotocol/skills`): list entries, what keeps one from being imported, the download checked against the listed checksums, sizes and frontmatter, and YAML frontmatter.
   - `SkillLibrary.java`: pure-Java shared skill list, approved/previous/pending versions, profile skill picks, session loading and quarantine.
   - `SkillCopies.java`: pure-Java per-session copies of the picked skills (`profiles/<id>/skills/`), which the engine loads and the read-only file tools may open.
-  - `SkillsUi.java`: the Skills section in Settings with folder/zip pickers, pending list, and the skill picks in the profile editor.
+  - `SkillsUi.java`: the Skills screen in Settings with folder/zip pickers and pending list.
   - `Extensions.java`: pure-Java extension manifest validation, settings normalization/JSON, file hashes/diffs, submission readability and wrapper status parsing.
   - `ExtensionLibrary.java`: pure-Java shared extension list with versions, exact copies, settings, test records, per-session selection and quarantine.
   - `ExtensionCopies.java`: pure-Java per-session extension copies and `AGENTLAB_EXTENSIONS` entries.
-  - `ExtensionsUi.java`: Extensions list/settings forms, profile extension picks and tool grants, approval screen and the Builder's test prompt/result screen.
+  - `ExtensionsUi.java`: Extensions list and settings screens, the approval screen and the Builder's test prompt/result screen.
   - `Builder.java`: pure-Java built-in Builder profile, its fixed id and tools, and skill-folder workspace confinement.
   - `Proposals.java`: pure-Java Builder profile-change proposals: validation, dependencies, labels, storage format and applying selected changes.
   - `BuilderTools.java`: pure-Java parsing for the Builder's tool calls and responses.
@@ -81,7 +86,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SpeakerProfile.java`, `SpeakerModel.java`, `SpeakerFacts.java`, `SpeakerCheck.java`, `SpeakerVerifier.java`, `WakeSpeaker.java`: voice-training embeddings, speaker facts, the strict fail-closed voice check of a whole locked command and verification tests.
   - `AudioFeatures.java`, `AudioHistory.java`, `SpeakerSegments.java`, `WakeEvalStats.java`: pure audio/speaker segmentation helpers and held-out evaluation aggregates.
   - `ContextReason.java`, `ContextRules.java`, `MicrophoneRetryPolicy.java`, `RearmFlow.java`, `RearmPolicy.java`, `SpeechGate.java`, `FallbackGate.java`, `TemplateGate.java`, `KeywordPhrases.java`, `WakeDeliveryPolicy.java`, `WakeFallbackPolicy.java`, `WakeLifecycle.java`, `WakeSink.java`: pure listening-condition, microphone-retry, re-arm, speech/template/fallback gates, wake-phrase expansion, wake delivery/fallback/lifecycle policies and the sink interface.
-  - `WakeUi.java` and `WakeUiModel.java`: Wake words settings screens and pure status/permission/evaluation formatting; `Launch.java`, `LaunchAuth.java` and `MainActivity.java` carry internal wake launches, trusted tokens and restricted commands.
+  - `WakeUi.java` and `WakeUiModel.java`: the wake word screens in Settings and pure status/permission/evaluation formatting; `Launch.java`, `LaunchAuth.java` and `MainActivity.java` carry internal wake launches, trusted tokens and restricted commands.
   - `AssistantService.java`, `AssistantSessionService.java`, `AssistantSession.java`: the phone's assistant role; the session draws the bottom sheet over the open app and runs one spoken turn. `AssistantRecognitionService.java` only satisfies Android's requirement and refuses other apps.
   - `LockedListen.java`: the assistant on a locked phone: records the command, checks the whole clip against the trained voice (`CommandVoice.java`), and only then transcribes it for the wake command path.
   - `AssistantPolicy.java`: pure-Java rules for continuing a chat and what a locked phone allows.
@@ -94,7 +99,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
 - `tests/mcp-skills.sh`: the skills import against the official example server and conformance client scenarios, at pinned versions (needs Node); run in CI.
-- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, web search parsing and fallback, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, the chat model (live events, history and routed records), OAuth credential storage/refresh/login snapshots, session token restriction, the decisions client and routing settings, intent routing and the routing glue, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals, timed command storage/policy, and wake word storage, hand-over, speaker facts, personalization math, service state, audio source, guard and UI model; run in CI.
+- `tests/java-tests.sh` and `tests/java/`: pure-Java tests for store, settings drafts and search, validation, upgrade, grants and their defaults, rules, workspace confinement, inbox/outbox file copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmations, phone tool grants and execution checks, the Android access wait, web search parsing and fallback, the ask queue, the session reader, todo summaries, engine files, sessions, run queue, session path confinement, atomic file writes, wake-lock policy, the chat model (live events, history and routed records), OAuth credential storage/refresh/login snapshots, session token restriction, the decisions client and routing settings, intent routing and the routing glue, skill validation, snapshots, zip import, versions, approvals, profile skill picks, skill quarantine, extension manifests, settings/encryption, versions, test records, approvals, extension copies, profile extension grants, the built-in Builder profile and tools, skill/extension submissions and proposals, timed command storage/policy, and wake word storage, hand-over, speaker facts, personalization math, service state, audio source, guard and UI model; run in CI.
 
 ## Where things are
 

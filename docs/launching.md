@@ -38,7 +38,7 @@ with that token; missing or unknown speaker facts are treated as `mismatch`
 when restricted. A wake intent received while locked is never queued or saved,
 and is handed to the restricted wake-command path instead.
 
-Wake words are configured under Settings → Wake words. Only Agent Lab profiles
+Wake words are configured under Settings → Voice & wake words. Only Agent Lab profiles
 are targets. On a locked phone only routed home commands may run: the profile
 must have **Route simple commands** on and Allow grants for every tool used;
 Ask tools are refused while the phone is locked. Restricted wake commands are
