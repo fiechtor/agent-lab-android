@@ -37,11 +37,11 @@ public class WakeService extends Service {
     private final HeadlessListen headless = new HeadlessListen(new HeadlessListen.Host() {
         public boolean conditionsMatch() { return monitor != null && monitor.matches(); }
         public boolean otherAudio(VoiceIO.Input own) {
-            return AppAudio.busyBesides(own != null && ((AndroidRecognizer) own).recording());
+            return AppAudio.busyBesides(SpeechInputs.recording(own));
         }
         public boolean hasSpeakerProfile() { return store.hasSpeakerProfile(); }
         public boolean stopping() { return stopping; }
-        public VoiceIO.Input recognizer() { return new AndroidRecognizer(WakeService.this); }
+        public VoiceIO.Input recognizer() { return SpeechInputs.recognizer(WakeService.this, recognitionEngine()); }
         public void note(String detail, WakeStore.WakeWord word) {
             store.addDiagnostic("handover", detail, word == null ? null : word.phrase, null, null);
         }
@@ -194,6 +194,13 @@ public class WakeService extends Service {
 
     static WakeStore loadStore(Context context) {
         return new WakeStore(new AppStorage.Prefs(context.getSharedPreferences("agentlab", Context.MODE_PRIVATE)));
+    }
+
+    // The app-wide recognizer setting can change while the wake service runs.
+    private String recognitionEngine() {
+        String saved = getSharedPreferences("agentlab", MODE_PRIVATE).getString(Store.RECOGNITION_ENGINE_KEY, null);
+        if (saved != null) return Store.normalizeRecognitionEngine(saved);
+        return appStore == null ? Store.RECOGNITION_ANDROID : appStore.recognitionEngine;
     }
 
     private boolean readMicKnown() {
@@ -396,7 +403,7 @@ public class WakeService extends Service {
             c.mic = mic;
             mic.setSilenceListener(() -> main.post(WakeService.this::reconcile));
             final WakePipeline pipeline = new WakePipeline(modelDir, source, store, words, settings,
-                dictionary, new AndroidHandoverSpeech(this), this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
+                dictionary, SpeechInputs.handover(this, recognitionEngine()), this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
             c.pipeline = pipeline;
             main.post(() -> {
                 if (capture == c && !c.cancelled && !stopping) {

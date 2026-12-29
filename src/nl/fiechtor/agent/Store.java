@@ -28,6 +28,9 @@ final class Store {
     static final String SUGGESTED_EXTRACTION_MODEL = "cloudflare/clairic";
     // Spoken routed commands: read a short sentence (default), play a chime, or stay silent.
     static final String ROUTE_SPEAK = "speak", ROUTE_CHIME = "chime", ROUTE_SILENCE = "silence";
+    // On-device speech recognition: Android's own recognizer (default) or sherpa-onnx.
+    static final String RECOGNITION_ANDROID = "android", RECOGNITION_SHERPA = "sherpa";
+    static final String RECOGNITION_ENGINE_KEY = "recognition_engine";
     static final String[] THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"};
 
     static final class Provider {
@@ -235,6 +238,7 @@ final class Store {
     static final String VOICE_HOLOGRAM = "hologram", VOICE_WAVES = "waves", VOICE_HYBRID = "hybrid";
     String voiceStyle = VOICE_HOLOGRAM;
     String speechEngine = "";
+    String recognitionEngine = RECOGNITION_ANDROID;
     // App-wide decision and extraction models, each a provider id and a model id.
     String decisionProviderId = "", decisionModel = "";
     String extractionProviderId = "", extractionModel = "";
@@ -503,6 +507,7 @@ final class Store {
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
         speechEngine = bytes.get("speech_engine", "").trim();
+        recognitionEngine = normalizeRecognitionEngine(bytes.get(RECOGNITION_ENGINE_KEY, RECOGNITION_ANDROID));
         voiceStyle = voiceStyle(bytes.get("voice_style", ""));
         showThinking = !"false".equals(bytes.get("show_thinking", ""));
         decisionProviderId = bytes.get("decision_provider", "");
@@ -1496,6 +1501,20 @@ final class Store {
         else w.put("speech_engine", next);
         w.commit(bytes);
         speechEngine = next;
+    }
+
+    static String normalizeRecognitionEngine(String engine) {
+        return RECOGNITION_SHERPA.equals(engine == null ? "" : engine.trim().toLowerCase(Locale.ROOT))
+            ? RECOGNITION_SHERPA : RECOGNITION_ANDROID;
+    }
+
+    void setRecognitionEngine(String engine) {
+        String next = normalizeRecognitionEngine(engine);
+        if (next.equals(recognitionEngine)) return;
+        Write w = new Write();
+        w.put(RECOGNITION_ENGINE_KEY, next);
+        w.commit(bytes);
+        recognitionEngine = next;
     }
 
     void setDecisionModel(String providerId, String model) { setRoutingModel(true, providerId, model); }

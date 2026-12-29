@@ -37,8 +37,9 @@ final class VoiceController {
 
     private final MainActivity main;
     private final Host host;
-    private final VoiceIO.Input input;
+    private VoiceIO.Input input;
     private final VoiceIO.Output output;
+    private String recognitionEngine = Store.RECOGNITION_ANDROID;
 
     private VoiceTurns.View view = VoiceTurns.View.CHAT;
     private VoiceTurns.State state = VoiceTurns.State.IDLE;
@@ -74,6 +75,36 @@ final class VoiceController {
     List<String> voices(String language) { return output.voices(Voice.normalizeLanguage(language)); }
     List<String[]> engines() { return output.engines(); }
     void setEngine(String engine) { output.setEngine(engine); }
+
+    void setRecognitionEngine(String engine) {
+        String next = Store.normalizeRecognitionEngine(engine);
+        if (next.equals(recognitionEngine)) return;
+        stopListening();
+        input.destroy();
+        recognitionEngine = next;
+        input = SpeechInputs.recognizer(main, next);
+        modelReadyLanguage = ""; modelChecking = false; modelDownloading = false;
+        notice = "";
+        if (active) render();
+    }
+
+    // The stored model was deleted, so the next listen checks for it again.
+    void modelDeleted() {
+        modelReadyLanguage = ""; modelChecking = false; modelDownloading = false;
+        if (active) { notice = ""; render(); }
+    }
+
+    void downloadModelForSettings(final String language, final VoiceIO.Input.ModelCallback callback) {
+        final String lang = Voice.normalizeLanguage(language);
+        input.requestModel(lang, new VoiceIO.Input.ModelCallback() {
+            public void status(final int state, final String message) {
+                main.runOnUiThread(() -> {
+                    if (state == VoiceIO.Input.MODEL_READY) modelReadyLanguage = lang;
+                    callback.status(state, message);
+                });
+            }
+        });
+    }
 
     void clearViews() {
         barSlot = null; barStatus = null; barCaption = null; barMic = null;
@@ -408,6 +439,7 @@ final class VoiceController {
 
     void destroy() {
         stopListening();
+        input.destroy();
         ++speechGeneration;
         output.shutdown();
         keepScreenOn = false;
@@ -472,7 +504,9 @@ final class VoiceController {
         prepareListen(purpose);
     }
 
-    private static String noRecognizerNotice() {
+    private String noRecognizerNotice() {
+        if (Store.RECOGNITION_SHERPA.equals(recognitionEngine))
+            return "sherpa-onnx speech recognition needs an arm64 device.";
         return android.os.Build.VERSION.SDK_INT < 31
             ? "On-device speech recognition needs Android 12 or later."
             : "No on-device speech recognizer is available on this device.";
@@ -488,13 +522,13 @@ final class VoiceController {
         String language = currentLanguage();
         if (language.equals(modelReadyLanguage)) { startListening(purpose); return; }
         if (modelDownloading) {
-            notice = "Downloading on-device speech for " + language + "…";
+            notice = "Downloading speech model for " + language + "…";
             render();
             return;
         }
         if (modelChecking) { pendingListen = true; pendingListenFor = purpose; return; }
         modelChecking = true; pendingListen = true; pendingListenFor = purpose;
-        notice = "Checking on-device speech…";
+        notice = "Checking speech recognition…";
         render();
         final String lang = language;
         input.checkModel(lang, new VoiceIO.Input.ModelCallback() {
@@ -544,7 +578,8 @@ final class VoiceController {
         }
         modelChecking = false; modelDownloading = false;
         pendingListen = false; pendingListenFor = null;
-        notice = message == null ? "On-device speech recognition is unavailable." : message;
+        notice = message == null ? (Store.RECOGNITION_SHERPA.equals(recognitionEngine)
+            ? "sherpa-onnx speech recognition is unavailable." : "On-device speech recognition is unavailable.") : message;
         if (active) {
             if (state == VoiceTurns.State.LISTENING) state = VoiceTurns.State.IDLE;
             render();
@@ -564,7 +599,7 @@ final class VoiceController {
                     if (status == VoiceIO.Input.MODEL_READY) {
                         modelReadyLanguage = lang;
                         callback.status(status, message);
-                    } else if (status == VoiceIO.Input.MODEL_NEEDS_DOWNLOAD) {
+                    } else if (status == VoiceIO.Input.MODEL_NEEDS_DOWNLOAD && !(input instanceof SherpaRecognizer)) {
                         callback.status(VoiceIO.Input.MODEL_DOWNLOADING, message + " Requesting the download…");
                         input.requestModel(lang, new VoiceIO.Input.ModelCallback() {
                             public void status(final int st, final String msg) {

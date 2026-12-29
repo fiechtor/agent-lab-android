@@ -220,6 +220,7 @@ public class MainActivity extends Activity {
             public void voiceToast(String message){toast(message);}
         });
         voice.setEngine(store.speechEngine);
+        voice.setRecognitionEngine(store.recognitionEngine);
         launchProcessed=false;
         boolean restoredPending=false;
         if(b!=null){
@@ -1161,6 +1162,11 @@ public class MainActivity extends Activity {
     }
     List<String[]> speechEngines(){return voice==null?new ArrayList<String[]>():voice.engines();}
     void setSpeechEngine(String engine){store.setSpeechEngine(engine);if(voice!=null)voice.setEngine(engine);}
+    void setRecognitionEngine(String engine){
+        store.setRecognitionEngine(engine);
+        if(voice!=null)voice.setRecognitionEngine(store.recognitionEngine);
+    }
+    String sherpaModelSummary(){return SherpaModelManager.summary(this);}
     void checkRecognition(String language,TextView result){
         if(voice==null)return;
         result.setTextColor(MUTED);result.setText("Checking "+language+"…");
@@ -1169,6 +1175,27 @@ public class MainActivity extends Activity {
             result.setText(message);
             result.setTextColor(state==VoiceIO.Input.MODEL_READY?GREEN
                 :(state==VoiceIO.Input.MODEL_UNSUPPORTED||state==VoiceIO.Input.MODEL_ERROR?RED:MUTED));
+        }));
+    }
+    void downloadRecognition(String language,TextView result){
+        if(voice==null)return;
+        result.setTextColor(MUTED);result.setText("Downloading speech model…");
+        voice.downloadModelForSettings(language,(state,message)->runOnUiThread(()->{
+            if(isDestroyed())return;
+            result.setText(message);
+            result.setTextColor(state==VoiceIO.Input.MODEL_READY?GREEN
+                :(state==VoiceIO.Input.MODEL_UNSUPPORTED||state==VoiceIO.Input.MODEL_ERROR?RED:MUTED));
+            if(state==VoiceIO.Input.MODEL_READY)settingsUi.refresh();
+        }));
+    }
+    void deleteSherpaModel(TextView result){
+        result.setTextColor(MUTED);result.setText("Deleting speech model…");
+        SherpaModelManager.delete(this,()->runOnUiThread(()->{
+            if(isDestroyed())return;
+            if(voice!=null)voice.modelDeleted();
+            result.setText("Speech model deleted.");
+            result.setTextColor(MUTED);
+            settingsUi.refresh();
         }));
     }
     void switchProfile(String id){

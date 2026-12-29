@@ -12,11 +12,13 @@ import java.util.Arrays;
 final class LockedListen {
     interface Done {
         // command is null when nothing may run; heardSpeech tells silence from a refused voice.
-        void done(SpeakerFacts.Fact speaker, String command, boolean heardSpeech);
+        // notice is set when the selected recognizer could not run at all.
+        void done(SpeakerFacts.Fact speaker, String command, boolean heardSpeech, String notice);
     }
 
     private static final long RESULT_WAIT_MS = 8000L;
     private final Context app;
+    private final String engine;
     private final Done done;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean cancelled;
@@ -24,8 +26,9 @@ final class LockedListen {
     private WakeSpeech.Session session;
     private boolean finished;
 
-    LockedListen(Context context, Done done) {
+    LockedListen(Context context, String engine, Done done) {
         app = context.getApplicationContext();
+        this.engine = engine;
         this.done = done;
     }
 
@@ -47,19 +50,19 @@ final class LockedListen {
             ModelFiles.ensure(app);
             File models = ModelFiles.dir(app);
             SpeakerProfile profile = WakeService.loadStore(app).speakerProfile();
-            if (profile == null || !profile.ready()) { deliver(SpeakerFacts.Fact.MISMATCH, null, false); return; }
+            if (profile == null || !profile.ready()) { deliver(SpeakerFacts.Fact.MISMATCH, null, false, null); return; }
             verifier = SpeakerVerifier.create(models, profile);
             short[] heard = record(models);
             if (cancelled) return;
-            if (heard == null) { deliver(SpeakerFacts.Fact.MISMATCH, null, false); return; }
+            if (heard == null) { deliver(SpeakerFacts.Fact.MISMATCH, null, false, null); return; }
             final SpeakerVerifier v = verifier;
             SpeakerCheck.Verdict verdict = SpeakerCheck.check(true, true, 0, heard, 0,
                 p -> CommandVoice.speechFrames(models, p),
                 (pcm, start, end) -> v.verify(CommandVoice.paddedSegment(pcm, start, end)).accepted);
-            if (verdict.fact != SpeakerFacts.Fact.MATCH) { deliver(verdict.fact, null, true); return; }
+            if (verdict.fact != SpeakerFacts.Fact.MATCH) { deliver(verdict.fact, null, true, null); return; }
             main.post(() -> transcribe(heard));
         } catch (Exception | LinkageError e) {
-            deliver(SpeakerFacts.Fact.MISMATCH, null, false);
+            deliver(SpeakerFacts.Fact.MISMATCH, null, false, null);
         } finally {
             if (verifier != null) try { verifier.release(); } catch (Throwable ignored) {}
         }
@@ -101,29 +104,39 @@ final class LockedListen {
 
     private void transcribe(short[] heard) {
         if (finished) return;
-        AndroidHandoverSpeech speech = new AndroidHandoverSpeech(app);
-        if (!speech.available()) { finish(SpeakerFacts.Fact.MATCH, null, true); return; }
+        WakeSpeech.Factory speech = SpeechInputs.handover(app, engine);
+        if (!speech.available()) {
+            finish(SpeakerFacts.Fact.MATCH, null, true, SpeechInputs.unavailableNotice(speech));
+            return;
+        }
         session = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
             public void onPartial(String text) {}
             public void onResult(String text) { main.post(() -> finish(SpeakerFacts.Fact.MATCH, text, true)); }
-            public void onError(int code, String message) { main.post(() -> finish(SpeakerFacts.Fact.MATCH, null, true)); }
+            public void onError(int code, String message) {
+                main.post(() -> finish(SpeakerFacts.Fact.MATCH, null, true,
+                    message == null || message.isEmpty() ? "Speech recognition failed." : message));
+            }
             public void onEndOfSpeech() {}
         });
-        if (session == null) { finish(SpeakerFacts.Fact.MATCH, null, true); return; }
+        if (session == null) { finish(SpeakerFacts.Fact.MATCH, null, true, "Speech recognition could not start."); return; }
         session.feed(heard, 0, heard.length);
         session.finish();
         main.postDelayed(() -> finish(SpeakerFacts.Fact.MATCH, null, true), RESULT_WAIT_MS);
     }
 
-    private void deliver(SpeakerFacts.Fact fact, String command, boolean heardSpeech) {
-        main.post(() -> finish(fact, command, heardSpeech));
+    private void deliver(SpeakerFacts.Fact fact, String command, boolean heardSpeech, String notice) {
+        main.post(() -> finish(fact, command, heardSpeech, notice));
     }
 
     private void finish(SpeakerFacts.Fact fact, String command, boolean heardSpeech) {
+        finish(fact, command, heardSpeech, null);
+    }
+
+    private void finish(SpeakerFacts.Fact fact, String command, boolean heardSpeech, String notice) {
         if (finished) return;
         finished = true;
         if (session != null) session.cancel();
         session = null;
-        done.done(fact, command, heardSpeech);
+        done.done(fact, command, heardSpeech, notice);
     }
 }

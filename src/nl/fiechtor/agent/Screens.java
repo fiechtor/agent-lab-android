@@ -79,11 +79,13 @@ final class Screens {
     private void voice(LinearLayout form) {
         SettingsDraft.Part part = ui().draft().part("speech", "");
         part.sync("engine", app.store.speechEngine);
+        part.sync("recognition", app.store.recognitionEngine);
         part.sync("style", app.store.voiceStyle);
         part.saver = new SettingsDraft.Saver() {
             @Override String screen(SettingsDraft.Part p) { return "category:" + SettingsSearch.VOICE; }
             @Override SettingsDraft.Step save(SettingsDraft.Part p) {
                 app.setSpeechEngine(p.get("engine"));
+                app.setRecognitionEngine(p.get("recognition"));
                 app.store.setVoiceStyle(p.get("style"));
                 return null;
             }
@@ -104,17 +106,32 @@ final class Screens {
         }
         ui().choice(form, "Speech engine", values, labels, part, "engine", null);
         ui().note(form, "Audio stays on the phone.", "App-wide text-to-speech engine with offline voices. Audio stays on the phone.");
+        ui().choice(form, "Recognition engine", new String[]{Store.RECOGNITION_ANDROID, Store.RECOGNITION_SHERPA},
+            new String[]{"Android on-device", "sherpa-onnx"}, part, "recognition", null);
+        ui().note(form, "Recognition stays on the phone.",
+            "Android on-device is the default and needs Android 12 or later. sherpa-onnx uses a downloaded English model and never sends audio online. Language is set in each profile (active: "
+                + languageForVoice() + ").");
         ui().choice(form, "Voice screen", new String[]{Store.VOICE_HOLOGRAM, Store.VOICE_WAVES, Store.VOICE_HYBRID},
             new String[]{"Hologram", "Waves", "Hybrid"}, part, "style", null);
         Store.Profile active = app.store.activeProfile();
         final String language = active == null ? Voice.DEFAULT_LANGUAGE : Voice.normalizeLanguage(active.voiceLanguage);
-        ui().note(form, "Recognition stays on the phone.",
-            "Speech recognition stays on the phone and needs Android 12 or later. Language is set in each profile (active: " + language + ").");
         final TextView status = app.text("", 12, app.MUTED, false);
         ui().button(form, "Check recognition model · " + language, () -> app.checkRecognition(language, status));
         form.addView(status);
+        ui().note(form, "sherpa-onnx English model · " + SherpaModel.sizeText(),
+            "Stored in " + SherpaModel.storedLocation() + ". Downloaded on request; audio stays on the phone. Model: Kroko-ASR community model, CC-BY-SA 4.0.");
+        final TextView modelStatus = app.text(app.sherpaModelSummary(), 12, app.MUTED, false);
+        form.addView(modelStatus);
+        ui().button(form, "Download speech model (" + SherpaModel.sizeText() + ")",
+            () -> app.downloadRecognition(language, modelStatus));
+        ui().danger(form, "Delete speech model", () -> app.deleteSherpaModel(modelStatus));
         app.wakeUi.settingsSection(form);
         assistant(form);
+    }
+
+    private String languageForVoice() {
+        Store.Profile active = app.store.activeProfile();
+        return active == null ? Voice.DEFAULT_LANGUAGE : Voice.normalizeLanguage(active.voiceLanguage);
     }
 
     // The profile that answers when Agent Lab is the phone's default assistant.

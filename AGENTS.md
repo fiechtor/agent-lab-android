@@ -77,7 +77,8 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `Voice.java`, `VoiceCommands.java`, `VoiceTurns.java`: pure-Java voice text rules (`<speak>`, sentences, confirmation wording, settings), spoken answer classification and voice view/turn/tap policy.
-  - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
+  - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`, `SherpaRecognizer.java`, `SherpaHandoverSpeech.java`, `SherpaSpeech.java`, `SpeechInputs.java`: speech recognition and offline text-to-speech behind small interfaces. `SpeechInputs` picks the app-wide recognition engine (Android on-device by default, or sherpa-onnx) everywhere `VoiceIO.Input` or the wake hand-over is used.
+  - `SherpaModel.java` and `SherpaModelManager.java`: pure-Java pinned English streaming sherpa-onnx model files (URLs, sizes, SHA-256, wording, installed check) and the Android download/status/delete of that model into app-private storage on request. The model is not bundled in the APK; recognition never uses the network.
   - `HologramView.java`, `WaveView.java` and `Envelope.java`: the full voice screen's looks (hologram, waves or both, picked in Settings), and the pure-Java loudness of the synthesized speech over time that moves them.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `WakeStore.java`, `TestObservations.java`, `ScoreText.java`: pure-Java wake word records, listening settings/conditions, personalization templates, speaker profile, diagnostics, test observations and score formatting.
@@ -148,6 +149,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 
 ## Gotchas
 
+- `SherpaModel.java` pins the optional sherpa-onnx speech model (Kroko-ASR community model, CC-BY-SA 4.0) by Hugging Face revision, file size and SHA-256; it is downloaded only on request and never falls back silently to Android when the selected engine or its model is unavailable.
 - A new tool area also needs its built-in skill: a row in `BuiltinSkills` and `assets/skills/using-<toolkit>/SKILL.md`; `BuiltinSkillsTest` checks both, and that every tool has a line.
 - A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock` and list each new library in `licenses/LIBRARIES.md`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
 - `tests/test_rpc.py` also has its own copy of the `phone-tools.json` shape that `DroidTools.definitions` writes. `Engine.start` sets `AGENT_LAB_PHONE_EXT` for the gate's check that only `phone.js` may register `phone_` tools; update the test if that check changes.
