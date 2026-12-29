@@ -10,11 +10,8 @@ import java.util.Random;
 // The full voice screen's background: translucent ribbons and drifting sparks, after the
 // PS3 home screen. They swell and speed up with whatever is being heard or said.
 final class WaveView extends View {
-    // Asked once a frame for how loud it is now (0..1) and the colour of the state.
-    interface Source { float level(); int tint(); }
-
     private static final int RIBBONS = 5, SPARKS = 70, POINTS = 48;
-    private final Source source;
+    private final EqualizerView.Source source;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), edge = new Paint(Paint.ANTI_ALIAS_FLAG),
         spark = new Paint(Paint.ANTI_ALIAS_FLAG), back = new Paint();
     private final Path ribbon = new Path(), crest = new Path();
@@ -26,7 +23,7 @@ final class WaveView extends View {
     private float level, phase;
     private long last;
 
-    WaveView(Context context, Source source) {
+    WaveView(Context context, EqualizerView.Source source) {
         super(context);
         this.source = source;
         density = context.getResources().getDisplayMetrics().density;

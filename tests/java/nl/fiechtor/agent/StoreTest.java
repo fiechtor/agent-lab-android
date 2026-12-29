@@ -1164,6 +1164,10 @@ public class StoreTest {
         check(reloaded.showThinking, "thinking is shown by default");
         reloaded.setShowThinking(false);
         check(!Store.load(bytes, secrets, null).showThinking, "hidden thinking survives reload");
+
+        equal(Store.VOICE_EQUALIZER, reloaded.voiceStyle, "the voice screen is an equalizer by default");
+        reloaded.setVoiceStyle(Store.VOICE_WAVES);
+        equal(Store.VOICE_WAVES, Store.load(bytes, secrets, null).voiceStyle, "the voice screen style survives reload");
     }
 
     static void engineToolFlags() {

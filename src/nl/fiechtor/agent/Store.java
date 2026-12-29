@@ -231,6 +231,9 @@ final class Store {
     String activeProfileId = "";
     int confirmTimeoutSeconds = DEFAULT_CONFIRM_TIMEOUT;
     boolean showThinking = true;
+    // What the full voice screen draws behind its text.
+    static final String VOICE_EQUALIZER = "equalizer", VOICE_WAVES = "waves";
+    String voiceStyle = VOICE_EQUALIZER;
     String speechEngine = "";
     // App-wide decision and extraction models, each a provider id and a model id.
     String decisionProviderId = "", decisionModel = "";
@@ -500,6 +503,7 @@ final class Store {
             if (value >= MIN_CONFIRM_TIMEOUT && value <= MAX_CONFIRM_TIMEOUT) confirmTimeoutSeconds = value;
         } catch (NumberFormatException ignored) {}
         speechEngine = bytes.get("speech_engine", "").trim();
+        voiceStyle = VOICE_WAVES.equals(bytes.get("voice_style", "")) ? VOICE_WAVES : VOICE_EQUALIZER;
         showThinking = !"false".equals(bytes.get("show_thinking", ""));
         decisionProviderId = bytes.get("decision_provider", "");
         decisionModel = bytes.get("decision_model", "");
@@ -1469,6 +1473,15 @@ final class Store {
         w.put("show_thinking", String.valueOf(show));
         w.commit(bytes);
         showThinking = show;
+    }
+
+    void setVoiceStyle(String style) {
+        String next = VOICE_WAVES.equals(style) ? VOICE_WAVES : VOICE_EQUALIZER;
+        if (next.equals(voiceStyle)) return;
+        Write w = new Write();
+        w.put("voice_style", next);
+        w.commit(bytes);
+        voiceStyle = next;
     }
 
     void setSpeechEngine(String engine) {

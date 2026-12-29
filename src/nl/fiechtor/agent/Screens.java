@@ -79,10 +79,12 @@ final class Screens {
     private void voice(LinearLayout form) {
         SettingsDraft.Part part = ui().draft().part("speech", "");
         part.sync("engine", app.store.speechEngine);
+        part.sync("style", app.store.voiceStyle);
         part.saver = new SettingsDraft.Saver() {
             @Override String screen(SettingsDraft.Part p) { return "category:" + SettingsSearch.VOICE; }
             @Override SettingsDraft.Step save(SettingsDraft.Part p) {
                 app.setSpeechEngine(p.get("engine"));
+                app.store.setVoiceStyle(p.get("style"));
                 return null;
             }
         };
@@ -102,6 +104,8 @@ final class Screens {
         }
         ui().choice(form, "Speech engine", values, labels, part, "engine", null);
         ui().note(form, "Audio stays on the phone.", "App-wide text-to-speech engine with offline voices. Audio stays on the phone.");
+        ui().choice(form, "Voice screen", new String[]{Store.VOICE_EQUALIZER, Store.VOICE_WAVES},
+            new String[]{"Equalizer", "Waves"}, part, "style", null);
         Store.Profile active = app.store.activeProfile();
         final String language = active == null ? Voice.DEFAULT_LANGUAGE : Voice.normalizeLanguage(active.voiceLanguage);
         ui().note(form, "Recognition stays on the phone.",

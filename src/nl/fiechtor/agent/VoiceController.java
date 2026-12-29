@@ -117,9 +117,10 @@ final class VoiceController {
         if (container == null) return;
         container.removeAllViews();
         if (!active || view != VoiceTurns.View.FULL) return;
-        // The waves lie behind the whole screen; everything else is drawn over them.
+        // The equalizer or the waves lie behind the whole screen; everything else is drawn over them.
         FrameLayout layers = new FrameLayout(main);
-        layers.addView(new WaveView(main, waves), new FrameLayout.LayoutParams(-1, -1));
+        layers.addView(Store.VOICE_WAVES.equals(main.store.voiceStyle) ? new WaveView(main, visual) : new EqualizerView(main, visual),
+            new FrameLayout.LayoutParams(-1, -1));
         LinearLayout page = main.column();
         layers.addView(page, new FrameLayout.LayoutParams(-1, -1));
         container.addView(layers, new LinearLayout.LayoutParams(-1, -1));
@@ -160,7 +161,7 @@ final class VoiceController {
         updateTexts();
     }
 
-    private final WaveView.Source waves = new WaveView.Source() {
+    private final EqualizerView.Source visual = new EqualizerView.Source() {
         @Override public float level() {
             float t = SystemClock.uptimeMillis() % 100000 / 1000f;
             float spoken = output.level();
