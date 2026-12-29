@@ -31,6 +31,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
     private SessionRuntime runtime;
     private Store.Profile profile;
     private VoiceIO.Input input;
+    private String inputEngine = "";
     private VoiceIO.Output output;
     private LockedListen locked;
     private boolean shown, awaiting;
@@ -134,9 +135,11 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
     private void listenLocked() {
         show("", "", "Listening… (locked: home commands only)");
         final int gen = generation;
-        locked = new LockedListen(context, (speaker, command, heardSpeech) -> {
+        String engine = manager.store == null ? Store.RECOGNITION_ANDROID : manager.store.recognitionEngine;
+        locked = new LockedListen(context, engine, (speaker, command, heardSpeech, notice) -> {
             if (!shown || gen != generation) return;
             locked = null;
+            if (notice != null) { show("", "", notice); return; }
             if (!heardSpeech) { show("", "", "Didn't catch that."); return; }
             if (speaker != SpeakerFacts.Fact.MATCH) { say(AssistantPolicy.NEEDS_UNLOCK); return; }
             if (!AssistantPolicy.lockedMayRun(speaker, command)) { show("", "", "Didn't catch that."); return; }
@@ -162,8 +165,15 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
 
     private void listen(Listen kind) {
         stopListening();
-        if (input == null) input = new AndroidRecognizer(context);
-        if (!input.available()) { notice("On-device speech recognition is not available."); return; }
+        String engine = manager.store == null ? Store.RECOGNITION_ANDROID : manager.store.recognitionEngine;
+        if (input != null && !engine.equals(inputEngine)) { input.destroy(); input = null; }
+        if (input == null) { input = SpeechInputs.recognizer(context, engine); inputEngine = engine; }
+        if (!input.available()) {
+            notice(Store.RECOGNITION_SHERPA.equals(engine)
+                ? "sherpa-onnx speech recognition is not available."
+                : "On-device speech recognition is not available.");
+            return;
+        }
         final int gen = ++listenGeneration;
         notice("Listening…");
         input.start(Voice.normalizeLanguage(profile.voiceLanguage), new VoiceIO.Input.Listener() {
@@ -354,6 +364,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
         stopListening();
         if (input != null) input.destroy();
         input = null;
+        inputEngine = "";
         if (output != null) output.shutdown();
         output = null;
         manager.detachObserver(this);

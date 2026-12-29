@@ -25,6 +25,12 @@ final class AudioFeatures {
         for(int k=0;k<DIM;k++)for(int m=0;m<MEL;m++)DCT[k][m]=Math.sqrt(2.0/MEL)*Math.cos(Math.PI*(k+1)*(m+0.5)/MEL);
     }
     private AudioFeatures(){}
+    /** Rough dB level in the range SpeechRecognizer reports (-2 quiet to 10 close speech) for a 0..1 RMS chunk. */
+    static float recognitionLevel(float rms) {
+        if (rms <= 0.00001f) return -2f;
+        double db = 20.0 * Math.log10(rms);
+        return (float) Math.max(-2.0, Math.min(10.0, (db + 50.0) * 0.3 - 2.0));
+    }
     /** Returns {start,end} including 80 ms padding, or null when there is no usable speech. */
     static int[] activeBounds(short[] pcm){
         if(pcm==null||pcm.length<ENERGY)return null;

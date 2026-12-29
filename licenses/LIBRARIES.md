@@ -140,6 +140,18 @@ its own `MODEL_CARD` and `espeak-ng-data`.
   - `vits-piper-nl_NL-ronnie-medium`: CC0 (OHF-Voice voice-datasets, per its model card)
   - `vits-piper-nl_BE-nathalie-medium`: CC0 (rhasspy/dataset-voice-nathalie, per its model card)
 
+## Optional downloaded speech model
+
+The app can download this English streaming model on request into its private storage; it is not bundled
+in the APK. Recognition runs locally on the phone and the model is only used after the owner downloads it.
+
+- Kroko-ASR community streaming model `sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06`
+  (https://huggingface.co/Banafo/Kroko-ASR, ONNX conversion at
+  https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06), Copyright Kroko AI
+  / Banafo: encoder.onnx, decoder.onnx, joiner.onnx, tokens.txt. The community models are licensed under
+  Creative Commons Attribution-ShareAlike 4.0 International (CC-BY-SA 4.0); the full license text is in
+  `licenses/LICENSE-kroko.txt` (https://creativecommons.org/licenses/by-sa/4.0/legalcode).
+
 ## ONNX Runtime MIT License
 
 MIT License
