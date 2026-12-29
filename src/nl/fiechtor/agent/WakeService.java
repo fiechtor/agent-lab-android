@@ -14,6 +14,7 @@ import java.util.*;
 // pausing, notifications, and delivery through WakeSink.
 public class WakeService extends Service {
     static final String ACTION_STOP = "nl.fiechtor.agent.action.WAKE_STOP";
+    static final String ACTION_MISSED = "nl.fiechtor.agent.action.WAKE_MISSED";
     static volatile boolean running = false;
     static volatile String status = "";
     static volatile String contextState = "";
@@ -88,7 +89,27 @@ public class WakeService extends Service {
         };
     }
 
+    private final WakeClips.Recent recent = new WakeClips.Recent();
+
+    private void saveClip(String origin) {
+        final short[] audio = recent.snapshot();
+        final WakeClips clips = new WakeClips(getFilesDir());
+        new Thread(() -> {
+            String done;
+            try { done = clips.save(audio, origin, System.currentTimeMillis()) == null ? "Nothing to save yet." : "Clip saved."; }
+            catch (IOException e) { done = "Could not save the clip."; }
+            final String notice = done;
+            if (WakeClips.MISSED.equals(origin))
+                main.post(() -> android.widget.Toast.makeText(this, notice, android.widget.Toast.LENGTH_SHORT).show());
+        }, "wake-clip-save").start();
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_MISSED.equals(intent.getAction())) {
+            if (running) saveClip(WakeClips.MISSED);
+            else stopSelf();
+            return START_NOT_STICKY;
+        }
         boolean stopAction = intent != null && ACTION_STOP.equals(intent.getAction());
         WakeStore loaded = null;
         WakeStore.Settings initial = new WakeStore.Settings();
@@ -403,6 +424,8 @@ public class WakeService extends Service {
             source = mic;
             c.mic = mic;
             mic.setSilenceListener(() -> main.post(WakeService.this::reconcile));
+            recent.clear();
+            if (new WakeClips(getFilesDir()).enabled()) source = new WakeClips.Tee(mic, recent);
             handover = SpeechInputs.handover(this, recognitionEngine());
             final WakePipeline pipeline = new WakePipeline(modelDir, source, store, words, settings,
                 dictionary, handover, this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
@@ -415,6 +438,7 @@ public class WakeService extends Service {
             });
             if (c.cancelled) pipeline.cancel();
             result = pipeline.run();
+            if (result.word != null) saveClip(WakeClips.WOKE);
         } catch (IOException e) {
             result = emptyResult(c.resumed, message(e), source == null ? true : source.microphone());
         } catch (Throwable e) {

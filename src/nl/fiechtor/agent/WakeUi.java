@@ -70,7 +70,7 @@ final class WakeUi {
         if (top.equals("category:" + SettingsSearch.VOICE)) return "settings";
         if (!top.startsWith("wake:")) return "";
         String name = top.substring(5);
-        if (name.equals("words") || name.equals("listening") || name.equals("diagnostics")) return name;
+        if (name.equals("words") || name.equals("listening") || name.equals("diagnostics") || name.equals("clips")) return name;
         return name.equals("training") ? "voice" : "editor";
     }
 
@@ -80,6 +80,7 @@ final class WakeUi {
             case "listening": return "Listening conditions";
             case "training": return "Voice training";
             case "diagnostics": return "Wake diagnostics";
+            case "clips": return "Training clips";
             case "new": return "New wake word";
             default: return "Edit wake word";
         }
@@ -94,6 +95,7 @@ final class WakeUi {
             case "listening": listening(form); break;
             case "training": training(form); break;
             case "diagnostics": diagnostics(form); break;
+            case "clips": clips(form); break;
             case "new": editor(form, null); break;
             default: editor(form, key.substring(5));
         }
@@ -248,6 +250,7 @@ final class WakeUi {
         ui().link(form, "Listening conditions", "When the microphone may listen, and permissions", () -> ui().open("wake:listening"));
         ui().link(form, "Voice training", "Recognise your own voice", () -> ui().open("wake:training"));
         ui().link(form, "Wake diagnostics", "Event log and test mode", () -> ui().open("wake:diagnostics"));
+        ui().link(form, "Training clips", "Save and label recordings", () -> ui().open("wake:clips"));
         ui().warn(form, WakeUiModel.LOCKED_PHONE_NOTE, app.AMBER);
         refreshWakeStatus();
         startPolling(this::refreshWakeStatus);
@@ -1110,10 +1113,84 @@ final class WakeUi {
 
     // ---- Diagnostics ----
 
+    private android.media.MediaPlayer player;
+
+    private void stopClip() {
+        if (player == null) return;
+        try { player.release(); } catch (RuntimeException ignored) {}
+        player = null;
+        AppAudio.speaking(false);
+    }
+
+    // Counts as the app speaking, so listening pauses and does not wake on the playback.
+    private void playClip(java.io.File file) {
+        stopClip();
+        player = new android.media.MediaPlayer();
+        AppAudio.speaking(true);
+        try {
+            player.setDataSource(file.getPath());
+            player.setOnCompletionListener(p -> stopClip());
+            player.setOnErrorListener((p, what, extra) -> { stopClip(); return true; });
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            stopClip();
+            app.toast("Could not play the clip.");
+        }
+    }
+
+    private void labelClip(final WakeClips clips, final WakeClips.Clip clip) {
+        final String[] labels = {WakeClips.ME, WakeClips.OTHER, WakeClips.NO};
+        final String[] names = new String[labels.length];
+        for (int i = 0; i < labels.length; i++) names[i] = WakeClips.labelText(labels[i]);
+        app.sheet(new android.app.AlertDialog.Builder(app).setTitle("What is in this clip?")
+            .setItems(names, (dialog, which) -> { stopClip(); clips.label(clip, labels[which]); ui().refresh(); }));
+    }
+
+    private void clips(LinearLayout form) {
+        final WakeClips clips = new WakeClips(app.getFilesDir());
+        final boolean on = clips.enabled();
+        ui().note(form, on ? "Saving is on." : "Saving is off.",
+            "While listening, the last " + WakeClips.SECONDS + " seconds are held in memory. They are saved on this phone when a wake word matches, or when you tap Missed me on the listening notification. At most "
+                + WakeClips.MAX_CLIPS + " clips; the oldest unlabelled go first. Clips can contain other people's voices.");
+        ui().button(form, on ? "Stop saving clips" : "Start saving clips", () -> {
+            try { clips.setEnabled(!on); }
+            catch (java.io.IOException e) { app.toast(e.getMessage()); }
+            if (running()) app.toast("Stop and start listening to apply.");
+            ui().refresh();
+        });
+        final List<WakeClips.Clip> list = clips.list();
+        if (list.isEmpty()) return;
+        ui().button(form, "Export to Documents/AgentLab", () -> {
+            if (!Outbox.hasAllFilesAccess(app)) { app.toast("Turn on All files access under Files & storage first."); return; }
+            new Thread(() -> {
+                String done;
+                try {
+                    done = "Exported " + clips.export(new java.io.File(android.os.Environment.getExternalStorageDirectory(),
+                        "Documents/AgentLab/wake-clips")) + " clips.";
+                } catch (java.io.IOException e) { done = "Export failed."; }
+                final String notice = done;
+                app.runOnUiThread(() -> app.toast(notice));
+            }, "wake-clip-export").start();
+        });
+        ui().danger(form, "Delete all clips", () -> app.confirm("Delete all clips?",
+            list.size() + " recordings are removed. Exported copies stay.", () -> { stopClip(); clips.deleteAll(); ui().refresh(); }));
+        final java.text.DateFormat when = new java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.US);
+        for (final WakeClips.Clip clip : list) {
+            ui().section(form, when.format(new java.util.Date(clip.time))
+                + (WakeClips.MISSED.equals(clip.origin) ? " · missed" : " · woke"));
+            LinearLayout row = app.row();
+            row.addView(app.button("Play", false, () -> playClip(clip.file)));
+            app.marginLeft(row, app.button(WakeClips.labelText(clip.label), false, () -> labelClip(clips, clip)), 6);
+            app.marginLeft(row, app.button("Delete", false, () -> { stopClip(); clips.delete(clip); ui().refresh(); }), 6);
+            ui().add(form, row);
+        }
+    }
+
     private void diagnostics(LinearLayout form) {
         final WakeStore store = WakeControl.loadStore(app);
         ui().note(form, "Kept on this phone only.",
-            "The last 100 events, observations and test results only. No recordings, notes, transcripts, SSIDs or device identifiers are stored.");
+            "The last 100 events, observations and test results only. No recordings, notes, transcripts, SSIDs or device identifiers are stored here; recordings are only kept if you turn on Training clips.");
         LinearLayout top = app.row();
         top.addView(app.button("Export JSON", false, this::exportDiagnostics));
         app.marginLeft(top, app.button("Refresh", false, this::refreshDiagnostics), 6);

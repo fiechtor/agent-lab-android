@@ -43,7 +43,14 @@ final class WakeNotifier {
         Intent stop = new Intent(context, WakeService.class).setAction(WakeService.ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(context, 4101, stop,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(context, CHANNEL_ONGOING)
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL_ONGOING);
+        if (new WakeClips(context.getFilesDir()).enabled()) {
+            Intent missed = new Intent(context, WakeService.class).setAction(WakeService.ACTION_MISSED);
+            builder.addAction(new Notification.Action.Builder(smallIcon(context), "Missed me",
+                PendingIntent.getService(context, 4104, missed,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+        }
+        return builder
             .setSmallIcon(smallIcon(context))
             .setContentTitle("Agent Lab wake words")
             .setContentText(status)
