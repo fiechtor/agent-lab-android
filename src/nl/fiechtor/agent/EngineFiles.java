@@ -48,6 +48,17 @@ final class EngineFiles {
         if (!mcp) out.add("--no-mcp");
         return out;
     }
+    // A skill is loaded by reading its file, so a session with skills has the read tool even without
+    // the grant. The app then lets it open the session's skill copies and nothing else.
+    static List<String> sessionTools(List<String> tools, Collection<String> skillPaths) {
+        ArrayList<String> out = new ArrayList<>(tools);
+        if (!skillPaths.isEmpty() && !out.contains("read")) out.add("read");
+        return out;
+    }
+    static String skillReadNote(List<String> tools, Collection<String> skillPaths) {
+        return skillPaths.isEmpty() || tools.contains("read") ? ""
+            : "\n\nYou have the read tool only to load your skill files; it opens nothing else.";
+    }
     // Profile skills, extensions and todo are user code. A restricted no-session engine
     // (a locked-phone wake command) starts without them; built-in gate/ask/session assets stay.
     static boolean profileAssetsAllowed(boolean noSession) {

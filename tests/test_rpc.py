@@ -469,6 +469,20 @@ with tempfile.TemporaryDirectory() as tmp:
         blob=json.dumps(calls)
         assert "marker-skill" in blob and "SKILL-MARKER-731" in blob, blob
         print("PASS: explicit --skill loads a skill with --no-skills and advertises it to the model; get_commands lists only the skills that loaded.")
+        # The chat's / commands: the app sends "/skill:<name> text" and reads this shape back from history.
+        calls.clear()
+        send_skill({"id":"slash","type":"prompt","message":"/skill:marker-skill hello there"})
+        while True:
+            e=skill_events.get(timeout=60)
+            if e is None: raise RuntimeError("Engine stopped: "+skill_proc.stderr.read())
+            if e.get("type")=="extension_ui_request" and e.get("method")=="input" and e.get("title")=="agentlab-gate:v1":
+                send_skill({"type":"extension_ui_response","id":e["id"],"value":json.dumps({"allow":True})})
+            if e.get("type")=="agent_settled": break
+        message=[m for m in calls[0]["messages"] if m.get("role")=="user"][-1]["content"]
+        if not isinstance(message,str): message="".join(x.get("text","") for x in message)
+        assert message.startswith('<skill name="marker-skill" location="') and message.endswith("\n\nBody.\n</skill>\n\nhello there"), message
+        assert "\nReferences are relative to " in message, message
+        print("PASS: /skill:<name> expands to the skill block followed by the typed text.")
     finally: skill_proc.terminate();skill_proc.wait(timeout=10)
 
     # Shell: gate replaces bash without AGENT_LAB_KEY, and the cc-safety-net guard turns a hit

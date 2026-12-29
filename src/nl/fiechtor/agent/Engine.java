@@ -800,9 +800,13 @@ final class Engine {
                 }
                 configure(agent,cfg);
                 if(profileAssets){
-                    skills=SkillCopies.make(cfg.skills,cfg.skillOrigins,new File(root,"skills/"+UUID.randomUUID()));
+                    LinkedHashMap<String,String> builtins=new LinkedHashMap<>();
+                    for(String name:BuiltinSkills.on(cfg.tools))
+                        builtins.put(name,BuiltinSkills.render(read(app.getAssets().open(BuiltinSkills.asset(name))),cfg.tools));
+                    skills=SkillCopies.make(builtins,cfg.skills,cfg.skillOrigins,new File(root,"skills/"+UUID.randomUUID()));
                     listener.skills(skills);
                 }
+                List<String> skillPaths=skills==null?Collections.<String>emptyList():skills.paths;
                 ArrayList<String> cmd=new ArrayList<>(Arrays.asList(
                     new File(app.getApplicationInfo().nativeLibraryDir,"libpibolt.so").getPath(),
                     "--mode","rpc","--provider",providerArg(cfg),"--model",cfg.model,
@@ -810,12 +814,12 @@ final class Engine {
                     "--thinking",Store.normalizeThinking(cfg.thinking),
                     "--no-extensions"));
                 if(cfg.mcp.json!=null)put(new File(agent,"mcp.json"),cfg.mcp.json);
-                cmd.addAll(EngineFiles.toolArgs(cfg.tools, cfg.mcp.json!=null));
+                cmd.addAll(EngineFiles.toolArgs(EngineFiles.sessionTools(cfg.tools, skillPaths), cfg.mcp.json!=null));
                 // --no-extensions turns the built-in MCP client off too. Not trusting the workspace keeps a
                 // .pi/mcp.json that an agent wrote there from being read.
                 if(cfg.mcp.json!=null){cmd.add("-e");cmd.add("builtin:mcp");cmd.add("--no-approve");}
                 cmd.add("--no-skills");
-                cmd.addAll(EngineFiles.skillArgs(cfg.noSession, skills==null?Collections.<String>emptyList():skills.paths));
+                cmd.addAll(EngineFiles.skillArgs(cfg.noSession, skillPaths));
                 cmd.add("--no-prompt-templates");
                 cmd.add("-e");cmd.add(auth.getPath());
                 cmd.add("-e");cmd.add(gate.getPath());
@@ -839,7 +843,7 @@ final class Engine {
                 if(todoGranted){cmd.add("-e");cmd.add(new File(todo,"dist-bun/index.js").getPath());}
                 if(!phoneTools.isEmpty()){cmd.add("-e");cmd.add(phone.getPath());}
                 cmd.add("--system-prompt");cmd.add(cfg.systemPrompt==null?"":cfg.systemPrompt);
-                cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules()+(skills==null?"":skills.prompt));
+                cmd.add("--append-system-prompt");cmd.add(Voice.voiceRules()+(skills==null?"":skills.prompt)+EngineFiles.skillReadNote(cfg.tools, skillPaths));
                 if(cfg.noSession)cmd.add("--no-session");
                 else{
                     if(cfg.sessionDir!=null&&!cfg.sessionDir.isEmpty()){cmd.add("--session-dir");cmd.add(cfg.sessionDir);}

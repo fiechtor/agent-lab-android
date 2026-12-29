@@ -91,6 +91,7 @@ final class Skills {
         String fallback = root.equals(sourceDir) ? fallbackBaseName : root.getName();
         if (fallback == null || fallback.trim().isEmpty()) fallback = sourceDir.getName();
         Parsed parsed = inspect(root, fallback);
+        BuiltinSkills.checkNotReserved(parsed.name);
         return new Source(root, parsed.name, parsed.description);
     }
 

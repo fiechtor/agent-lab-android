@@ -47,6 +47,17 @@ final class Workspace {
         return null;
     }
 
+    // Whether the call's path is inside one of these folders, such as the session's skill copies.
+    static boolean inRoots(Map<String,String> canonicalArgs, String cwd, String homeDir, Collection<String> roots) {
+        String canonical = canonicalArgs == null ? null : canonicalArgs.get("path");
+        if (cwd == null || cwd.isEmpty() || !isJsonString(canonical)) return false;
+        try {
+            String candidate = new File(resolve(Grants.decode(canonical), cwd, homeDir)).getCanonicalPath();
+            for (String root : roots) if (within(new File(root).getCanonicalPath(), candidate)) return true;
+        } catch (Exception e) { return false; }
+        return false;
+    }
+
     static boolean takesPath(String tool) {
         return "read".equals(tool) || "write".equals(tool) || "edit".equals(tool)
             || "grep".equals(tool) || "find".equals(tool) || "ls".equals(tool);

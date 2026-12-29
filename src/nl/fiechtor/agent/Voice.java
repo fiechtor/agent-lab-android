@@ -53,7 +53,7 @@ final class Voice {
     // The owner-facing text of a user message, without the marker that tells the engine it was spoken.
     static String ownerText(String text) {
         if (text == null) return "";
-        return text.startsWith(SPOKEN_PREFIX) ? text.substring(SPOKEN_PREFIX.length()) : text;
+        return text.startsWith(SPOKEN_PREFIX) ? text.substring(SPOKEN_PREFIX.length()) : Slash.ownerText(text);
     }
 
     static String enginePrompt(String text, boolean spoken) {

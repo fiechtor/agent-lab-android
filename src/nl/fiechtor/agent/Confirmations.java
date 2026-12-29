@@ -54,6 +54,8 @@ final class Confirmations {
         boolean guarded() { return guardRuleId != null; }
     }
 
+    static final String SKILLS_ONLY = "This profile is not granted file reading; read only opens your own skill files.";
+
     private final Clock clock;
     private final Responder responder;
     private final ArrayDeque<Request> queue = new ArrayDeque<>();
@@ -95,6 +97,11 @@ final class Confirmations {
             if (request.phoneArgs == null && PhoneTools.isPhone(request.tool)) {
                 responder.answer(request, false, "Only Agent Lab's phone bridge may call the " + request.tool + " tool.");
                 continue;
+            }
+            if ("read".equals(request.tool) && request.phoneArgs == null) {
+                // The session's own skill copies are read without a grant or a confirmation (#130).
+                if (Workspace.inRoots(request.canonicalArgs, workspace, homeDir, readRoots)) { responder.answer(request, true, null); continue; }
+                if (!readRoots.isEmpty() && !profile.grants.containsKey("read")) { responder.answer(request, false, SKILLS_ONLY); continue; }
             }
             String pathError;
             if (request.phoneArgs == null) pathError = Workspace.check(request.tool, request.canonicalArgs, workspace, homeDir, readRoots);
