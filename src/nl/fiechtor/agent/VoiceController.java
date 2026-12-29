@@ -1,10 +1,12 @@
 package nl.fiechtor.agent;
 
+import android.os.SystemClock;
 import android.app.Activity;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -56,7 +58,8 @@ final class VoiceController {
 
     private LinearLayout barSlot, fullContainer;
     private TextView barStatus, barCaption, barMic;
-    private TextView fullStatus, fullCaption, fullMic, fullOrb, fullProfile;
+    private TextView fullStatus, fullCaption, fullMic, fullProfile;
+    private float micLevel;
 
     VoiceController(MainActivity main, Host host) {
         this.main = main;
@@ -74,7 +77,7 @@ final class VoiceController {
 
     void clearViews() {
         barSlot = null; barStatus = null; barCaption = null; barMic = null;
-        fullContainer = null; fullStatus = null; fullCaption = null; fullMic = null; fullOrb = null; fullProfile = null;
+        fullContainer = null; fullStatus = null; fullCaption = null; fullMic = null; fullProfile = null;
     }
 
     void attachBarSlot(LinearLayout slot) {
@@ -110,10 +113,16 @@ final class VoiceController {
     }
 
     void attachFull(LinearLayout container) {
-        fullContainer = container; fullStatus = null; fullCaption = null; fullMic = null; fullOrb = null; fullProfile = null;
+        fullContainer = container; fullStatus = null; fullCaption = null; fullMic = null; fullProfile = null;
         if (container == null) return;
         container.removeAllViews();
         if (!active || view != VoiceTurns.View.FULL) return;
+        // The waves lie behind the whole screen; everything else is drawn over them.
+        FrameLayout layers = new FrameLayout(main);
+        layers.addView(new WaveView(main, waves), new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout page = main.column();
+        layers.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        container.addView(layers, new LinearLayout.LayoutParams(-1, -1));
         LinearLayout header = main.row();
         main.pad(header, 20, 16);
         LinearLayout titleCol = main.column();
@@ -122,15 +131,11 @@ final class VoiceController {
         titleCol.addView(fullProfile);
         main.expand(header, titleCol);
         header.addView(main.button("Show chat", false, this::showChatView));
-        container.addView(header);
+        page.addView(header);
 
         LinearLayout body = main.column();
         body.setGravity(Gravity.CENTER_HORIZONTAL);
         body.setPadding(main.dp(20), main.dp(10), main.dp(20), main.dp(10));
-        fullOrb = main.text("●", 64, main.GREEN, false);
-        fullOrb.setGravity(Gravity.CENTER);
-        body.addView(fullOrb);
-        main.space(body, 10);
         fullStatus = main.text(statusText(), 18, main.FG, true);
         fullStatus.setGravity(Gravity.CENTER);
         body.addView(fullStatus);
@@ -142,7 +147,7 @@ final class VoiceController {
         scroller.addView(fullCaption);
         LinearLayout.LayoutParams capParams = new LinearLayout.LayoutParams(-1, 0, 1);
         body.addView(scroller, capParams);
-        container.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout bottom = main.column();
         main.pad(bottom, 20, 14);
@@ -151,9 +156,27 @@ final class VoiceController {
         addFull(bottom, fullMic, 8);
         TextView exit = main.button("Exit voice", false, this::closeAndShowChat);
         addFull(bottom, exit, 0);
-        container.addView(bottom);
+        page.addView(bottom);
         updateTexts();
     }
+
+    private final WaveView.Source waves = new WaveView.Source() {
+        @Override public float level() {
+            float t = SystemClock.uptimeMillis() % 100000 / 1000f;
+            float spoken = output.level();
+            // Without the audio from the engine, speech still moves, only not in step.
+            if (spoken < 0) return 0.35f + 0.25f * (float) (Math.sin(t * 9) * Math.sin(t * 2.3f));
+            if (spoken > 0) return spoken;
+            if (state == VoiceTurns.State.LISTENING) return micLevel;
+            if (state == VoiceTurns.State.THINKING) return 0.14f + 0.1f * (float) Math.sin(t * 3);
+            return 0f;
+        }
+        @Override public int tint() {
+            if (reading || state == VoiceTurns.State.SPEAKING) return main.AMBER;
+            if (state == VoiceTurns.State.LISTENING) return main.GREEN;
+            return state == VoiceTurns.State.THINKING ? main.MUTED : main.FG;
+        }
+    };
 
     private void addFull(LinearLayout layout, View v, int bottom) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
@@ -207,12 +230,6 @@ final class VoiceController {
         if (fullCaption != null) fullCaption.setText(captionShown);
         if (fullMic != null) fullMic.setText(micLabel());
         if (fullProfile != null) fullProfile.setText(profileLabel());
-        if (fullOrb != null) {
-            int color = state == VoiceTurns.State.LISTENING ? main.GREEN
-                : state == VoiceTurns.State.SPEAKING ? main.AMBER
-                : state == VoiceTurns.State.THINKING ? main.MUTED : main.GREEN;
-            fullOrb.setTextColor(color);
-        }
     }
 
     private void render() {
@@ -586,10 +603,9 @@ final class VoiceController {
                 onListenError(purpose, message);
             }
             public void onLevel(float rms) {
-                if (gen != listenGeneration || fullOrb == null) return;
-                float scale = 1f + Math.max(0f, rms) / 30f;
-                if (scale > 1.7f) scale = 1.7f;
-                fullOrb.setScaleX(scale); fullOrb.setScaleY(scale);
+                if (gen != listenGeneration) return;
+                // The recognizer reports roughly -2 dB in a quiet room to 10 dB for close speech.
+                micLevel = Math.max(0f, Math.min(1f, (rms + 2f) / 12f));
             }
         });
     }
@@ -600,7 +616,7 @@ final class VoiceController {
         listenTargetId = null;
         pendingListen = false; pendingListenFor = null;
         input.stop();
-        if (fullOrb != null) { fullOrb.setScaleX(1f); fullOrb.setScaleY(1f); }
+        micLevel = 0f;
     }
 
     private void onListenError(ListenFor purpose, String message) {

@@ -2,12 +2,14 @@ package nl.fiechtor.agent;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import java.util.*;
@@ -31,6 +33,10 @@ final class AndroidSpeaker implements VoiceIO.Output {
     private VoiceIO.Input.SpeakDone chimeDone;
     private Runnable chimeFinish;
     private boolean speechMarked, chimeMarked;
+    // The audio of the utterance being spoken, filled and timed on the engine's threads.
+    private final Envelope envelope = new Envelope();
+    private volatile String heardUtterance;
+    private volatile long playingSince;
 
     AndroidSpeaker(Context context) { app = context.getApplicationContext(); }
 
@@ -102,7 +108,17 @@ final class AndroidSpeaker implements VoiceIO.Output {
         ready = true;
         try {
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                public void onStart(String utteranceId) {}
+                public void onStart(String utteranceId) {
+                    if (utteranceId != null && utteranceId.equals(heardUtterance)) playingSince = SystemClock.elapsedRealtime();
+                }
+                @Override public void onBeginSynthesis(String utteranceId, int sampleRate, int format, int channels) {
+                    if (utteranceId == null || !utteranceId.equals(heardUtterance)) return;
+                    envelope.begin(sampleRate, format == AudioFormat.ENCODING_PCM_8BIT ? Envelope.PCM_8
+                        : format == AudioFormat.ENCODING_PCM_FLOAT ? Envelope.PCM_FLOAT : Envelope.PCM_16, channels);
+                }
+                @Override public void onAudioAvailable(String utteranceId, byte[] audio) {
+                    if (utteranceId != null && utteranceId.equals(heardUtterance)) envelope.add(audio);
+                }
                 public void onDone(String utteranceId) { main.post(() -> finishUtterance(utteranceId, true)); }
                 public void onError(String utteranceId) { main.post(() -> finishUtterance(utteranceId, false)); }
                 public void onStop(String utteranceId, boolean interrupted) { main.post(() -> finishUtterance(utteranceId, false)); }
@@ -208,11 +224,20 @@ final class AndroidSpeaker implements VoiceIO.Output {
         }
         currentUtterance = "voice-" + (++utteranceSeq);
         currentDone = done;
+        envelope.begin(0, Envelope.PCM_16, 1);
+        playingSince = 0;
+        heardUtterance = currentUtterance;
         int result;
         try { result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtterance); }
         catch (RuntimeException e) { result = TextToSpeech.ERROR; }
         if (result == TextToSpeech.ERROR) { markSpeech(false); finishUtterance(currentUtterance, false); }
         else markSpeech(true);
+    }
+
+    @Override public float level() {
+        long since = playingSince;
+        if (currentUtterance == null || since == 0) return 0f;
+        return envelope.known() ? envelope.at(SystemClock.elapsedRealtime() - since) : -1f;
     }
 
     @Override public void chime(VoiceIO.Input.SpeakDone done) {

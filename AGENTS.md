@@ -78,6 +78,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `Voice.java`, `VoiceCommands.java`, `VoiceTurns.java`: pure-Java voice text rules (`<speak>`, sentences, confirmation wording, settings), spoken answer classification and voice view/turn/tap policy.
   - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
+  - `WaveView.java` and `Envelope.java`: the full voice screen's waves, and the pure-Java loudness of the synthesized speech over time that moves them.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `WakeStore.java`, `TestObservations.java`, `ScoreText.java`: pure-Java wake word records, listening settings/conditions, personalization templates, speaker profile, diagnostics, test observations and score formatting.
   - `WakeControl.java`: Android glue for arming/disarming the wake service, permissions, location and overlay status.
