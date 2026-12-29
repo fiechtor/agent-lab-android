@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Write the exact source of the bundled engine to <dir>, for a release to attach: Pi-Bolt (with patches/webkit.patch)
-# and the WebKit commit the patch applies to. git verifies both by commit hash. The WebKit fetch is several GB and
+# Write the exact source of the bundled engine to <dir>, for a release to attach: Pi-Bolt (with patches/webkit.patch),
+# the WebKit commit the patch applies to, and the espeak-ng phonemizer source. git verifies all by commit hash.
+# The WebKit fetch is several GB and
 # takes about 18 minutes, so given the tag of an earlier release, an archive of the same name is taken from there
 # (checked against that release's SHA256SUMS) and only built if that fails. The names carry the version or commit.
 set -euo pipefail
@@ -29,3 +30,4 @@ archive() {
 # Tag pi-bolt-v1.6.0.
 archive https://github.com/opensec-git/Pi-Bolt.git 93c7927623c1128f92045d83a91fb5c359e10452 pi-bolt-1.6.0-source "gzip -n" gz
 archive https://github.com/oven-sh/WebKit.git d28f16e5cc234c19054d7edec2a2de5519500a1f webkit-d28f16e5cc23-source "xz -T0" xz
+archive https://github.com/csukuangfj/espeak-ng.git ed530aa113046142eb5115cf2fc9157854d0ffe1 espeak-ng-ed530aa113046142eb5115cf2fc9157854d0ffe1-source "gzip -n" gz

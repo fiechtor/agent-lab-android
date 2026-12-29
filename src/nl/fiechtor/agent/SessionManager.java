@@ -42,7 +42,7 @@ final class SessionManager {
     ExtensionLibrary extensions;
     MainActivity activity;
     private SessionNotifier notifier;
-    private AndroidSpeaker wakeSpeaker;
+    private SpeechOutput wakeSpeaker;
     private BroadcastReceiver screenOffReceiver;
     private AgentService service;
     private boolean serviceStarting;
@@ -850,7 +850,7 @@ final class SessionManager {
                 feedback.notificationTitle, feedback.notificationText, feedback.warning);
         boolean wantSpeak = feedback.speak && !feedback.speech.isEmpty();
         if (feedback.chime || wantSpeak) {
-            if (wakeSpeaker == null) wakeSpeaker = new AndroidSpeaker(app);
+            if (wakeSpeaker == null) wakeSpeaker = new SpeechOutput(app);
             final int seq = ++wakeFeedbackSeq;
             final int[] remaining = {(feedback.chime ? 1 : 0) + (wantSpeak ? 1 : 0)};
             Runnable oneDone = () -> {

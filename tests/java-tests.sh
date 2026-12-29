@@ -14,7 +14,7 @@ done < deps.lock
 mkdir -p build/test-deps
 while read -r sha url; do
   case "$url" in
-    */org/commonmark/*|*/org/jsoup/*|*/org/snakeyaml/*)
+    */org/commonmark/*|*/org/jsoup/*|*/org/snakeyaml/*|*/org/apache/commons/commons-compress/*)
       f=build/test-deps/${url##*/}
       if [ ! -f "$f" ]; then
         curl -fsSL --retry 2 -o "$f.tmp" "${url/repo1.maven.org/maven-central.storage-download.googleapis.com}" ||
@@ -33,6 +33,8 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/Proposals.java \
   src/nl/fiechtor/agent/BuilderTools.java \
   src/nl/fiechtor/agent/Voice.java \
+  src/nl/fiechtor/agent/SpeechModels.java \
+  src/nl/fiechtor/agent/SpeechText.java \
   src/nl/fiechtor/agent/VoiceIO.java \
   src/nl/fiechtor/agent/Envelope.java \
   src/nl/fiechtor/agent/Markdown.java \
@@ -60,6 +62,7 @@ javac -classpath "$CP" -d build/java-test-classes \
   src/nl/fiechtor/agent/SessionNotices.java \
   src/nl/fiechtor/agent/SessionPaths.java \
   src/nl/fiechtor/agent/AtomicFiles.java \
+  src/nl/fiechtor/agent/ModelArchive.java \
   src/nl/fiechtor/agent/SessionWake.java \
   src/nl/fiechtor/agent/Json.java \
   src/nl/fiechtor/agent/Ask.java \
@@ -146,6 +149,9 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/AssistantPolicyTest.java \
   tests/java/nl/fiechtor/agent/ExtensionsTest.java \
   tests/java/nl/fiechtor/agent/VoiceTest.java tests/java/nl/fiechtor/agent/EnvelopeTest.java \
+  tests/java/nl/fiechtor/agent/SpeechModelsTest.java \
+  tests/java/nl/fiechtor/agent/SpeechTextTest.java \
+  tests/java/nl/fiechtor/agent/ModelArchiveTest.java \
   tests/java/nl/fiechtor/agent/ChatTest.java \
   tests/java/nl/fiechtor/agent/MarkdownTest.java \
   tests/java/nl/fiechtor/agent/RouterTest.java \
@@ -177,6 +183,6 @@ javac -classpath "$CP" -d build/java-test-classes \
   tests/java/nl/fiechtor/agent/WakeGuardTest.java \
   tests/java/nl/fiechtor/agent/WakeHardeningTest.java \
   tests/java/nl/fiechtor/agent/WakeUiModelTest.java
-for suite in StoreTest SettingsTest ModelCatalogTest AuthTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest McpSkillsTest DecisionsTest PhoneToolsTest PhoneTargetsTest WebSearchTest LaunchTest SkillsTest BuiltinSkillsTest EnvelopeTest BuilderTest AssistantPolicyTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest WakeStoreTest WakeHandoverTest SpeakerFactsTest SpeakerCheckTest WavAudioSourceTest WakeServiceStateTest AppAudioTest HeadlessListenTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest SessionServiceGuardTest TestObservationsTest WakeGuardTest WakeHardeningTest WakeUiModelTest; do
+for suite in StoreTest SettingsTest ModelCatalogTest AuthTest QuarantineTest SessionIndexTest GateTest ShellGuardTest WorkspaceFilesTest SessionsTest AskTest SessionReaderTest McpTest McpSkillsTest DecisionsTest PhoneToolsTest PhoneTargetsTest WebSearchTest LaunchTest SkillsTest BuiltinSkillsTest EnvelopeTest BuilderTest AssistantPolicyTest ExtensionsTest VoiceTest ChatTest MarkdownTest RouterTest RoutingTest RouteSessionsTest TimedCommandsTest WakeStoreTest WakeHandoverTest SpeakerFactsTest SpeakerCheckTest WavAudioSourceTest WakeServiceStateTest AppAudioTest HeadlessListenTest ContextReasonTest ContextRulesTest FallbackGateTest KeywordPhrasesTest MicrophoneRetryPolicyTest PersonalizationTest RearmFlowTest RearmPolicyTest ScoreTextTest SpeakerProfileTest SpeechGateTest TemplateGateTest SessionServiceGuardTest TestObservationsTest WakeGuardTest WakeHardeningTest WakeUiModelTest SpeechModelsTest SpeechTextTest ModelArchiveTest; do
   java -cp "build/java-test-classes:$CP" "nl.fiechtor.agent.$suite"
 done

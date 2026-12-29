@@ -41,6 +41,8 @@ text follows this list.
   Atlassian Pty Ltd:
   commonmark-0.33.0, commonmark-ext-gfm-tables-0.33.0, commonmark-ext-gfm-strikethrough-0.33.0,
   commonmark-ext-task-list-items-0.33.0
+- Apache Commons Compress (https://commons.apache.org/proper/commons-compress/), Copyright
+  The Apache Software Foundation: commons-compress-1.25.0
 
 ## jsoup MIT License
 
@@ -110,6 +112,33 @@ WeSpeaker and the keyword spotter model are Apache-2.0; their notices are in `li
   (https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models): encoder, decoder, joiner, tokens.txt, en.phone
 - CMU Pronouncing Dictionary (http://www.speech.cs.cmu.edu/cgi-bin/cmudict), Copyright (C) 1993-2015
   Carnegie Mellon University: en.phone
+- espeak-ng phonemizer (https://github.com/espeak-ng/espeak-ng, fork
+  https://github.com/csukuangfj/espeak-ng at commit ed530aa113046142eb5115cf2fc9157854d0ffe1, version
+  1.52.0.1), Copyright espeak-ng contributors: libespeakng_phonemize.so, built from the pinned fork source
+  and shipped as a separate program in the APK. GPL-3.0 (`licenses/LICENSE-espeak-ng.txt`); its exact
+  source is attached to each release as `espeak-ng-ed530aa113046142eb5115cf2fc9157854d0ffe1-source.tar.gz`.
+  The `espeak-ng-data` folders inside the downloaded Piper model archives are espeak-ng's data files under
+  the same GPL-3.0.
+
+## Speech models downloaded on the phone
+
+These models are not in the APK; they are downloaded from
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models when the owner asks. Each Piper archive ships
+its own `MODEL_CARD` and `espeak-ng-data`.
+
+- Supertonic 3 (`sherpa-onnx-supertonic-3-tts-int8-2026-05-11`, Supertone Inc.): the model weights are
+  OpenRAIL-M, with use-based restrictions (`licenses/LICENSE-supertonic.txt`); the sample code and archive
+  LICENSE are MIT.
+- Piper voices (sherpa-onnx `tts-models` release, from rhasspy/piper-voices):
+  - `vits-piper-en_US-lessac-medium`: Blizzard 2013 Lessac dataset license
+    (https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html)
+  - `vits-piper-en_US-ryan-medium`: CC BY-NC-SA 4.0 (Kaggle RyanSpeech)
+  - `vits-piper-en_US-amy-medium`: model card points to https://github.com/MycroftAI/mimic3-voices for its license
+  - `vits-piper-en_GB-alba-medium`: CC BY 4.0 (Edinburgh DataShare 10283/3270)
+  - `vits-piper-en_GB-cori-medium`: public domain (LibriVox recordings, per its model card)
+  - `vits-piper-nl_NL-pim-medium`: CC0 (OHF-Voice voice-datasets, per its model card)
+  - `vits-piper-nl_NL-ronnie-medium`: CC0 (OHF-Voice voice-datasets, per its model card)
+  - `vits-piper-nl_BE-nathalie-medium`: CC0 (rhasspy/dataset-voice-nathalie, per its model card)
 
 ## ONNX Runtime MIT License
 

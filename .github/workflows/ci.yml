@@ -30,7 +30,8 @@ jobs:
             build/deps
             build/deps-out
             build/models
-          key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py', 'deps.lock') }}
+            build/espeak-ng-*.zip
+          key: engine-inputs-${{ hashFiles('build.sh', 'prepare_engine.py', 'deps.lock', 'native/phonemizer.c') }}
       - run: tools/docker-build.sh
         env:
           AGENTLAB_IMAGE_READY: 1

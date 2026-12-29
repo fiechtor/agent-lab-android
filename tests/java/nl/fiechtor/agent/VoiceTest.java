@@ -50,7 +50,9 @@ public class VoiceTest {
         equal(null, Voice.normalizeModeOrNull("other"), "unknown launch mode is absent");
         equal(Voice.MODE_VOICE, Voice.normalizeModeOrNull("VOICE"), "launch mode normalized");
         equal("en-GB", Voice.normalizeLanguage(" en-gb "), "language normalized case and spaces");
-        equal(Voice.DEFAULT_LANGUAGE, Voice.normalizeLanguage("nl-NL"), "unsupported language falls back");
+        equal("nl-NL", Voice.normalizeLanguage(" nl-nl "), "Dutch is supported");
+        equal("nl-BE", Voice.normalizeLanguage("nl-BE"), "Flemish is supported");
+        equal(Voice.DEFAULT_LANGUAGE, Voice.normalizeLanguage("xx-YY"), "unsupported language falls back");
         equal("", Voice.normalizeVoiceName("   "), "blank voice name");
         equal(200, Voice.normalizeVoiceName(new String(new char[250]).replace('\0', 'x')).length(), "voice name capped");
     }
@@ -215,12 +217,14 @@ public class VoiceTest {
         store.updateProfile(profile.id, "Work", "", provider.id, "m", "medium",
             Voice.MODE_VOICE, "en-us-x-tpf-local", "en-GB");
         store.setSpeechEngine("com.google.android.tts");
+        equal("com.google.android.tts", Store.load(bytes, new Secrets(), null).speechEngine, "Android engine reloads");
+        store.setSpeechEngine(SpeechModels.ENGINE_SUPERTONIC);
         Store reloaded = Store.load(bytes, new Secrets(), null);
         Store.Profile saved = reloaded.findProfile(profile.id);
         equal(Voice.MODE_VOICE, saved.voiceMode, "voice mode reloads");
         equal("en-us-x-tpf-local", saved.voiceName, "voice name reloads");
         equal("en-GB", saved.voiceLanguage, "language reloads");
-        equal("com.google.android.tts", reloaded.speechEngine, "speech engine reloads");
+        equal(SpeechModels.ENGINE_SUPERTONIC, reloaded.speechEngine, "speech engine reloads");
 
         store.updateProfile(profile.id, "Renamed", "", provider.id, "m", "medium");
         equal(Voice.MODE_VOICE, store.findProfile(profile.id).voiceMode, "plain update keeps voice mode");

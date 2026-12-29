@@ -32,6 +32,11 @@ public class EnvelopeTest {
         for (int i = 0; i < f.length; i++) f[i] = (byte) (bits >>> (8 * (i % 4)));
         e.add(f);
         check(Math.abs(e.at(0) - 0.5f) < 0.001f, "float level");
+        e.begin(1000, Envelope.PCM_FLOAT, 1);
+        float[] direct = new float[30];
+        java.util.Arrays.fill(direct, 0.125f);
+        e.add(direct);
+        check(Math.abs(e.at(0) - 0.5f) < 0.001f, "in-memory float samples");
         System.out.println("EnvelopeTest: " + checks + " checks passed.");
     }
 }

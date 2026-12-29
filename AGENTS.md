@@ -77,7 +77,11 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionIndex.java`: pure-Java index of a profile's saved sessions and their titles.
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `Voice.java`, `VoiceCommands.java`, `VoiceTurns.java`: pure-Java voice text rules (`<speak>`, sentences, confirmation wording, settings), spoken answer classification and voice view/turn/tap policy.
-  - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
+  - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces. `SpeechOutput.java` chooses between Android's engine and an on-device model, falling back to Android's engine while the model is missing or cannot load or run.
+  - `SpeechModels.java` and `SpeechText.java`: pure-Java speech model catalog (family, URL, size, SHA-256, languages and voices; adding a Piper voice is adding an entry), required files, fallback wording, sentence splitting and phonemizer line codepoints.
+  - `ModelArchive.java` and `ModelDownloads.java`: pure-Java tar.bz2 check, unpack confined to the model folder, installed marker and delete, and the Android download/check/install/delete manager; speech recognition models can reuse both.
+  - `OnDeviceSpeaker.java`: Supertonic 3 and Piper through sherpa-onnx's `OfflineTts`, streaming sentence by sentence; Piper's phonemizer runs as the bundled `libespeakng_phonemize.so` program. Keeps interruption, chime fallback, `AppAudio` own-audio tracking and the `Envelope` loudness reading.
+  - `SpeechModelsUi.java`: the speech engine model list and download/delete/progress rows in Settings → Voice & wake words.
   - `HologramView.java`, `WaveView.java` and `Envelope.java`: the full voice screen's looks (hologram, waves or both, picked in Settings), and the pure-Java loudness of the synthesized speech over time that moves them.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `WakeStore.java`, `TestObservations.java`, `ScoreText.java`: pure-Java wake word records, listening settings/conditions, personalization templates, speaker profile, diagnostics, test observations and score formatting.
@@ -98,9 +102,10 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - `assets/skills/<name>/SKILL.md`: the built-in skills. A line that names a tool in backticks is left out of a session without that tool, so write one statement per line and backtick every tool it needs.
 - `assets/gate.js`: the Pi extension that checks every tool call with the app, signals readiness, calls cc-safety-net's `checkCommand` for `bash` and replaces `bash` without the provider key, extra fields or MCP tokens. `assets/auth.js` registers the selected built-in provider with the key from `AGENT_LAB_KEY` in memory, or in `AGENT_LAB_AUTH=oauth`/`oauth-catalog` mode replaces provider auth with the app-supplied current access token (session asks per request; catalog asks once with safe account metadata), reloads model catalogs on request for the Refresh action, strips reasoning settings when a saved Off targets a model whose thinkingLevelMap.off is null or an unlisted model, and clears PI_OFFLINE on session start so grep/find can fetch missing rg/fd; Pi's `auth.json` stays unused. `assets/loginauth.js` is loaded alone by login/refresh engines and bridges Pi's `oauth.login`/`oauth.refresh` and prompts/events to the app over extension UI. `assets/ccsn/` is the vendored `cc-safety-net` 2.11.0 (`api.js` and its chunk), pinned in its README. `assets/ask.js` and `assets/sessions.js` register the ask tool and the two session tools and bridge them to the app. `assets/route.js` registers the `agentlab-route` command that appends a hidden routed-command record to the session context without starting a turn. `assets/phone.js` registers the granted phone tools and forwards each call to the app. `assets/builder.js` registers the built-in Builder's `submit_skill`, `propose_profile_changes`, `test_extension` and `submit_extension` tools and is loaded only for the Builder profile. `assets/extloader.js` loads picked extensions, allows only manifest-listed tools and reports status. `assets/todo/` is the vendored `opensec-pi-todo` 2.13.2, pinned in its README.
 - `prepare_engine.py`: builds the engine pack: glibc and bash from the pinned upstream APK, the engine from the pinned Pi-Bolt release.
+- `native/phonemizer.c`: the small espeak-ng program (`libespeakng_phonemize.so`) that phonemizes Piper text the way piper-phonemize does; `build.sh` builds espeak-ng statically from the pinned fork archive and compiles this program for arm64 into the APK's lib folder. Models carry its `espeak-ng-data`. Its GPL source is attached to releases.
 - `build.sh`: the whole build. There is no Gradle.
 - `deps.lock`: the libraries (droid-mcp and what it needs) as `sha256 url` lines, written by `tools/resolve-deps.py`. `build.sh` dexes them once into `build/deps-out`.
-- `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
+- `tools/`: `docker-build.sh`, `new-worktree.sh`, `engine-sources.sh` (the engine and espeak-ng source a release attaches) and the emulator bench (`emulator.sh`, `probe.sh`, `ui.py`, `dummy_provider.py`, `smoke.sh`). `docker/` holds the build image.
 - `version.txt`: the app version, maintained by release-please. `build.sh` derives `versionName` and `versionCode` from it.
 - `tests/test_rpc.py`: desktop smoke test of the engine contract.
 - `tests/mcp-skills.sh`: the skills import against the official example server and conformance client scenarios, at pinned versions (needs Node); run in CI.
@@ -112,7 +117,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
 - Wake bench: `tools/wake-bench/` is a probe-only WAV harness; `run_matrix.py` generates and pushes a spoken corpus and runs the wake matrix, while `run_locked_e2e.py` runs locked-phone end-to-end checks with fake `/decisions` and Home Assistant MCP servers. Build the probe with `tools/probe.sh --wake-bench <ref>` (its `src/` adds `WakeBenchReceiver` and `WakeBenchCaptureSpeech` to that probe build only); it is never compiled into the normal app or release APK.
 - Android SDK on the owner's Mac: `/opt/homebrew/share/android-commandlinetools` has `adb` and the emulator, but no `android.jar` or build-tools. Build with `tools/docker-build.sh`.
 - Source and docs of the Pi version the app bundles (1.10.0): `~/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent`.
-- Java tests: `tests/java/nl/fiechtor/agent/`.
+- Java tests: `tests/java/nl/fiechtor/agent/`. Tests for the speech model catalog, archive extraction and phoneme text rules run there without Android.
 
 ## Build
 
@@ -121,7 +126,7 @@ tools/docker-build.sh                        # writes build/AgentLab.apk; only n
 ANDROID_SDK_ROOT=/path/to/sdk ./build.sh     # native, with a local SDK
 ```
 
-The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, and Android SDK platform 35 with build-tools 35.0.0. The first build downloads the pinned upstream APK and Pi-Bolt release. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
+The native build needs Python 3.12+, a JDK (or `ECJ_JAR`), `curl`, `zip`, `keytool`, `cmake`, Android SDK platform 35 with build-tools 35.0.0 and NDK 27.2.12479018 (set `ANDROID_NDK` if it is elsewhere). The first build downloads the pinned upstream APK, Pi-Bolt release and espeak-ng source. Set `REUSE_ENGINE_PACK=1` to skip re-extracting the engine.
 
 ## Test
 
@@ -131,7 +136,7 @@ tests/java-tests.sh
 tests/mcp-skills.sh     # MCP skills against the pinned official server and conformance; needs Node
 ```
 
-The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume, plus that `/agentlab-route` appends hidden context without a turn while streaming, persists in an existing session file, and an app-materialized routed-only session resumes and reaches the model. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
+The smoke test runs against a mock provider on localhost, so it needs no API key. It exercises a desktop Pi-Bolt 1.6.0 binary, the bundled version (the Node `pi` cannot load the todo extension), not the Android engine in the APK, and no app code. It checks the gate handshake, tool allowlist flags, workspace `AGENTS.md` loading, explicit skill loading with `--no-skills`, confirmation and refusal roundtrip, and session save/resume, plus that `/agentlab-route` appends hidden context without a turn while streaming, persists in an existing session file, and an app-materialized routed-only session resumes and reaches the model. The Java tests cover the pure-Java store, validation, legacy and schema 2 upgrades, grants, rules, workspace path confinement, inbox/outbox copies, unique export folder naming, outbox change tracking, and symlink refusal, confirmation queue/deadline, timeout setting, engine files, speech model catalog and archive handling, phoneme text rules, profile deletion/restore, quarantine and the session index without an Android SDK. Anything Android-specific is only verified by running it on the phone.
 
 ## Device
 
@@ -150,6 +155,7 @@ An APK only upgrades the installed app if signed with the same key. The release 
 
 - A new tool area also needs its built-in skill: a row in `BuiltinSkills` and `assets/skills/using-<toolkit>/SKILL.md`; `BuiltinSkillsTest` checks both, and that every tool has a line.
 - A new phone tool area is: rows in `PhoneTools.CATALOG`, its tools in `DroidTools`, its module in `tools/resolve-deps.py` (then rewrite `deps.lock` and list each new library in `licenses/LIBRARIES.md`), and any permission in `AndroidManifest.xml`. A special access that is not a runtime permission also needs a case in `PhoneAccess`. `build.sh` merges no AAR manifest or resources and packages no Java resources.
+- Speech models are downloaded on the phone, never bundled in the APK; the catalog is `SpeechModels.CATALOG` and adding a Piper voice is adding an entry there (URL, size, SHA-256, language, espeak voice). `SpeechModelsTest` checks the entries. The espeak-ng phonemizer is a separate arm64 program in the APK (`libespeakng_phonemize.so`, named `lib*.so` so Android extracts it executable from the lib folder); it cannot be downloaded with a model because Android will not execute downloaded programs. Piper models' `espeak-ng-data` is its data. The pinned espeak source hash lives in `build.sh`, and `tools/engine-sources.sh` attaches its source to releases.
 - `tests/test_rpc.py` also has its own copy of the `phone-tools.json` shape that `DroidTools.definitions` writes. `Engine.start` sets `AGENT_LAB_PHONE_EXT` for the gate's check that only `phone.js` may register `phone_` tools; update the test if that check changes.
 - `tests/test_rpc.py` has its own copy of the engine flags in `Engine.start` and of the `mcp.json` shape in `McpServers.setup`. Change both, or the test keeps passing against the old ones.
 - A new file in `assets/` is packaged but not visible to the engine until `Engine.start` copies it out, as it does `gate.js`, the `ccsn/` tree, `ask.js`, `sessions.js`, `route.js` and the `todo/` tree.
@@ -198,7 +204,7 @@ gh workflow run release.yml                  # opens or updates the release PR
 gh workflow run release.yml
 ```
 
-Each release carries the signed APK, a source zip, `SHA256SUMS` and the engine's GPL/LGPL source: the upstream Android engine source archive (glibc, bash), Pi-Bolt at the bundled tag and its WebKit commit (`tools/engine-sources.sh`). Those three archives must accompany any APK that is shared.
+Each release carries the signed APK, a source zip, `SHA256SUMS` and the GPL/LGPL source: the upstream Android engine source archive (glibc, bash), Pi-Bolt at the bundled tag, its WebKit commit and the espeak-ng fork used by the phonemizer program (`tools/engine-sources.sh`). Those four archives must accompany any APK that is shared.
 
 The engine version is pinned by hand. A bump changes `prepare_engine.py`, `build.sh`, `tools/new-worktree.sh`, `tools/engine-sources.sh`, `tools/probe.sh`, `tools/smoke.sh`, `ci.yml` and the docs together.
 

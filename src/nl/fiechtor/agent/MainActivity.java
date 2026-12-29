@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     final SkillsUi skillsUi=new SkillsUi(this);
     final RoutingUi routingUi=new RoutingUi(this);
     final WakeUi wakeUi=new WakeUi(this);
+    final SpeechModelsUi speechModelsUi=new SpeechModelsUi(this);
     final ExtensionsUi extensionsUi=new ExtensionsUi(this);
     final ApprovalsUi approvalsUi=new ApprovalsUi(this);
     final AuthUi authUi=new AuthUi(this);
@@ -1957,7 +1958,7 @@ public class MainActivity extends Activity {
     void chooseProfileVoice(final String language,final String current,final VoicePick callback){
         List<String> list=voice==null?new ArrayList<>():voice.voices(language);
         final String[] labels=new String[list.size()+1],values=new String[list.size()+1];
-        labels[0]="System default";values[0]="";
+        labels[0]=SpeechModels.isModelEngine(store.speechEngine)?"Default voice":"System default";values[0]="";
         for(int i=0;i<list.size();i++){labels[i+1]=list.get(i);values[i+1]=list.get(i);}
         int selected=0;
         for(int i=0;i<values.length;i++)if(values[i].equals(current==null?"":current))selected=i;
@@ -2081,6 +2082,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause(){
         super.onPause();
         wakeUi.onPause();
+        speechModelsUi.onPause();
     }
     @Override protected void onResume(){
         super.onResume();
@@ -2088,6 +2090,7 @@ public class MainActivity extends Activity {
         onUnlocked();
         WakeControl.resumeIfEnabled(this);
         wakeUi.onResume();
+        speechModelsUi.onResume();
         if(awaitingExactAlarm||!TimedAlarm.canScheduleExact(this)){
             boolean wasAwaiting=awaitingExactAlarm;
             awaitingExactAlarm=false;
@@ -2100,6 +2103,7 @@ public class MainActivity extends Activity {
     @Override protected void onStop(){
         super.onStop();
         wakeUi.onPause();
+        speechModelsUi.onPause();
         if(voice!=null)voice.onLeave();
         unregisterUserPresent();
         sessions.setLooking(null);
@@ -2129,6 +2133,7 @@ public class MainActivity extends Activity {
         shortcutExecutor.shutdownNow();
         clearPendingWakePrompt();
         wakeUi.destroy();
+        speechModelsUi.destroy();
         extensionsUi.destroy();
         authUi.detach();
         sessions.detachObserver(sessionObserver);
