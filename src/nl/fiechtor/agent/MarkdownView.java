@@ -257,7 +257,7 @@ final class MarkdownView extends LinearLayout {
     }
 
     private void showLink(final String url) {
-        app.sheet(new AlertDialog.Builder(host)
+        host.sheet(new AlertDialog.Builder(host)
             .setTitle("Link")
             .setMessage(url)
             .setPositiveButton("Open", (d, w) -> {
