@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.14.0](https://github.com/fiechtor/agent-lab-android/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* add sherpa-onnx as a selectable on-device speech recognition engine ([bf9b972](https://github.com/fiechtor/agent-lab-android/commit/bf9b972568e33ed4247138537dbc79315b2c4cad))
+* add sherpa-onnx as a selectable on-device speech recognition engine ([57b9848](https://github.com/fiechtor/agent-lab-android/commit/57b98486af2508ecd91ca41d4d709997703cf3ed))
+* downloadable on-device speech models (Supertonic, Piper) ([bb9ae2a](https://github.com/fiechtor/agent-lab-android/commit/bb9ae2a8ca9841915564acdf2d1bd7a0b501cee6))
+* downloadable on-device speech models (Supertonic, Piper) ([587bca0](https://github.com/fiechtor/agent-lab-android/commit/587bca02f8ae38cf00943d866c47d668f394bb1e))
+
+
+### Bug Fixes
+
+* close sherpa handover factory when capture ends ([1fdbe3b](https://github.com/fiechtor/agent-lab-android/commit/1fdbe3b4e72ff1534c41bcc694bf847a4fcfbfe7))
+* complete sherpa transcripts and keep locked and hand-over audio ([294af3b](https://github.com/fiechtor/agent-lab-android/commit/294af3b118ca69f49c26116b43924803a6662c3c))
+* configure the Kroko speech model as zipformer2 ([cb266ff](https://github.com/fiechtor/agent-lab-android/commit/cb266fff92b6e85cc6cf21b51386e096bcb05a76))
+* keep speech model state per selected recognition engine ([6bac869](https://github.com/fiechtor/agent-lab-android/commit/6bac8693b94b83fa3c98e85651550b61a4b4f7e2))
+* pad sherpa transcripts for the model's 141-frame chunk ([1050562](https://github.com/fiechtor/agent-lab-android/commit/10505620ebe1999438d6bc5a4c82cf533a3166ba))
+* require an explicit speech model download and confirm deletion ([43d1478](https://github.com/fiechtor/agent-lab-android/commit/43d1478c9ccb484ecf5e2dbc665d6081d69e84a9))
+
 ## [0.13.0](https://github.com/fiechtor/agent-lab-android/compare/v0.12.0...v0.13.0) (2026-12-29)
 
 
