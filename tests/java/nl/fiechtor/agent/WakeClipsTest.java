@@ -52,6 +52,48 @@ public class WakeClipsTest {
         clips.setEnabled(false);
         check(!clips.enabled(), "turned off");
 
+        clips.setEnabled(true);
+        check(!clips.savesAllSpeech(), "all speech is off by default");
+        clips.setSavesAllSpeech(true);
+        check(clips.savesAllSpeech(), "all speech turned on");
+        short[] loud = new short[WakeClips.RATE];
+        java.util.Arrays.fill(loud, (short) 3000);
+        check(WakeClips.usable(loud, 500), "normal speech is kept");
+        check(!WakeClips.usable(loud, 200), "too short is dropped");
+        check(!WakeClips.usable(new short[WakeClips.RATE], 500), "too quiet is dropped");
+        java.util.Arrays.fill(loud, (short) 32500);
+        check(!WakeClips.usable(loud, 500), "clipped is dropped");
+        clips.deleteAll();
+        clips.save(new short[]{9, -9}, WakeClips.HEARD, 20000);
+        check(clips.read(clips.list().get(0))[1] == -9, "a clip reads back");
+        clips.deleteAll();
+        clips.save(new short[]{1}, WakeClips.MISSED, 1);
+        for (int i = 0; i < WakeClips.MAX_CLIPS; i++) clips.save(new short[]{1}, WakeClips.HEARD, 10 + i);
+        check(clips.list().get(WakeClips.MAX_CLIPS - 1).origin.equals(WakeClips.MISSED), "overheard speech goes before a missed clip");
+
+        // A frame is speech when its first sample is not zero.
+        java.util.List<short[]> cut = new java.util.ArrayList<>();
+        WakeClips.Segmenter segmenter = new WakeClips.Segmenter(frame -> frame[0] != 0, cut::add);
+        int f = SpeechTake.FRAME;
+        short[] quiet = new short[f * 60], talk = new short[f * 20];
+        java.util.Arrays.fill(talk, (short) 3000);
+        segmenter.accept(quiet, 0, quiet.length);
+        check(cut.isEmpty(), "silence makes no clip");
+        segmenter.accept(talk, 0, f * 2);
+        segmenter.accept(quiet, 0, quiet.length);
+        check(cut.isEmpty(), "a click makes no clip");
+        segmenter.accept(talk, 0, talk.length);
+        segmenter.accept(quiet, 0, quiet.length);
+        check(cut.size() == 1, "speech makes one clip");
+        int length = cut.get(0).length / f;
+        check(length >= 20 + SpeechTake.TAIL_FRAMES && length <= 20 + SpeechTake.LEAD_FRAMES + SpeechTake.TAIL_FRAMES,
+            "with a little room around it: " + length);
+        segmenter.accept(talk, 0, talk.length);
+        segmenter.accept(quiet, 0, quiet.length);
+        check(cut.size() == 2, "the next stretch is its own clip");
+        for (int i = 0; i < 30; i++) segmenter.accept(talk, 0, talk.length);
+        check(cut.size() >= 4 && cut.get(2).length <= WakeClips.Segmenter.MAX_FRAMES * f, "long speech is split");
+
         WakeClips.Recent recent = new WakeClips.Recent();
         WakeClips.Tee tee = new WakeClips.Tee(new WakeAudioSource() {
             public int read(short[] pcm, int offset, int count) { pcm[offset] = 7; return 1; }

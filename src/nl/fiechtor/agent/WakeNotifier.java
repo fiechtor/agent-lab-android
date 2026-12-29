@@ -44,7 +44,12 @@ final class WakeNotifier {
         PendingIntent stopPi = PendingIntent.getService(context, 4101, stop,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL_ONGOING);
-        if (new WakeClips(context.getFilesDir()).enabled()) {
+        WakeClips clips = new WakeClips(context.getFilesDir());
+        if (clips.enabled()) {
+            if (clips.savesAllSpeech()) {
+                builder.setContentText(status + " · saving speech");
+                builder.setStyle(new Notification.BigTextStyle().bigText(status + " · saving speech"));
+            }
             Intent missed = new Intent(context, WakeService.class).setAction(WakeService.ACTION_MISSED);
             builder.addAction(new Notification.Action.Builder(smallIcon(context), "Missed me",
                 PendingIntent.getService(context, 4104, missed,

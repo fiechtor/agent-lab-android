@@ -250,7 +250,7 @@ final class WakeUi {
         ui().link(form, "Listening conditions", "When the microphone may listen, and permissions", () -> ui().open("wake:listening"));
         ui().link(form, "Voice training", "Recognise your own voice", () -> ui().open("wake:training"));
         ui().link(form, "Wake diagnostics", "Event log and test mode", () -> ui().open("wake:diagnostics"));
-        ui().link(form, "Training clips", "Save and label recordings", () -> ui().open("wake:clips"));
+        ui().link(form, "Training clips", "Save and label recordings, add them to your voice", () -> ui().open("wake:clips"));
         ui().warn(form, WakeUiModel.LOCKED_PHONE_NOTE, app.AMBER);
         refreshWakeStatus();
         startPolling(this::refreshWakeStatus);
@@ -1189,9 +1189,16 @@ final class WakeUi {
         final boolean on = clips.enabled();
         ui().note(form, on ? "Saving is on." : "Saving is off.",
             "While listening, the last " + WakeClips.SECONDS + " seconds are held in memory. They are saved on this phone when a wake word matches, or when you tap Missed me on the listening notification. At most "
-                + WakeClips.MAX_CLIPS + " clips; the oldest unlabelled go first. Clips can contain other people's voices.");
+                + WakeClips.MAX_CLIPS + " clips; unlabelled ones go first. With Save all speech, each stretch of speech heard while listening is saved too, cut to the speech; very short, quiet or clipped ones are dropped. Clips can contain other people's voices.");
         ui().button(form, on ? "Stop saving clips" : "Start saving clips", () -> {
             try { clips.setEnabled(!on); }
+            catch (java.io.IOException e) { app.toast(e.getMessage()); }
+            if (running()) app.toast("Stop and start listening to apply.");
+            ui().refresh();
+        });
+        final boolean all = clips.savesAllSpeech();
+        if (on) ui().button(form, all ? "Stop saving all speech" : "Save all speech", () -> {
+            try { clips.setSavesAllSpeech(!all); }
             catch (java.io.IOException e) { app.toast(e.getMessage()); }
             if (running()) app.toast("Stop and start listening to apply.");
             ui().refresh();
@@ -1216,12 +1223,16 @@ final class WakeUi {
         final java.text.DateFormat when = new java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.US);
         for (final WakeClips.Clip clip : list) {
             ui().section(form, when.format(new java.util.Date(clip.time))
-                + (WakeClips.MISSED.equals(clip.origin) ? " · missed" : " · woke"));
+                + (WakeClips.MISSED.equals(clip.origin) ? " · missed" : WakeClips.HEARD.equals(clip.origin) ? " · heard" : " · woke"));
             LinearLayout row = app.row();
             row.addView(app.button("Play", false, () -> playClip(clip.file)));
             app.marginLeft(row, app.button(clips.labelText(clip.label), false, () -> labelClip(clips, clip)), 6);
             app.marginLeft(row, app.button("Delete", false, () -> { stopClip(); clips.delete(clip); ui().refresh(); }), 6);
             ui().add(form, row);
+            if (WakeClips.ME.equals(clip.label)) ui().button(form, "Add to voice profile", () -> {
+                ensureControllers();
+                speaker.addClip(app.getFilesDir(), clip, result -> app.runOnUiThread(() -> app.toast(result)));
+            });
         }
     }
 

@@ -110,6 +110,50 @@ final class WakeSpeaker {
         }, "wake-speaker-enroll").start();
     }
 
+    // Adds a clip the owner marked as their own voice, with the same checks as a recording.
+    void addClip(final java.io.File filesDir, final WakeClips.Clip clip, final java.util.function.Consumer<String> done) {
+        synchronized (lock) {
+            if (busy) { done.accept("Wait for the current recording to finish."); return; }
+            busy = true; message = "Adding the clip…";
+        }
+        new Thread(() -> {
+            String result;
+            try {
+                File modelDir = ModelFiles.dir(app);
+                ModelFiles.copy(app, "silero_vad.onnx");
+                short[] pcm = new WakeClips(filesDir).read(clip);
+                boolean[] speech = CommandVoice.speechFrames(modelDir, pcm);
+                SpeechTake take = new SpeechTake();
+                if (speech != null) for (boolean s : speech) take.accept(s);
+                short[] said = SpeechTake.trim(pcm, speech);
+                if (said == null) result = "No speech found in this clip.";
+                else if (take.voicedMs() < MIN_ENROLL_SPEECH_MS)
+                    result = "Too little speech (" + take.voicedMs() + " ms). Pick a longer clip.";
+                else if (clipped(said)) result = "This clip is too loud or clipped.";
+                else {
+                    float[] embedding = embed(said);
+                    WakeStore store = WakeControl.loadStore(app);
+                    SpeakerProfile before = store.speakerProfile();
+                    float similarity = embedding == null || before == null || before.count() == 0
+                        ? Float.NaN : before.similarityTo(embedding);
+                    if (embedding == null) result = "Could not extract a voice embedding.";
+                    else if (Float.isFinite(similarity) && similarity < 0.2f)
+                        result = "This sounds different from the voice profile (similarity " + fmt(similarity) + "); not added.";
+                    else {
+                        String error = store.addSpeakerSample(embedding);
+                        SpeakerProfile after = WakeControl.loadStore(app).speakerProfile();
+                        result = error != null ? error : "Added to the voice profile (" + (after == null ? 0 : after.count())
+                            + " of " + SpeakerProfile.MAX_SAMPLES + ").";
+                    }
+                }
+            } catch (Throwable e) {
+                result = e.getMessage() == null ? "Could not add the clip." : e.getMessage();
+            }
+            synchronized (lock) { busy = false; message = result; }
+            done.accept(result);
+        }, "wake-speaker-add-clip").start();
+    }
+
     void recordTestSample(final boolean ownerLabel) {
         final PersonalizationRecorder activeRecorder = new PersonalizationRecorder(app);
         synchronized (lock) {

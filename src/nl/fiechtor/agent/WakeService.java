@@ -91,6 +91,15 @@ public class WakeService extends Service {
 
     private final WakeClips.Recent recent = new WakeClips.Recent();
 
+    // Called on the capture thread; the file is written elsewhere so audio is not lost.
+    private void saveHeard(short[] audio) {
+        final WakeClips clips = new WakeClips(getFilesDir());
+        new Thread(() -> {
+            try { clips.save(audio, WakeClips.HEARD, System.currentTimeMillis()); }
+            catch (IOException ignored) {}
+        }, "wake-clip-save").start();
+    }
+
     private void saveClip(String origin) {
         final short[] audio = recent.snapshot();
         final WakeClips clips = new WakeClips(getFilesDir());
@@ -419,13 +428,27 @@ public class WakeService extends Service {
         }
         WakeAudioSource source = null;
         WakeSpeech.Factory handover = null;
+        com.k2fsa.sherpa.onnx.Vad collector = null;
         try {
             MicAudioSource mic = new MicAudioSource();
             source = mic;
             c.mic = mic;
             mic.setSilenceListener(() -> main.post(WakeService.this::reconcile));
             recent.clear();
-            if (new WakeClips(getFilesDir()).enabled()) source = new WakeClips.Tee(mic, recent);
+            final WakeClips clips = new WakeClips(getFilesDir());
+            if (clips.enabled()) {
+                WakeClips.Segmenter segmenter = null;
+                if (clips.savesAllSpeech()) {
+                    try {
+                        final com.k2fsa.sherpa.onnx.Vad vad = KwsFactory.createVad(modelDir);
+                        collector = vad;
+                        segmenter = new WakeClips.Segmenter(frame -> vad.compute(frame) >= 0.5f, this::saveHeard);
+                    } catch (Exception | LinkageError e) {
+                        store.addDiagnostic("error", "Saving all speech could not start", null, null, null);
+                    }
+                }
+                source = new WakeClips.Tee(mic, recent, segmenter);
+            }
             handover = SpeechInputs.handover(this, recognitionEngine());
             final WakePipeline pipeline = new WakePipeline(modelDir, source, store, words, settings,
                 dictionary, handover, this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
@@ -446,6 +469,7 @@ public class WakeService extends Service {
         } finally {
             if (handover != null) try { handover.close(); } catch (Throwable ignored) {}
             if (source != null) try { source.close(); } catch (RuntimeException ignored) {}
+            if (collector != null) try { collector.release(); } catch (Throwable ignored) {}
         }
         final WakePipeline.Result out = result == null ? emptyResult(c.resumed, "Recognition failed", false) : result;
         main.post(() -> finishCapture(c, out));
