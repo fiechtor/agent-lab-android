@@ -367,14 +367,12 @@ final class MarkdownView extends LinearLayout {
 
     private View tableBlock(Markdown.Block block) {
         TableLayout table = new TableLayout(host);
-        table.setBackgroundColor(host.PANEL);
+        // Fills the frame when the text is narrower, and scrolls sideways when it is wider.
+        table.setStretchAllColumns(true);
         int maxCell = Math.round(host.getResources().getDisplayMetrics().widthPixels * 0.6f);
-        int bodyRow = 0;
         for (Markdown.Row row : block.table.rows) {
             TableRow tr = new TableRow(host);
-            boolean headerRow = false;
             for (Markdown.Cell cell : row.cells) {
-                if (cell.header) headerRow = true;
                 TextView tv = inlineView(cell.inline, 12.5f, cell.header);
                 tv.setPadding(host.dp(9), host.dp(7), host.dp(9), host.dp(7));
                 tv.setMaxWidth(maxCell);
@@ -382,20 +380,26 @@ final class MarkdownView extends LinearLayout {
                 if (cell.header) {
                     tv.setTypeface(Typeface.DEFAULT_BOLD);
                     tv.setBackgroundColor(host.SUB);
-                } else {
-                    tv.setBackgroundColor(bodyRow % 2 == 0 ? host.PANEL : host.PANEL);
                 }
                 tr.addView(tv, new TableRow.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
             if (tr.getChildCount() > 0) {
+                if (table.getChildCount() > 0) {
+                    View rule = new View(host);
+                    rule.setBackgroundColor(host.LINE);
+                    table.addView(rule, new TableLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dp(1)));
+                }
                 table.addView(tr, new TableLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                if (!headerRow) bodyRow++;
             }
         }
         HorizontalScrollView scroll = new HorizontalScrollView(host);
         scroll.setBackground(host.shape(host.PANEL, host.LINE, 7));
+        // The padding keeps the border clear of the cells; the outline rounds their corners.
+        scroll.setPadding(host.dp(1), host.dp(1), host.dp(1), host.dp(1));
+        scroll.setClipToOutline(true);
+        scroll.setFillViewport(true);
         scroll.addView(table, new HorizontalScrollView.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return scroll;
