@@ -11,7 +11,7 @@ import java.util.Random;
 // PS3 home screen. They swell and speed up with whatever is being heard or said.
 final class WaveView extends View {
     private static final int RIBBONS = 5, SPARKS = 70, POINTS = 48;
-    private final EqualizerView.Source source;
+    private final HologramView.Source source;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), edge = new Paint(Paint.ANTI_ALIAS_FLAG),
         spark = new Paint(Paint.ANTI_ALIAS_FLAG), back = new Paint();
     private final Path ribbon = new Path(), crest = new Path();
@@ -23,7 +23,7 @@ final class WaveView extends View {
     private float level, phase;
     private long last;
 
-    WaveView(Context context, EqualizerView.Source source) {
+    WaveView(Context context, HologramView.Source source) {
         super(context);
         this.source = source;
         density = context.getResources().getDisplayMetrics().density;

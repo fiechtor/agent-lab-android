@@ -104,8 +104,8 @@ final class Screens {
         }
         ui().choice(form, "Speech engine", values, labels, part, "engine", null);
         ui().note(form, "Audio stays on the phone.", "App-wide text-to-speech engine with offline voices. Audio stays on the phone.");
-        ui().choice(form, "Voice screen", new String[]{Store.VOICE_EQUALIZER, Store.VOICE_WAVES},
-            new String[]{"Equalizer", "Waves"}, part, "style", null);
+        ui().choice(form, "Voice screen", new String[]{Store.VOICE_HOLOGRAM, Store.VOICE_WAVES},
+            new String[]{"Hologram", "Waves"}, part, "style", null);
         Store.Profile active = app.store.activeProfile();
         final String language = active == null ? Voice.DEFAULT_LANGUAGE : Voice.normalizeLanguage(active.voiceLanguage);
         ui().note(form, "Recognition stays on the phone.",
