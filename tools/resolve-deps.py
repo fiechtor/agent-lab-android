@@ -14,6 +14,8 @@ ROOTS += [("org.commonmark", a, "0.33.0") for a in (
     "commonmark-ext-task-list-items")]
 # SKILL.md frontmatter, to compare with what an MCP server lists (snakeyaml-engine, Apache-2.0).
 ROOTS += [("org.snakeyaml", "snakeyaml-engine", "2.10")]
+# tar.bz2 speech model archives (commons-compress, Apache-2.0).
+ROOTS += [("org.apache.commons", "commons-compress", "1.25.0")]
 SKIP = ("io.ktor", "io.netty")
 REPOS = ["https://dl.google.com/dl/android/maven2/", "https://repo1.maven.org/maven2/", "https://jitpack.io/"]
 # Gradle would align these through constraints; this resolver does not read them.

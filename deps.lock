@@ -33,6 +33,7 @@ a5c9346326ce64a5ba7466880030d312af5db1791925878d508e2a35c3128d67 https://jitpack
 e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069 https://repo1.maven.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.jar
 86706f20171c58167b4acca46a66a4039d6b7927543b5ed944b7311c3cb52de0 https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.1/okhttp-4.12.1.jar
 67543f0736fc422ae927ed0e504b98bc5e269fda0d3500579337cb713da28412 https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar
+d0ec8014ebbb0749f471803122b21796afddf2e98e194e4374622e5fbaf69f49 https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.25.0/commons-compress-1.25.0.jar
 9f92ba931b9318d091f3491291858eb61b518b0b554cb79520cf645d55c3b533 https://repo1.maven.org/maven2/org/commonmark/commonmark/0.33.0/commonmark-0.33.0.jar
 0c7d4dd4a65e76526f5ab6f8a5ad5c6148f8bd4d9b48b021ea4529088070cb19 https://repo1.maven.org/maven2/org/commonmark/commonmark-ext-gfm-tables/0.33.0/commonmark-ext-gfm-tables-0.33.0.jar
 fa49490216f45232a5c1329148b9d0e68a4dfc94be4797dfb1c1358ef511225d https://repo1.maven.org/maven2/org/commonmark/commonmark-ext-gfm-strikethrough/0.33.0/commonmark-ext-gfm-strikethrough-0.33.0.jar

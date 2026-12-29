@@ -9,7 +9,7 @@ final class Voice {
     static final String MODE_VOICE = "voice", MODE_TEXT = "text";
     static final String DEFAULT_LANGUAGE = "en-US";
     static final String SPOKEN_PREFIX = "[spoken] ";
-    static final String[] LANGUAGES = {"en-US", "en-GB", "en-AU", "en-CA", "en-IN"};
+    static final String[] LANGUAGES = {"en-US", "en-GB", "en-AU", "en-CA", "en-IN", "nl-NL", "nl-BE"};
     static final int CONFIRM_SPEECH_MAX = 240, ASK_SPEECH_MAX = 320;
     private static final int MAX_VOICE_NAME = 200;
 

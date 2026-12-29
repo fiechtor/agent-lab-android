@@ -39,6 +39,20 @@ final class Envelope {
         }
     }
 
+    // Float samples already in memory, such as those from an on-device speech model.
+    synchronized void add(float[] samples) {
+        if (samples == null || samplesPerStep == 0) return;
+        for (float v : samples) {
+            sum += (double) v * v;
+            if (++filled == samplesPerStep) {
+                if (count == levels.length) levels = Arrays.copyOf(levels, count * 2);
+                levels[count++] = (float) Math.min(1.0, Math.sqrt(sum / filled) * 4);
+                filled = 0;
+                sum = 0;
+            }
+        }
+    }
+
     // Whether any audio arrived; some engines hand over none.
     synchronized boolean known() { return count > 0; }
 

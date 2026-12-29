@@ -359,8 +359,8 @@ final class ProfilesUi {
         ui().segments(form, new String[]{Voice.MODE_TEXT, Voice.MODE_VOICE}, new String[]{"Text", "Voice"}, part.get("voiceMode"),
             value -> { part.set("voiceMode", value); ui().refresh(); });
         ui().section(form, "Language");
-        for (int from = 0; from < Voice.LANGUAGES.length; from += 3) {
-            String[] codes = Arrays.copyOfRange(Voice.LANGUAGES, from, Math.min(from + 3, Voice.LANGUAGES.length));
+        for (int from = 0; from < Voice.LANGUAGES.length; from += 4) {
+            String[] codes = Arrays.copyOfRange(Voice.LANGUAGES, from, Math.min(from + 4, Voice.LANGUAGES.length));
             ui().segments(form, codes, codes, part.get("voiceLang"), code -> {
                 part.set("voiceLang", code);
                 if (code.equals(part.saved("voiceLang"))) part.reset("voiceName");

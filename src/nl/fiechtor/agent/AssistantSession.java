@@ -317,7 +317,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
 
     private VoiceIO.Output speaker() {
         if (output == null) {
-            output = new AndroidSpeaker(context);
+            output = new SpeechOutput(context);
             output.setEngine(manager.store.speechEngine);
         }
         output.setLanguageVoice(profile.voiceLanguage, profile.voiceName);

@@ -97,15 +97,18 @@ final class Screens {
         labels[0] = "System default";
         for (int i = 0; i < engines.size(); i++) {
             values[i + 1] = engines.get(i)[0];
-            labels[i + 1] = engines.get(i)[1] + " (" + engines.get(i)[0] + ")";
+            labels[i + 1] = SpeechModels.isModelEngine(engines.get(i)[0]) ? engines.get(i)[1]
+                : engines.get(i)[1] + " (" + engines.get(i)[0] + ")";
         }
         if (!part.get("engine").isEmpty() && !Arrays.asList(values).contains(part.get("engine"))) {
             values = Arrays.copyOf(values, values.length + 1);
             labels = Arrays.copyOf(labels, labels.length + 1);
-            values[values.length - 1] = labels[labels.length - 1] = part.get("engine");
+            values[values.length - 1] = part.get("engine");
+            labels[labels.length - 1] = SpeechModels.engineLabel(part.get("engine"));
         }
         ui().choice(form, "Speech engine", values, labels, part, "engine", null);
-        ui().note(form, "Audio stays on the phone.", "App-wide text-to-speech engine with offline voices. Audio stays on the phone.");
+        ui().note(form, "Audio stays on the phone.", "App-wide text-to-speech engine with offline voices, or a downloaded on-device speech model. Audio stays on the phone.");
+        app.speechModelsUi.section(form);
         ui().choice(form, "Recognition engine", new String[]{Store.RECOGNITION_ANDROID, Store.RECOGNITION_SHERPA},
             new String[]{"Android on-device", "sherpa-onnx"}, part, "recognition", null);
         ui().note(form, "Recognition stays on the phone.",

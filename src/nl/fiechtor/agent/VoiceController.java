@@ -67,7 +67,7 @@ final class VoiceController {
         this.main = main;
         this.host = host;
         this.input = new AndroidRecognizer(main);
-        this.output = new AndroidSpeaker(main);
+        this.output = new SpeechOutput(main);
         this.output.init();
     }
 

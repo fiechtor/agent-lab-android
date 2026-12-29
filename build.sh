@@ -99,6 +99,44 @@ while read -r sha name; do echo "$sha  build/models/$name" | sha256sum -c --quie
 2d3f32311f9b692b964da3c90e830258d3e78e013cb0c992dbfb15cd5a1a71b0 tokens.txt
 f7000ec3a90544c0c7c16090d8951779c2b322e14dad5006290f498567d439ea en.phone
 EOF
+# espeak-ng's phonemizer for Piper voices, built from a pinned source as its own arm64
+# program in the APK. Android cannot execute a program downloaded with a model, so only its
+# espeak-ng-data travels with the model. The fork is the one piper-phonemize pins.
+ESPEAK_COMMIT=ed530aa113046142eb5115cf2fc9157854d0ffe1
+ESPEAK_ZIP=build/espeak-ng-$ESPEAK_COMMIT.zip
+if [ ! -f "$ESPEAK_ZIP" ]; then
+  curl -fsSL --retry 6 -o "$ESPEAK_ZIP.tmp" "https://github.com/csukuangfj/espeak-ng/archive/$ESPEAK_COMMIT.zip"
+  mv "$ESPEAK_ZIP.tmp" "$ESPEAK_ZIP"
+fi
+echo "e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd  $ESPEAK_ZIP" | sha256sum -c --quiet
+ESPEAK_SRC=build/espeak-ng-$ESPEAK_COMMIT
+ESPEAK_BUILD=build/espeak-ng-build
+SDK_ROOT=${ANDROID_SDK_ROOT:-/opt/android-sdk}
+NDK=${ANDROID_NDK:-${ANDROID_NDK_HOME:-$SDK_ROOT/ndk/27.2.12479018}}
+PHONEMIZER_CC=
+for cc in "$NDK"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang; do
+  if [ -x "$cc" ]; then PHONEMIZER_CC=$cc; break; fi
+done
+if [ -z "$PHONEMIZER_CC" ]; then
+  echo "Android NDK 27.2 is needed to build the phonemizer (set ANDROID_NDK)" >&2
+  exit 1
+fi
+if [ ! -f "$ESPEAK_BUILD/src/libespeak-ng/libespeak-ng.a" ]; then
+  if [ ! -d "$ESPEAK_SRC" ]; then unzip -q "$ESPEAK_ZIP" -d build; fi
+  rm -rf "$ESPEAK_BUILD"
+  cmake -S "$ESPEAK_SRC" -B "$ESPEAK_BUILD" \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_ESPEAK_NG_TESTS=OFF -DBUILD_ESPEAK_NG_EXE=OFF \
+    -DUSE_ASYNC=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF \
+    -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF >build/espeak-ng-cmake.log
+  cmake --build "$ESPEAK_BUILD" --target espeak-ng ucd -j 4 >build/espeak-ng-build.log
+fi
+mkdir -p build/phonemizer/lib/arm64-v8a
+"$PHONEMIZER_CC" -O2 -fPIE -pie -o build/phonemizer/lib/arm64-v8a/libespeakng_phonemize.so native/phonemizer.c \
+  -I"$ESPEAK_SRC/src/include" -I"$ESPEAK_SRC/src/ucd-tools/src/include" \
+  -I"$ESPEAK_BUILD/src/include" -I"$ESPEAK_BUILD/src/libespeak-ng/include" \
+  "$ESPEAK_BUILD/src/libespeak-ng/libespeak-ng.a" "$ESPEAK_BUILD/src/ucd-tools/libucd.a" -lm
 CP=$(printf '%s:' "$DEPS_OUT"/jars/*.jar)
 rm -rf build/classes build/dex build/combined-assets
 mkdir -p build/classes build/dex build/combined-assets
@@ -138,6 +176,7 @@ mkdir -p build/apk-libs/lib/arm64-v8a
 for lib in libonnxruntime.so libsherpa-onnx-jni.so; do
   unzip -p build/deps/sherpa-onnx-2.0.4.aar "jni/arm64-v8a/$lib" > "build/apk-libs/lib/arm64-v8a/$lib"
 done
+cp build/phonemizer/lib/arm64-v8a/libespeakng_phonemize.so build/apk-libs/lib/arm64-v8a/
 (cd build/apk-libs && zip -qr ../unsigned.apk lib)
 "$BT/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
 if [ ! -f "$KEYSTORE" ]; then

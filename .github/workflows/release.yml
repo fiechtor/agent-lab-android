@@ -50,7 +50,8 @@ jobs:
           cp build/AgentLab.apk "dist/AgentLab-$TAG.apk"
           git archive --format=zip --prefix="agent-lab-$TAG/" -o "dist/agent-lab-$TAG-source.zip" HEAD
           # Corresponding source for the GPL/LGPL code inside the APK: glibc and bash from the upstream Android
-          # engine, then the exact source of the engine, which links a modified JavaScriptCore.
+          # engine, then the exact source of the engine, which links a modified JavaScriptCore, and the
+          # espeak-ng phonemizer program.
           curl -fsSL --retry 6 -o dist/pi-bolt-android-engine-sources.tar https://github.com/opensec-git/Pi-Bolt/releases/download/android-v0.7.2/pi-bolt-android-engine-sources.tar
           echo "328bd9b1f50097ce55c8f96d7e49d86a0deefe19caecd83a60f06fd91fb28360  dist/pi-bolt-android-engine-sources.tar" | sha256sum -c
           previous=$(gh release list --exclude-drafts --limit 10 --json tagName --jq '.[].tagName' | grep -vxF "$TAG" | head -n 1 || true)
