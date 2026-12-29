@@ -83,6 +83,7 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("queuestate".equals(mode)) return runQueueState(app, job);
         if ("followup".equals(mode)) return runFollowup(app, job);
         if ("voicelock".equals(mode)) return runVoiceLock(app);
+        if ("sherpaspeech".equals(mode)) return runSherpaSpeech(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
 
@@ -1069,6 +1070,46 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
             }
             return out;
         });
+    }
+
+    // Probe-only check of the fed-audio sherpa-onnx recognizer (the same stream used for wake hand-over
+    // and the locked path), so the emulator can be checked with a pushed WAV instead of a microphone.
+    private static JSONObject runSherpaSpeech(Context app, JSONObject job) throws Exception {
+        JSONObject out = new JSONObject();
+        String wavName = job.getString("wav");
+        File wavFile = new File(benchDir(app), wavName);
+        short[] pcm = readWav(wavFile);
+        WakeSpeech.Factory speech = SpeechInputs.handover(app, Store.RECOGNITION_SHERPA);
+        out.put("available", speech.available());
+        out.put("reason", speech.unavailableReason());
+        out.put("modelInstalled", SherpaModelManager.installed(app));
+        out.put("summary", SherpaModelManager.summary(app));
+        out.put("samples", pcm.length);
+        if (!speech.available()) return out;
+        final CountDownLatch done = new CountDownLatch(1);
+        final JSONArray partials = new JSONArray();
+        final AtomicReference<String> result = new AtomicReference<>();
+        final AtomicReference<String> error = new AtomicReference<>();
+        final boolean[] ended = {false};
+        WakeSpeech.Session session = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
+            public void onPartial(String text) { partials.put(text); }
+            public void onResult(String text) { result.set(text); done.countDown(); }
+            public void onError(int code, String message) { error.set(message); done.countDown(); }
+            public void onEndOfSpeech() { ended[0] = true; }
+        });
+        out.put("started", session != null);
+        if (session == null) return out;
+        long started = android.os.SystemClock.elapsedRealtime();
+        session.feed(pcm, 0, pcm.length);
+        session.finish();
+        out.put("waited", done.await(30, TimeUnit.SECONDS));
+        out.put("runMs", android.os.SystemClock.elapsedRealtime() - started);
+        session.cancel();
+        out.put("result", nullable(result.get()));
+        out.put("error", nullable(error.get()));
+        out.put("ended", ended[0]);
+        out.put("partials", partials);
+        return out;
     }
 
     private static JSONObject runPersonalization(Context app, JSONObject job) throws Exception {
