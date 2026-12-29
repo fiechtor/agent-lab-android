@@ -18,5 +18,8 @@ interface WakeSpeech {
         boolean available();
         String unavailableReason();
         Session start(String language, Listener listener);
+        // Releases any native recognizer the factory was preloading or still holds. Safe to call
+        // more than once, and safe while the model is still loading or a session is running.
+        default void close() {}
     }
 }

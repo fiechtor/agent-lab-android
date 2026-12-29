@@ -84,6 +84,8 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         if ("followup".equals(mode)) return runFollowup(app, job);
         if ("voicelock".equals(mode)) return runVoiceLock(app);
         if ("sherpaspeech".equals(mode)) return runSherpaSpeech(app, job);
+        if ("handovercycle".equals(mode)) return runHandoverCycle(app, job);
+        if ("wakecycle".equals(mode)) return runWakeCycle(app, job);
         throw new IllegalArgumentException("Unknown mode: " + mode);
     }
 
@@ -1082,48 +1084,125 @@ public final class WakeBenchReceiver extends BroadcastReceiver {
         short[] pcm = readWav(wavFile);
         long factoryStarted = android.os.SystemClock.elapsedRealtime();
         WakeSpeech.Factory speech = SpeechInputs.handover(app, Store.RECOGNITION_SHERPA);
-        out.put("factoryMs", android.os.SystemClock.elapsedRealtime() - factoryStarted);
-        out.put("available", speech.available());
-        out.put("reason", speech.unavailableReason());
-        out.put("modelInstalled", SherpaModelManager.installed(app));
-        out.put("summary", SherpaModelManager.summary(app));
-        out.put("samples", pcm.length);
-        long waitMs = job.optLong("waitMs", 0);
-        if (waitMs > 0) Thread.sleep(waitMs);
-        if (!speech.available()) {
+        try {
+            out.put("factoryMs", android.os.SystemClock.elapsedRealtime() - factoryStarted);
+            out.put("available", speech.available());
+            out.put("reason", speech.unavailableReason());
+            out.put("modelInstalled", SherpaModelManager.installed(app));
+            out.put("summary", SherpaModelManager.summary(app));
+            out.put("samples", pcm.length);
+            long waitMs = job.optLong("waitMs", 0);
+            if (waitMs > 0) Thread.sleep(waitMs);
+            if (!speech.available()) {
+                out.put("loadMs", speech instanceof SherpaHandoverSpeech ? ((SherpaHandoverSpeech) speech).loadMs() : -1);
+                return out;
+            }
+            final CountDownLatch done = new CountDownLatch(1);
+            final JSONArray partials = new JSONArray();
+            final AtomicReference<String> result = new AtomicReference<>();
+            final AtomicReference<String> error = new AtomicReference<>();
+            final boolean[] ended = {false};
+            long startAt = android.os.SystemClock.elapsedRealtime();
+            WakeSpeech.Session session = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
+                public void onPartial(String text) { partials.put(text); }
+                public void onResult(String text) { result.set(text); done.countDown(); }
+                public void onError(int code, String message) { error.set(message); done.countDown(); }
+                public void onEndOfSpeech() { ended[0] = true; }
+            });
+            out.put("started", session != null);
+            out.put("startMs", android.os.SystemClock.elapsedRealtime() - startAt);
+            if (session == null) return out;
+            long started = android.os.SystemClock.elapsedRealtime();
+            int chunk = Math.max(1, job.optInt("chunk", 512));
+            for (int off = 0; off < pcm.length; off += chunk) {
+                int count = Math.min(chunk, pcm.length - off);
+                session.feed(pcm, off, count);
+            }
+            session.finish();
+            out.put("waited", done.await(30, TimeUnit.SECONDS));
+            out.put("runMs", android.os.SystemClock.elapsedRealtime() - started);
             out.put("loadMs", speech instanceof SherpaHandoverSpeech ? ((SherpaHandoverSpeech) speech).loadMs() : -1);
+            session.cancel();
+            out.put("result", nullable(result.get()));
+            out.put("error", nullable(error.get()));
+            out.put("ended", ended[0]);
+            out.put("partials", partials);
             return out;
+        } finally {
+            try { speech.close(); } catch (Throwable ignored) {}
         }
-        final CountDownLatch done = new CountDownLatch(1);
-        final JSONArray partials = new JSONArray();
-        final AtomicReference<String> result = new AtomicReference<>();
-        final AtomicReference<String> error = new AtomicReference<>();
-        final boolean[] ended = {false};
-        long startAt = android.os.SystemClock.elapsedRealtime();
-        WakeSpeech.Session session = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
-            public void onPartial(String text) { partials.put(text); }
-            public void onResult(String text) { result.set(text); done.countDown(); }
-            public void onError(int code, String message) { error.set(message); done.countDown(); }
-            public void onEndOfSpeech() { ended[0] = true; }
-        });
-        out.put("started", session != null);
-        out.put("startMs", android.os.SystemClock.elapsedRealtime() - startAt);
-        if (session == null) return out;
+    }
+
+    // Probe-only check that a sherpa hand-over factory releases its preloaded recognizer when a
+    // capture/listen ends without a session, including while the model is still loading.
+    private static JSONObject runHandoverCycle(Context app, JSONObject job) throws Exception {
+        JSONObject out = new JSONObject();
+        int cycles = Math.max(1, job.optInt("cycles", 5));
+        long waitMs = job.optLong("waitMs", 1200);
         long started = android.os.SystemClock.elapsedRealtime();
-        int chunk = Math.max(1, job.optInt("chunk", 512));
-        for (int off = 0; off < pcm.length; off += chunk) {
-            int count = Math.min(chunk, pcm.length - off);
-            session.feed(pcm, off, count);
+        for (int i = 0; i < cycles; i++) {
+            WakeSpeech.Factory speech = SpeechInputs.handover(app, Store.RECOGNITION_SHERPA);
+            try {
+                if (waitMs > 0) Thread.sleep(waitMs);
+            } finally {
+                speech.close();
+            }
         }
-        session.finish();
-        out.put("waited", done.await(30, TimeUnit.SECONDS));
-        out.put("runMs", android.os.SystemClock.elapsedRealtime() - started);
-        out.put("loadMs", speech instanceof SherpaHandoverSpeech ? ((SherpaHandoverSpeech) speech).loadMs() : -1);
-        session.cancel();
-        out.put("result", nullable(result.get()));
-        out.put("error", nullable(error.get()));
-        out.put("ended", ended[0]);
-        out.put("partials", partials);
+        out.put("cycles", cycles);
+        out.put("waitMs", waitMs);
+        out.put("elapsedMs", android.os.SystemClock.elapsedRealtime() - started);
+        return out;
+    }
+
+    // Probe-only start/stop of the real wake service so the emulator can measure repeated
+    // listening cycles and the memory held while sherpa-onnx wake listening stays on.
+    private static JSONObject runWakeCycle(Context app, JSONObject job) throws Exception {
+        JSONObject out = new JSONObject();
+        String action = job.optString("action", "status");
+        if ("setup".equals(action)) {
+            Setup s = setup(app, "WakeCycle", "allow");
+            s.store.setRecognitionEngine(Store.RECOGNITION_SHERPA);
+            WakeStore wake = WakeControl.loadStore(app);
+            String id = "bench-cycle";
+            wake.removeWakeWord(id);
+            WakeStore.WakeWord word = new WakeStore.WakeWord(id);
+            word.phrase = "hey house";
+            word.variants = true;
+            word.profileId = s.profile.id;
+            word.mode = Voice.MODE_VOICE;
+            word.speaker = WakeStore.SPEAKER_ANYONE;
+            wake.addWakeWord(word);
+            WakeStore.Settings settings = wake.settings();
+            settings.enabled = true;
+            settings.vad = false;
+            settings.testMode = false;
+            settings.autoRearm = true;
+            wake.saveSettings(settings);
+            out.put("profileId", s.profile.id);
+            out.put("wakeWord", id);
+            out.put("problem", nullable(WakeControl.startProblem(app)));
+        } else if ("start".equals(action)) {
+            String problem = WakeControl.startProblem(app);
+            boolean started = problem == null && WakeControl.start(app);
+            out.put("started", started);
+            out.put("problem", nullable(problem));
+            long until = android.os.SystemClock.elapsedRealtime() + job.optLong("waitMs", 10000);
+            while (WakeControl.isRunning()
+                    && !WakeControl.status().startsWith("Listening")
+                    && !WakeControl.status().startsWith("Error")
+                    && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(50);
+            out.put("running", WakeControl.isRunning());
+            out.put("status", WakeControl.status());
+        } else if ("stop".equals(action)) {
+            WakeControl.stop(app);
+            long until = android.os.SystemClock.elapsedRealtime() + job.optLong("waitMs", 10000);
+            while (WakeControl.isRunning() && android.os.SystemClock.elapsedRealtime() < until) Thread.sleep(50);
+            out.put("running", WakeControl.isRunning());
+            out.put("status", WakeControl.status());
+        } else {
+            out.put("running", WakeControl.isRunning());
+            out.put("status", WakeControl.status());
+        }
         return out;
     }
 

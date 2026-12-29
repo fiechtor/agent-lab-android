@@ -18,6 +18,7 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
     private Throwable loadError;
     private boolean loadDone, claimed, abandoned;
     private long loadMs = -1;
+    private boolean closed;
     private final Thread loader;
 
     SherpaHandoverSpeech(Context context) {
@@ -30,6 +31,9 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
     }
 
     private void load() {
+        synchronized (lock) {
+            if (closed) { loadDone = true; lock.notifyAll(); return; }
+        }
         long started = System.nanoTime();
         OnlineRecognizer result = null;
         Throwable failure = null;
@@ -43,7 +47,7 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
         synchronized (lock) {
             loadMs = ms;
             loadError = failure;
-            if (failure == null && !claimed && !abandoned) preloaded = result;
+            if (failure == null && !claimed && !abandoned && !closed) preloaded = result;
             else discard = result;
             loadDone = true;
             lock.notifyAll();
@@ -54,7 +58,7 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
     @Override public boolean available() {
         if (!SherpaSpeech.supported() || !SherpaModelManager.installed(app)) return false;
         synchronized (lock) {
-            return !(loadDone && loadError != null);
+            return !closed && !(loadDone && loadError != null);
         }
     }
 
@@ -62,9 +66,23 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
         if (!SherpaSpeech.supported()) return "sherpa-onnx speech recognition needs an arm64 device";
         if (!SherpaModelManager.installed(app)) return "English speech model is not downloaded";
         synchronized (lock) {
+            if (closed) return "sherpa-onnx speech recognition is closed";
             if (loadDone && loadError != null) return "sherpa-onnx speech recognition could not start";
         }
         return "";
+    }
+
+    @Override public void close() {
+        OnlineRecognizer discard = null;
+        synchronized (lock) {
+            if (closed) return;
+            closed = true;
+            abandoned = true;
+            discard = preloaded;
+            preloaded = null;
+            lock.notifyAll();
+        }
+        if (discard != null) try { discard.release(); } catch (Throwable ignored) {}
     }
 
     long loadMs() {
@@ -72,6 +90,9 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
     }
 
     @Override public WakeSpeech.Session start(String language, WakeSpeech.Listener listener) {
+        synchronized (lock) {
+            if (closed || loadError != null) return null;
+        }
         if (!available() || !SherpaModel.supportsLanguage(language)) return null;
         return new Session(listener);
     }
@@ -80,8 +101,8 @@ final class SherpaHandoverSpeech implements WakeSpeech.Factory {
         OnlineRecognizer local = null;
         boolean create = false;
         synchronized (lock) {
-            while (!loadDone) lock.wait();
-            if (loadError != null) return null;
+            while (!loadDone && !closed) lock.wait();
+            if (closed || loadError != null) return null;
             if (!claimed && preloaded != null) {
                 local = preloaded;
                 preloaded = null;

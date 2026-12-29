@@ -24,6 +24,7 @@ final class LockedListen {
     private volatile boolean cancelled;
     private volatile MicAudioSource mic;
     private volatile WakeSpeech.Session session;
+    private volatile WakeSpeech.Factory speech;
     private volatile boolean finished;
 
     LockedListen(Context context, String engine, Done done) {
@@ -42,6 +43,7 @@ final class LockedListen {
         if (m != null) m.cancel();
         if (session != null) session.cancel();
         session = null;
+        closeSpeech();
     }
 
     private void run() {
@@ -104,12 +106,14 @@ final class LockedListen {
 
     private void transcribe(short[] heard) {
         if (finished) return;
-        WakeSpeech.Factory speech = SpeechInputs.handover(app, engine);
-        if (!speech.available()) {
-            finish(SpeakerFacts.Fact.MATCH, null, true, SpeechInputs.unavailableNotice(speech));
+        WakeSpeech.Factory factory = SpeechInputs.handover(app, engine);
+        speech = factory;
+        if (finished) { closeSpeech(); return; }
+        if (!factory.available()) {
+            finish(SpeakerFacts.Fact.MATCH, null, true, SpeechInputs.unavailableNotice(factory));
             return;
         }
-        WakeSpeech.Session started = speech.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
+        WakeSpeech.Session started = factory.start(Voice.DEFAULT_LANGUAGE, new WakeSpeech.Listener() {
             public void onPartial(String text) {}
             public void onResult(String text) { main.post(() -> finish(SpeakerFacts.Fact.MATCH, text, true)); }
             public void onError(int code, String message) {
@@ -120,7 +124,7 @@ final class LockedListen {
         });
         if (started == null) { finish(SpeakerFacts.Fact.MATCH, null, true, "Speech recognition could not start."); return; }
         session = started;
-        if (finished) { started.cancel(); session = null; return; }
+        if (finished) { started.cancel(); session = null; closeSpeech(); return; }
         started.feed(heard, 0, heard.length);
         started.finish();
         main.postDelayed(() -> finish(SpeakerFacts.Fact.MATCH, null, true), RESULT_WAIT_MS);
@@ -139,11 +143,18 @@ final class LockedListen {
             main.post(() -> finish(fact, command, heardSpeech, notice));
             return;
         }
+        closeSpeech();
         if (finished) return;
         finished = true;
         WakeSpeech.Session active = session;
         session = null;
         if (active != null) active.cancel();
         done.done(fact, command, heardSpeech, notice);
+    }
+
+    private synchronized void closeSpeech() {
+        WakeSpeech.Factory active = speech;
+        speech = null;
+        if (active != null) try { active.close(); } catch (Throwable ignored) {}
     }
 }

@@ -706,6 +706,7 @@ final class WakePipeline {
             return result;
         } finally {
             if (session != null) { try { session.cancel(); } catch (Throwable ignored) {} }
+            if (speech != null) { try { speech.close(); } catch (Throwable ignored) {} }
             if (vad != null) { try { vad.release(); } catch (Throwable ignored) {} }
             if (stream != null) { try { stream.release(); } catch (Throwable ignored) {} }
             if (kws != null) { try { kws.release(); } catch (Throwable ignored) {} }

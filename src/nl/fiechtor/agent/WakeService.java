@@ -397,13 +397,15 @@ public class WakeService extends Service {
             return;
         }
         WakeAudioSource source = null;
+        WakeSpeech.Factory handover = null;
         try {
             MicAudioSource mic = new MicAudioSource();
             source = mic;
             c.mic = mic;
             mic.setSilenceListener(() -> main.post(WakeService.this::reconcile));
+            handover = SpeechInputs.handover(this, recognitionEngine());
             final WakePipeline pipeline = new WakePipeline(modelDir, source, store, words, settings,
-                dictionary, SpeechInputs.handover(this, recognitionEngine()), this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
+                dictionary, handover, this::isLockedNow, c.resumed, Voice.DEFAULT_LANGUAGE);
             c.pipeline = pipeline;
             main.post(() -> {
                 if (capture == c && !c.cancelled && !stopping) {
@@ -418,6 +420,7 @@ public class WakeService extends Service {
         } catch (Throwable e) {
             result = emptyResult(c.resumed, message(e), false);
         } finally {
+            if (handover != null) try { handover.close(); } catch (Throwable ignored) {}
             if (source != null) try { source.close(); } catch (RuntimeException ignored) {}
         }
         final WakePipeline.Result out = result == null ? emptyResult(c.resumed, "Recognition failed", false) : result;
