@@ -37,8 +37,6 @@ import java.util.List;
 // only blocks whose content changed, keeping unchanged views (and their scroll and selection).
 // Nothing is ever interpreted as HTML or fetched as an image.
 final class MarkdownView extends LinearLayout {
-    private static final int CODE_BG = 0xff0e1314, TABLE_HEAD = 0xff263032, TABLE_ALT = 0xff1c2325;
-    private static final int QUOTE_BG = 0xff151b1c, QUOTE_BAR = 0xff6d8780;
     private static final long REPARSE_MS = 100;
 
     private final MainActivity host;
@@ -166,7 +164,7 @@ final class MarkdownView extends LinearLayout {
     }
 
     private View plainTextView(String text) {
-        TextView tv = textView(text, 15, host.WHITE, false);
+        TextView tv = textView(text, 15, host.FG, false);
         tv.setLineSpacing(0, 1.15f);
         tv.setTextIsSelectable(true);
         return padded(tv, 0, 2, 0, 2);
@@ -216,7 +214,7 @@ final class MarkdownView extends LinearLayout {
     }
 
     private TextView inlineView(Markdown.Inline inline, float sp, boolean forceBold) {
-        TextView tv = textView("", sp, host.WHITE, false);
+        TextView tv = textView("", sp, host.FG, false);
         tv.setText(buildInline(inline, forceBold));
         tv.setLineSpacing(0, 1.16f);
         tv.setTextIsSelectable(true);
@@ -241,7 +239,7 @@ final class MarkdownView extends LinearLayout {
             if (s.code) {
                 b.setSpan(new TypefaceSpan("monospace"), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 b.setSpan(new RelativeSizeSpan(0.94f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                b.setSpan(new BackgroundColorSpan(TABLE_HEAD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                b.setSpan(new BackgroundColorSpan(host.SUB), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             if (s.link != null) b.setSpan(new LinkSpan(s.link), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
@@ -253,13 +251,13 @@ final class MarkdownView extends LinearLayout {
         LinkSpan(String url) { this.url = url; }
         @Override public void onClick(View widget) { showLink(url); }
         @Override public void updateDrawState(android.text.TextPaint ds) {
-            ds.setColor(host.GREEN);
+            ds.setColor(host.FG);
             ds.setUnderlineText(true);
         }
     }
 
     private void showLink(final String url) {
-        new AlertDialog.Builder(host)
+        host.sheet(new AlertDialog.Builder(host)
             .setTitle("Link")
             .setMessage(url)
             .setPositiveButton("Open", (d, w) -> {
@@ -267,8 +265,7 @@ final class MarkdownView extends LinearLayout {
                 catch (Throwable e) { host.toast("No app could open this link"); }
             })
             .setNeutralButton("Copy", (d, w) -> copy("link", url))
-            .setNegativeButton("Close", null)
-            .show();
+            .setNegativeButton("Close", null));
     }
 
     private void copy(String label, String value) {
@@ -281,7 +278,7 @@ final class MarkdownView extends LinearLayout {
         String lang = language == null || language.isEmpty() ? "code" : language;
         LinearLayout box = new LinearLayout(host);
         box.setOrientation(VERTICAL);
-        box.setBackground(host.shape(CODE_BG, host.LINE, 8));
+        box.setBackground(host.shape(host.SUB, host.LINE, 8));
 
         LinearLayout header = new LinearLayout(host);
         header.setOrientation(HORIZONTAL);
@@ -299,7 +296,7 @@ final class MarkdownView extends LinearLayout {
         box.addView(header, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView body = textView(copied, 12.5f, host.WHITE, false);
+        TextView body = textView(copied, 12.5f, host.FG, false);
         body.setTypeface(Typeface.MONOSPACE);
         body.setTextIsSelectable(true);
         body.setLineSpacing(0, 1.12f);
@@ -352,9 +349,9 @@ final class MarkdownView extends LinearLayout {
     private View quoteBlock(Markdown.Block block) {
         LinearLayout row = new LinearLayout(host);
         row.setOrientation(HORIZONTAL);
-        row.setBackground(host.shape(QUOTE_BG, 0, 7));
+        row.setBackground(host.shape(host.PANEL, 0, 7));
         View bar = new View(host);
-        bar.setBackgroundColor(QUOTE_BAR);
+        bar.setBackgroundColor(host.LINE);
         row.addView(bar, new LinearLayout.LayoutParams(host.dp(3), ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout content = new LinearLayout(host);
         content.setOrientation(VERTICAL);
@@ -370,42 +367,46 @@ final class MarkdownView extends LinearLayout {
 
     private View tableBlock(Markdown.Block block) {
         TableLayout table = new TableLayout(host);
-        table.setBackgroundColor(host.PANEL);
+        // Fills the frame when the text is narrower, and scrolls sideways when it is wider.
+        table.setStretchAllColumns(true);
         int maxCell = Math.round(host.getResources().getDisplayMetrics().widthPixels * 0.6f);
-        int bodyRow = 0;
         for (Markdown.Row row : block.table.rows) {
             TableRow tr = new TableRow(host);
-            boolean headerRow = false;
             for (Markdown.Cell cell : row.cells) {
-                if (cell.header) headerRow = true;
                 TextView tv = inlineView(cell.inline, 12.5f, cell.header);
                 tv.setPadding(host.dp(9), host.dp(7), host.dp(9), host.dp(7));
                 tv.setMaxWidth(maxCell);
                 tv.setMinWidth(host.dp(64));
                 if (cell.header) {
                     tv.setTypeface(Typeface.DEFAULT_BOLD);
-                    tv.setBackgroundColor(TABLE_HEAD);
-                } else {
-                    tv.setBackgroundColor(bodyRow % 2 == 0 ? host.PANEL : TABLE_ALT);
+                    tv.setBackgroundColor(host.SUB);
                 }
                 tr.addView(tv, new TableRow.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
             if (tr.getChildCount() > 0) {
+                if (table.getChildCount() > 0) {
+                    View rule = new View(host);
+                    rule.setBackgroundColor(host.LINE);
+                    table.addView(rule, new TableLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dp(1)));
+                }
                 table.addView(tr, new TableLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                if (!headerRow) bodyRow++;
             }
         }
         HorizontalScrollView scroll = new HorizontalScrollView(host);
         scroll.setBackground(host.shape(host.PANEL, host.LINE, 7));
+        // The padding keeps the border clear of the cells; the outline rounds their corners.
+        scroll.setPadding(host.dp(1), host.dp(1), host.dp(1), host.dp(1));
+        scroll.setClipToOutline(true);
+        scroll.setFillViewport(true);
         scroll.addView(table, new HorizontalScrollView.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return scroll;
     }
 
     private View htmlBlock(String literal) {
-        TextView tv = textView(literal == null ? "" : literal, 13, host.WHITE, false);
+        TextView tv = textView(literal == null ? "" : literal, 13, host.FG, false);
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextIsSelectable(true);
         tv.setPadding(host.dp(8), host.dp(7), host.dp(8), host.dp(7));
@@ -423,10 +424,10 @@ final class MarkdownView extends LinearLayout {
     }
 
     private TextView chip(String label, boolean active) {
-        TextView t = textView(label, 12.5f, active ? host.GREEN : host.MUTED, false);
+        TextView t = textView(label, 12.5f, active ? host.FG : host.MUTED, false);
         t.setGravity(Gravity.CENTER);
         t.setPadding(host.dp(10), host.dp(4), host.dp(10), host.dp(4));
-        t.setBackground(host.shape(active ? host.SELECTED : host.PANEL, active ? host.GREEN : host.LINE, 14));
+        t.setBackground(host.shape(active ? host.SUB : host.PANEL, active ? host.FG : host.LINE, 14));
         t.setClickable(true);
         t.setFocusable(true);
         return t;

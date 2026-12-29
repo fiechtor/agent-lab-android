@@ -21,8 +21,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
     private static final String KEY_LAST_PROFILE = "assistant_last_profile",
         KEY_LAST_PATH = "assistant_last_path", KEY_LAST_AT = "assistant_last_at";
     private static final long READY_WAIT_MS = 30000L;
-    private static final int WHITE = 0xffeef3f1, MUTED = 0xffa0aeac, PANEL = 0xff191e20, LINE = 0xff30393b,
-        GREEN = 0xffa7e9ca, INK = 0xff142b21;
+    private int WHITE, MUTED, PANEL, LINE, GREEN, INK, PRIMARY;
 
     private final Context context;
     private final SessionManager manager = SessionManager.INSTANCE;
@@ -45,6 +44,9 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
     }
 
     @Override public View onCreateContentView() {
+        Palette colors = Palette.of(context.getResources().getConfiguration());
+        WHITE = colors.fg; MUTED = colors.muted; PANEL = colors.panel; LINE = colors.line;
+        GREEN = colors.green; INK = colors.ink; PRIMARY = colors.primary;
         FrameLayout root = new FrameLayout(context);
         root.setOnClickListener(v -> hide());
         // Keep the sheet above the navigation bar.
@@ -56,7 +58,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
         sheet.setPadding(dp(20), dp(16), dp(20), dp(24));
-        sheet.setBackground(shape(PANEL, LINE, 20));
+        sheet.setBackground(shape(PANEL, LINE, 16));
         heardView = text(14, MUTED);
         replyView = text(17, WHITE);
         noticeView = text(13, GREEN);
@@ -404,7 +406,7 @@ final class AssistantSession extends VoiceInteractionSession implements SessionM
         view.setText(label);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(16), dp(11), dp(16), dp(11));
-        view.setBackground(shape(GREEN, GREEN, 12));
+        view.setBackground(shape(PRIMARY, PRIMARY, 8));
         view.setOnClickListener(v -> action.run());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins(0, dp(10), dp(10), 0);

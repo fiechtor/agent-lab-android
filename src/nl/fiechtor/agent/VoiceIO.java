@@ -32,6 +32,8 @@ interface VoiceIO {
         void chime(Input.SpeakDone done);
         void stop();
         void shutdown();
+        // How loud the speech being played is now (0..1), 0 when silent, -1 when the engine does not say.
+        float level();
         List<String> voices(String language);
         List<String[]> engines();
     }

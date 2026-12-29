@@ -148,9 +148,9 @@ final class SettingsUi {
     }
     private void askDiscard(Runnable then) {
         app.hideKeyboardIfAny();
-        new AlertDialog.Builder(app).setTitle("Discard changes?").setMessage("Unsaved changes are lost.")
+        app.sheet(new AlertDialog.Builder(app).setTitle("Discard changes?").setMessage("Unsaved changes are lost.")
             .setNegativeButton("Keep editing", null)
-            .setPositiveButton("Discard", (d, w) -> then.run()).show();
+            .setPositiveButton("Discard", (d, w) -> then.run()));
     }
 
     // ---- drafts and saving ----
@@ -207,9 +207,9 @@ final class SettingsUi {
     }
     private void ask(SettingsDraft d, List<String> questions, int next) {
         if (next < questions.size()) {
-            new AlertDialog.Builder(app).setTitle("Save?").setMessage(questions.get(next))
+            app.sheet(new AlertDialog.Builder(app).setTitle("Save?").setMessage(questions.get(next))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (dialog, w) -> ask(d, questions, next + 1)).show();
+                .setPositiveButton("Save", (dialog, w) -> ask(d, questions, next + 1)));
             return;
         }
         SettingsDraft.Result result = d.save();
@@ -248,7 +248,7 @@ final class SettingsUi {
         app.pad(bar, 12, 10);
         boolean main = screen.key.equals(MAIN);
         bar.addView(icon(main ? Icons.CLOSE : Icons.BACK, main ? "Close" : "Back", this::back));
-        TextView title = app.text(screen.title != null ? screen.title : app.screens.title(screen.key), 20, app.WHITE, true);
+        TextView title = app.text(screen.title != null ? screen.title : app.screens.title(screen.key), 20, app.FG, true);
         title.setMaxLines(1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         app.pad(title, 8, 0);
@@ -257,7 +257,7 @@ final class SettingsUi {
         saveButton.setClickable(true);
         saveButton.setFocusable(true);
         app.pad(saveButton, 12, 8);
-        saveButton.setBackground(app.shape(app.GREEN, 0, 10));
+        saveButton.setBackground(app.shape(app.PRIMARY, 0, 8));
         ImageView disk = new ImageView(app);
         disk.setImageDrawable(new Icons(Icons.SAVE, app.INK, app.dp(22)));
         saveButton.addView(disk);
@@ -281,7 +281,7 @@ final class SettingsUi {
 
     View icon(int icon, String description, Runnable action) {
         ImageView v = new ImageView(app);
-        v.setImageDrawable(new Icons(icon, app.WHITE, app.dp(24)));
+        v.setImageDrawable(new Icons(icon, app.FG, app.dp(24)));
         v.setContentDescription(description);
         v.setClickable(true);
         v.setFocusable(true);
@@ -317,13 +317,35 @@ final class SettingsUi {
         if (waiting > 0) {
             TextView line = app.text(SettingsSearch.count(waiting, "item") + " waiting for approval", 14, app.AMBER, true);
             app.pad(line, 14, 11);
-            line.setBackground(app.shape(0xff2b2416, app.LINE, 10));
+            line.setBackground(app.shape(app.AMBER_BG, app.LINE, 11));
             line.setClickable(true);
             line.setOnClickListener(v -> openPath("tools:waiting"));
             add(form, line);
         }
         for (String c : SettingsSearch.CATEGORIES)
-            link(form, SettingsSearch.title(c), SettingsSearch.status(c, app.store, facts), () -> open("category:" + c));
+            tile(link(form, SettingsSearch.title(c), SettingsSearch.status(c, app.store, facts), () -> open("category:" + c)), categoryIcon(c));
+    }
+    private static int categoryIcon(String category) {
+        switch (category) {
+            case SettingsSearch.PROFILES: return Icons.USER;
+            case SettingsSearch.PROVIDERS: return Icons.SERVER;
+            case SettingsSearch.VOICE: return Icons.MIC;
+            case SettingsSearch.ROUTING: return Icons.ROUTE;
+            case SettingsSearch.TOOLS: return Icons.WRENCH;
+            case SettingsSearch.CHAT: return Icons.CHAT;
+            case SettingsSearch.FILES: return Icons.FOLDER;
+            default: return Icons.INFO;
+        }
+    }
+    // Puts an icon tile in front of a row.
+    void tile(LinearLayout row, int icon) {
+        ImageView v = new ImageView(app);
+        v.setImageDrawable(new Icons(icon, app.FG, app.dp(19)));
+        v.setScaleType(ImageView.ScaleType.CENTER);
+        v.setBackground(app.shape(app.SUB, app.LINE, 8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(app.dp(37), app.dp(37));
+        lp.rightMargin = app.dp(12);
+        row.addView(v, 0, lp);
     }
 
     // ---- widgets ----
@@ -336,10 +358,10 @@ final class SettingsUi {
     // A row with a title and a value; the caller may add views at its end.
     LinearLayout item(LinearLayout form, String title, String value, int valueColor, Runnable tap) {
         LinearLayout r = app.row();
-        app.pad(r, 15, 12);
-        r.setBackground(app.shape(app.PANEL, app.LINE, 12));
+        app.pad(r, 13, 12);
+        r.setBackground(app.shape(app.PANEL, app.LINE, 11));
         LinearLayout col = app.column();
-        col.addView(app.text(title, 16, app.WHITE, true));
+        col.addView(app.text(title, 15, app.FG, true));
         if (value != null && !value.isEmpty()) {
             TextView sub = app.text(value, 12, valueColor, false);
             sub.setMaxLines(2);
@@ -373,7 +395,7 @@ final class SettingsUi {
         TextView t = app.text(line, 13, app.MUTED, false);
         app.expand(r, t);
         if (more != null && !more.isEmpty()) r.addView(icon(Icons.INFO, "More about: " + line,
-            () -> new AlertDialog.Builder(app).setTitle(line).setMessage(more).setPositiveButton("Close", null).show()));
+            () -> app.sheet(new AlertDialog.Builder(app).setTitle(line).setMessage(more).setPositiveButton("Close", null))));
         add(form, r);
     }
     // A warning or a missing permission stays visible in full.
@@ -403,19 +425,19 @@ final class SettingsUi {
         EditText e = new EditText(app);
         e.setSingleLine(true);
         e.setTextSize(15);
-        e.setTextColor(app.WHITE);
+        e.setTextColor(app.FG);
         e.setHintTextColor(app.MUTED);
         e.setHint(hint);
         e.setText(value);
         e.setInputType(InputType.TYPE_CLASS_TEXT | (secret ? InputType.TYPE_TEXT_VARIATION_PASSWORD
             : InputType.TYPE_TEXT_VARIATION_URI));
-        e.setBackground(app.shape(app.PANEL, app.LINE, 10));
+        e.setBackground(app.shape(app.PANEL, app.LINE, 7));
         app.pad(e, 13, 12);
         return e;
     }
     // A text field bound to a draft field; the caller passes the stored value to sync.
     EditText field(LinearLayout form, String label, String hint, SettingsDraft.Part part, String name, boolean secret) {
-        form.addView(app.text(label, 14, app.WHITE, true));
+        form.addView(app.text(label, 14, app.FG, true));
         app.space(form, 6);
         EditText e = input(hint, part.get(name), secret);
         if (secret) {
@@ -464,26 +486,21 @@ final class SettingsUi {
     }
     interface Pick { void picked(int which); }
     void pick(String title, String[] labels, int selected, Pick pick) {
-        new AlertDialog.Builder(app).setTitle(title)
+        app.sheet(new AlertDialog.Builder(app).setTitle(title)
             .setSingleChoiceItems(labels, selected, (d, which) -> { d.dismiss(); pick.picked(which); })
-            .setNegativeButton("Cancel", null).show();
+            .setNegativeButton("Cancel", null));
     }
-    // Buttons side by side, one of them selected.
+    // A segmented button: choices side by side, one of them selected.
     void segments(LinearLayout form, String[] values, String[] labels, String current, Text picked) {
-        LinearLayout r = app.row();
+        LinearLayout r = app.segmented();
         for (int i = 0; i < values.length; i++) {
             final String value = values[i];
             boolean on = value.equals(current);
-            TextView chip = app.text(labels[i], 13, on ? app.INK : app.WHITE, true);
-            chip.setGravity(Gravity.CENTER);
-            app.pad(chip, 6, 10);
-            chip.setBackground(app.shape(on ? app.GREEN : app.PANEL, on ? 0 : app.LINE, 10));
-            chip.setClickable(true);
-            chip.setSelected(on);
+            TextView chip = app.text(labels[i], 13, on ? app.FG : app.MUTED, true);
+            app.pad(chip, 6, 8);
+            app.segment(chip, on);
             chip.setOnClickListener(v -> picked.changed(value));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-            if (i > 0) lp.leftMargin = app.dp(6);
-            r.addView(chip, lp);
+            r.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
         }
         add(form, r);
     }

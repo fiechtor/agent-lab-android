@@ -23,6 +23,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `RunQueue.java`: pure-Java limit of 3 running sessions and FIFO waiting queue.
   - `SessionNotices.java`: pure-Java notification wording and visibility decisions.
   - `ChatModel.java`: pure-Java chat: owner messages, each turn's ordered parts (text, thinking, calls with state and result) filled by live events and saved entries, notices and the group header.
+  - `Palette.java` and `Icons.java`: the light and dark colours (neutral, with colour for status only; new views take their colours from here, not literals) and the line icons. `res/values` and `res/values-night` carry the same two looks for system dialogs; every `AlertDialog` is shown through `MainActivity.sheet` or `asSheet` as a bottom sheet.
   - `ChatViews.java`: draws the chat model, keeping views across updates; collapsed groups, call lines, the full-screen output viewer and following the bottom.
   - `Ask.java`: pure-Java queue and countdown for the ask tool's question.
   - `Router.java`: pure-Java intent routing of one spoken command: the decision and extraction questions from the home's areas and devices, and from their answers the Home Assistant calls with their time, or the LLM.
@@ -77,6 +78,7 @@ Agent Lab is an Android app (`nl.fiechtor.agent`) that runs the Pi-Bolt agent en
   - `SessionPaths.java`: pure-Java canonical path confinement of session files to the profile's sessions directory.
   - `Voice.java`, `VoiceCommands.java`, `VoiceTurns.java`: pure-Java voice text rules (`<speak>`, sentences, confirmation wording, settings), spoken answer classification and voice view/turn/tap policy.
   - `VoiceIO.java`, `AndroidRecognizer.java`, `AndroidSpeaker.java`: on-device speech recognition and offline text-to-speech behind small interfaces.
+  - `HologramView.java`, `WaveView.java` and `Envelope.java`: the full voice screen's looks (hologram, waves or both, picked in Settings), and the pure-Java loudness of the synthesized speech over time that moves them.
   - `VoiceController.java`: voice bar, full-screen voice view, listening turns and read-aloud integration.
   - `WakeStore.java`, `TestObservations.java`, `ScoreText.java`: pure-Java wake word records, listening settings/conditions, personalization templates, speaker profile, diagnostics, test observations and score formatting.
   - `WakeControl.java`: Android glue for arming/disarming the wake service, permissions, location and overlay status.

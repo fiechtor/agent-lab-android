@@ -80,7 +80,7 @@ final class RoutingUi {
             "One-off delays and clock times for routed spoken commands. Alarms & reminders access is needed to schedule them.");
         LinearLayout access = app.card();
         access.setClickable(false);
-        access.addView(app.text("Alarms & reminders", 15, app.WHITE, true));
+        access.addView(app.text("Alarms & reminders", 15, app.FG, true));
         app.space(access, 4);
         access.addView(app.text(exact ? "Allowed. Timed commands run at their time."
             : "Off. Timed commands cannot be scheduled or armed until it is allowed.", 12, exact ? app.GREEN : app.AMBER, false));
@@ -100,7 +100,7 @@ final class RoutingUi {
             r.setBackground(app.shape(app.PANEL, app.LINE, 10));
             String said = e.utterance == null ? "" : e.utterance.trim();
             String action = Routing.actionPhrase(new Router.Call(e.tool, e.args, 0, null));
-            r.addView(app.text(said.isEmpty() ? action : said, 15, app.WHITE, true));
+            r.addView(app.text(said.isEmpty() ? action : said, 15, app.FG, true));
             app.space(r, 3);
             String profile = e.profileName == null || e.profileName.isEmpty() ? "Profile" : e.profileName;
             String due = TimedCommands.isTomorrow(e.dueAt)

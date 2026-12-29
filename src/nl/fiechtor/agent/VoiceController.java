@@ -1,10 +1,12 @@
 package nl.fiechtor.agent;
 
+import android.os.SystemClock;
 import android.app.Activity;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -56,7 +58,8 @@ final class VoiceController {
 
     private LinearLayout barSlot, fullContainer;
     private TextView barStatus, barCaption, barMic;
-    private TextView fullStatus, fullCaption, fullMic, fullOrb, fullProfile;
+    private TextView fullStatus, fullCaption, fullMic, fullProfile;
+    private float micLevel;
 
     VoiceController(MainActivity main, Host host) {
         this.main = main;
@@ -74,7 +77,7 @@ final class VoiceController {
 
     void clearViews() {
         barSlot = null; barStatus = null; barCaption = null; barMic = null;
-        fullContainer = null; fullStatus = null; fullCaption = null; fullMic = null; fullOrb = null; fullProfile = null;
+        fullContainer = null; fullStatus = null; fullCaption = null; fullMic = null; fullProfile = null;
     }
 
     void attachBarSlot(LinearLayout slot) {
@@ -83,13 +86,13 @@ final class VoiceController {
         slot.removeAllViews();
         if (!active || view != VoiceTurns.View.BAR) return;
         LinearLayout root = main.column();
-        root.setBackground(main.shape(0xff21362c, main.LINE, 12));
+        root.setBackground(main.shape(main.SUB, main.LINE, 11));
         main.pad(root, 10, 8);
         LinearLayout top = main.row();
         barMic = main.button(micLabel(), false, this::tapMic);
         barMic.setTextSize(12);
         top.addView(barMic);
-        barStatus = main.text(statusText(), 13, main.WHITE, true);
+        barStatus = main.text(statusText(), 13, main.FG, true);
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2, 1);
         sp.leftMargin = main.dp(8);
         top.addView(barStatus, sp);
@@ -110,56 +113,89 @@ final class VoiceController {
     }
 
     void attachFull(LinearLayout container) {
-        fullContainer = container; fullStatus = null; fullCaption = null; fullMic = null; fullOrb = null; fullProfile = null;
+        fullContainer = container; fullStatus = null; fullCaption = null; fullMic = null; fullProfile = null;
         if (container == null) return;
         container.removeAllViews();
         if (!active || view != VoiceTurns.View.FULL) return;
+        // The picked look lies behind the whole screen; everything else is drawn over them.
+        FrameLayout layers = new FrameLayout(main);
+        addVisual(layers);
+        LinearLayout page = main.column();
+        layers.addView(page, new FrameLayout.LayoutParams(-1, -1));
+        container.addView(layers, new LinearLayout.LayoutParams(-1, -1));
         LinearLayout header = main.row();
         main.pad(header, 20, 16);
         LinearLayout titleCol = main.column();
-        titleCol.addView(main.text("Voice", 23, main.WHITE, true));
+        titleCol.addView(main.text("Voice", 23, main.FG, true));
         fullProfile = main.text(profileLabel(), 12, main.MUTED, false);
         titleCol.addView(fullProfile);
         main.expand(header, titleCol);
-        header.addView(main.button("Show chat", false, this::showChatView));
-        container.addView(header);
+        header.addView(main.iconButton(Icons.CHAT, "Show chat", false, this::showChatView));
+        page.addView(header);
 
         LinearLayout body = main.column();
         body.setGravity(Gravity.CENTER_HORIZONTAL);
         body.setPadding(main.dp(20), main.dp(10), main.dp(20), main.dp(10));
-        fullOrb = main.text("●", 64, main.GREEN, false);
-        fullOrb.setGravity(Gravity.CENTER);
-        body.addView(fullOrb);
-        main.space(body, 10);
-        fullStatus = main.text(statusText(), 18, main.WHITE, true);
+        fullStatus = main.text(statusText(), 18, main.FG, true);
         fullStatus.setGravity(Gravity.CENTER);
         body.addView(fullStatus);
         main.space(body, 14);
         ScrollView scroller = new ScrollView(main);
-        fullCaption = main.text(captionText(), 20, main.WHITE, false);
+        fullCaption = main.text(captionText(), 20, main.FG, false);
         fullCaption.setLineSpacing(main.dp(4), 1f);
         fullCaption.setPadding(0, 0, 0, main.dp(8));
         scroller.addView(fullCaption);
         LinearLayout.LayoutParams capParams = new LinearLayout.LayoutParams(-1, 0, 1);
         body.addView(scroller, capParams);
-        container.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout bottom = main.column();
+        LinearLayout bottom = main.row();
         main.pad(bottom, 20, 14);
-        fullMic = main.button(micLabel(), true, this::tapMic);
-        fullMic.setTextSize(17);
-        addFull(bottom, fullMic, 8);
         TextView exit = main.button("Exit voice", false, this::closeAndShowChat);
-        addFull(bottom, exit, 0);
-        container.addView(bottom);
+        fullMic = main.button(micLabel(), true, this::tapMic);
+        exit.setTextSize(17);
+        fullMic.setTextSize(17);
+        // Side by side at the same height, the main action under the thumb.
+        bottom.addView(exit, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(0, -1, 1);
+        micParams.leftMargin = main.dp(10);
+        bottom.addView(fullMic, micParams);
+        page.addView(bottom);
         updateTexts();
     }
 
-    private void addFull(LinearLayout layout, View v, int bottom) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.bottomMargin = main.dp(bottom);
-        layout.addView(v, p);
+    private void addVisual(FrameLayout layers) {
+        boolean night = Palette.night(main.getResources().getConfiguration());
+        String style = main.store.voiceStyle;
+        FrameLayout.LayoutParams all = new FrameLayout.LayoutParams(-1, -1);
+        if (Store.VOICE_WAVES.equals(style)) layers.addView(new WaveView(main, visual, 0.62f), all);
+        else if (Store.VOICE_HYBRID.equals(style)) {
+            // The ribbons run through the pool of the fountain, in its blue.
+            layers.addView(new WaveView(main, new HologramView.Source() {
+                @Override public float level() { return visual.level(); }
+                @Override public int tint() { return HologramView.blue(night); }
+            }, HologramView.FLOOR), all);
+            layers.addView(new HologramView(main, visual, night, false), all);
+        } else layers.addView(new HologramView(main, visual, night, true), all);
     }
+
+    private final HologramView.Source visual = new HologramView.Source() {
+        @Override public float level() {
+            float t = SystemClock.uptimeMillis() % 100000 / 1000f;
+            float spoken = output.level();
+            // Without the audio from the engine, speech still moves, only not in step.
+            if (spoken < 0) return 0.35f + 0.25f * (float) (Math.sin(t * 9) * Math.sin(t * 2.3f));
+            if (spoken > 0) return spoken;
+            if (state == VoiceTurns.State.LISTENING) return micLevel;
+            if (state == VoiceTurns.State.THINKING) return 0.14f + 0.1f * (float) Math.sin(t * 3);
+            return 0f;
+        }
+        @Override public int tint() {
+            if (reading || state == VoiceTurns.State.SPEAKING) return main.AMBER;
+            if (state == VoiceTurns.State.LISTENING) return main.GREEN;
+            return state == VoiceTurns.State.THINKING ? main.MUTED : main.FG;
+        }
+    };
 
     private String profileLabel() {
         Store.Profile p = host.currentProfile();
@@ -207,12 +243,6 @@ final class VoiceController {
         if (fullCaption != null) fullCaption.setText(captionShown);
         if (fullMic != null) fullMic.setText(micLabel());
         if (fullProfile != null) fullProfile.setText(profileLabel());
-        if (fullOrb != null) {
-            int color = state == VoiceTurns.State.LISTENING ? main.GREEN
-                : state == VoiceTurns.State.SPEAKING ? main.AMBER
-                : state == VoiceTurns.State.THINKING ? main.MUTED : main.GREEN;
-            fullOrb.setTextColor(color);
-        }
     }
 
     private void render() {
@@ -586,10 +616,9 @@ final class VoiceController {
                 onListenError(purpose, message);
             }
             public void onLevel(float rms) {
-                if (gen != listenGeneration || fullOrb == null) return;
-                float scale = 1f + Math.max(0f, rms) / 30f;
-                if (scale > 1.7f) scale = 1.7f;
-                fullOrb.setScaleX(scale); fullOrb.setScaleY(scale);
+                if (gen != listenGeneration) return;
+                // The recognizer reports roughly -2 dB in a quiet room to 10 dB for close speech.
+                micLevel = Math.max(0f, Math.min(1f, (rms + 2f) / 12f));
             }
         });
     }
@@ -600,7 +629,7 @@ final class VoiceController {
         listenTargetId = null;
         pendingListen = false; pendingListenFor = null;
         input.stop();
-        if (fullOrb != null) { fullOrb.setScaleX(1f); fullOrb.setScaleY(1f); }
+        micLevel = 0f;
     }
 
     private void onListenError(ListenFor purpose, String message) {

@@ -132,11 +132,11 @@ final class ChatViews {
                     root.addView(plain(item.text, 13, host.MUTED));
                     return;
                 }
-                root = box(owner ? host.SELECTED : host.PANEL, owner ? 0 : host.LINE);
-                int color = owner ? host.WHITE
+                root = box(owner ? host.SUB : host.PANEL, owner ? 0 : host.LINE);
+                int color = owner ? host.FG
                     : item.tone == ChatModel.Header.QUIET ? host.MUTED
                     : item.tone == ChatModel.Header.WAITING ? host.AMBER : host.RED;
-                int labelColor = owner ? host.GREEN
+                int labelColor = owner ? host.MUTED
                     : item.tone == ChatModel.Header.QUIET ? host.MUTED
                     : item.tone == ChatModel.Header.WAITING ? host.AMBER : host.RED;
                 String label = owner ? "You" : (item.label == null || item.label.isEmpty() ? "Error" : item.label);
@@ -266,7 +266,7 @@ final class ChatViews {
             line.setText((part.expanded ? "▾ " : "▸ ") + state.symbol + " " + state.word + "  " + ChatModel.line(part)
                 + (why.isEmpty() ? "" : "\n" + why));
             line.setTextColor(state == ChatModel.State.FAILED || state == ChatModel.State.REFUSED ? host.RED
-                : state == ChatModel.State.WAITING || state == ChatModel.State.UNKNOWN ? host.AMBER : host.WHITE);
+                : state == ChatModel.State.WAITING || state == ChatModel.State.UNKNOWN ? host.AMBER : host.FG);
             detail.setVisibility(part.expanded ? View.VISIBLE : View.GONE);
             if (!part.expanded) return;
             StringBuilder all = new StringBuilder();
@@ -289,7 +289,7 @@ final class ChatViews {
             detail.addView(body, block(host.dp(6)));
             if (preview.length() == value.length()) return;
             int lines = ChatModel.lines(value);
-            TextView all = host.text("Show all (" + lines + (lines == 1 ? " line)" : " lines)"), 13, host.GREEN, true);
+            TextView all = host.text("Show all (" + lines + (lines == 1 ? " line)" : " lines)"), 13, host.FG, true);
             host.pad(all, 2, 8);
             all.setOnClickListener(v -> open(part.tool + " · " + label.toLowerCase(Locale.ROOT), value));
             detail.addView(all, block(host.dp(4)));
@@ -305,7 +305,7 @@ final class ChatViews {
         page.setFitsSystemWindows(true);
         LinearLayout bar = host.row();
         host.pad(bar, 16, 12);
-        host.expand(bar, host.text(title, 15, host.WHITE, true));
+        host.expand(bar, host.text(title, 15, host.FG, true));
         String shown = value.length() <= VIEWER_MAX ? value
             : value.substring(0, VIEWER_MAX) + "\n[Cut off after " + VIEWER_MAX + " characters.]";
         host.marginLeft(bar, host.button("Copy", false, () -> {
@@ -316,7 +316,7 @@ final class ChatViews {
         host.marginLeft(bar, host.button("Close", false, this::closeViewer), 8);
         page.addView(bar);
         ScrollView vertical = new ScrollView(host);
-        TextView body = plain(shown, 12, host.WHITE);
+        TextView body = plain(shown, 12, host.FG);
         body.setTypeface(Typeface.MONOSPACE);
         host.pad(body, 16, 8);
         vertical.addView(body);

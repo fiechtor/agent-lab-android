@@ -203,17 +203,17 @@ final class WakeUi {
     }
 
     private void showPreciseLocationSettingsDialog() {
-        new AlertDialog.Builder(app).setTitle("Precise location needed")
+        app.sheet(new AlertDialog.Builder(app).setTitle("Precise location needed")
             .setMessage(WakeUiModel.APPROXIMATE_LOCATION_EXPLANATION)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open settings", (d, w) -> openAppSettings()).show();
+            .setPositiveButton("Open settings", (d, w) -> openAppSettings()));
     }
 
     private void showPermanentDenialDialog(String[] permissions) {
-        new AlertDialog.Builder(app).setTitle("Permission needed")
+        app.sheet(new AlertDialog.Builder(app).setTitle("Permission needed")
             .setMessage(WakeUiModel.permanentDenialMessage(permissions))
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open settings", (d, w) -> openAppSettings()).show();
+            .setPositiveButton("Open settings", (d, w) -> openAppSettings()));
     }
 
     // ---- the wake rows of the Voice & wake words category ----
@@ -232,7 +232,7 @@ final class WakeUi {
         wakePill = app.text("", 11, app.MUTED, true);
         top.addView(wakePill);
         app.expand(top, new View(app));
-        wakeHeadline = app.text("", 16, app.WHITE, true);
+        wakeHeadline = app.text("", 16, app.FG, true);
         status.addView(top); app.space(status, 4); status.addView(wakeHeadline);
         app.space(status, 4);
         wakeDetail = app.text("", 12, app.MUTED, false); wakeDetail.setLineSpacing(app.dp(2), 1f); status.addView(wakeDetail);
@@ -315,11 +315,10 @@ final class WakeUi {
             return;
         }
         if (s.wifi && !ContextMonitor.locationOn(app)) {
-            new AlertDialog.Builder(app).setTitle("Location services")
+            app.sheet(new AlertDialog.Builder(app).setTitle("Location services")
                 .setMessage(WakeUiModel.LOCATION_SERVICES_EXPLANATION)
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Open settings", (d, w) -> app.startActivity(WakeControl.locationSettingsIntent()))
-                .show();
+                .setPositiveButton("Open settings", (d, w) -> app.startActivity(WakeControl.locationSettingsIntent())));
             return;
         }
         if (!WakeControl.start(app)) {
@@ -340,7 +339,7 @@ final class WakeUi {
         }
         pendingPermissionAction = after;
         pendingPermissions = permissions;
-        new AlertDialog.Builder(app).setTitle(title)
+        app.sheet(new AlertDialog.Builder(app).setTitle(title)
             .setMessage(explanation)
             .setNegativeButton("Not now", (d, w) -> { pendingPermissionAction = null; pendingPermissions = null; })
             .setPositiveButton("Continue", (d, w) -> {
@@ -349,7 +348,7 @@ final class WakeUi {
                     pendingPermissionAction = null; pendingPermissions = null;
                     app.toast("Permission request failed.");
                 }
-            }).show();
+            }));
     }
 
     private static boolean allGranted(int[] results) {
@@ -581,35 +580,35 @@ final class WakeUi {
             TextView clear = app.button("Clear", false, () -> clearPersonalization(savedId));
             app.marginLeft(persActions, clear, 6);
             form.addView(persActions); app.space(form, 8);
-            form.addView(app.text("Held-out comparison · not stored", 13, app.WHITE, true)); app.space(form, 4);
+            form.addView(app.text("Held-out comparison · not stored", 13, app.FG, true)); app.space(form, 4);
             LinearLayout evalRow = app.row();
             final TextView[] evalLabelButton = new TextView[1];
             final TextView[] evalSpeakerButton = new TextView[1];
             evalLabelButton[0] = app.button("Sample · " + ("positive".equals(evalLabel) ? "Wake phrase" : "Not wake phrase"), false, () -> {
                 String[] labels = {"Wake phrase", "Not wake phrase"};
                 int selected = "positive".equals(evalLabel) ? 0 : 1;
-                new AlertDialog.Builder(app).setTitle("Evaluation sample")
+                app.sheet(new AlertDialog.Builder(app).setTitle("Evaluation sample")
                     .setSingleChoiceItems(labels, selected, (d, which) -> {
                         d.dismiss(); evalLabel = which == 0 ? "positive" : "negative";
                         evalLabelButton[0].setText("Sample · " + labels[which]);
-                    }).setNegativeButton("Cancel", null).show();
+                    }).setNegativeButton("Cancel", null));
             });
             evalRow.addView(evalLabelButton[0]);
             evalSpeakerButton[0] = app.button("Speaker · " + ("self".equals(evalSpeaker) ? "Same speaker (me)" : "Different speaker"), false, () -> {
                 String[] labels = {"Same speaker (me)", "Different speaker"};
                 int selected = "other".equals(evalSpeaker) ? 1 : 0;
-                new AlertDialog.Builder(app).setTitle("Evaluation speaker")
+                app.sheet(new AlertDialog.Builder(app).setTitle("Evaluation speaker")
                     .setSingleChoiceItems(labels, selected, (d, which) -> {
                         d.dismiss(); evalSpeaker = which == 0 ? "self" : "other";
                         evalSpeakerButton[0].setText("Speaker · " + labels[which]);
-                    }).setNegativeButton("Cancel", null).show();
+                    }).setNegativeButton("Cancel", null));
             });
             app.marginLeft(evalRow, evalSpeakerButton[0], 6);
             form.addView(evalRow); app.space(form, 6);
             form.addView(app.button("Record & compare", false, () -> recordEval(savedId, "positive".equals(evalLabel), evalSpeaker))); app.space(form, 4);
             form.addView(app.text("Tap, say the phrase, and recording stops after ~0.7 s of silence. Compare same-speaker and different-speaker results before keeping personalization on.",
                 12, app.MUTED, false)); app.space(form, 6);
-            evalResult = app.text("", 12, app.WHITE, false); evalResult.setLineSpacing(app.dp(2), 1f); form.addView(evalResult); app.space(form, 6);
+            evalResult = app.text("", 12, app.FG, false); evalResult.setLineSpacing(app.dp(2), 1f); form.addView(evalResult); app.space(form, 6);
             evalTotals = app.text("", 12, app.MUTED, false); evalTotals.setLineSpacing(app.dp(2), 1f); form.addView(evalTotals); app.space(form, 6);
             evalLatency = app.text("", 12, app.MUTED, false); form.addView(evalLatency); app.space(form, 6);
             form.addView(app.button("Reset results", false, () -> {
@@ -991,7 +990,7 @@ final class WakeUi {
     private PermissionCard permissionCard(LinearLayout form, String title, String explanation) {
         LinearLayout card = app.card(); card.setClickable(false);
         LinearLayout head = app.row();
-        head.addView(app.text(title, 15, app.WHITE, true));
+        head.addView(app.text(title, 15, app.FG, true));
         app.expand(head, new View(app));
         TextView status = app.text("", 12, app.AMBER, true);
         head.addView(status);
@@ -1013,14 +1012,14 @@ final class WakeUi {
         SpeakerProfile profile = store.speakerProfile();
         boolean ready = profile != null && profile.ready();
         int samples = profile == null ? 0 : profile.count();
-        voiceStatus = app.text(WakeUiModel.voiceProfileLine(samples, ready), 16, app.WHITE, true);
+        voiceStatus = app.text(WakeUiModel.voiceProfileLine(samples, ready), 16, app.FG, true);
         form.addView(voiceStatus); app.space(form, 4);
         voiceProfileInfo = app.text("", 12, app.MUTED, false); voiceProfileInfo.setLineSpacing(app.dp(2), 1f);
         form.addView(voiceProfileInfo); app.space(form, 10);
         ui().section(form, "Enrollment");
         ui().note(form, "Three samples make a ready profile.",
             "Speak each prompt naturally. Tap Record, say the sentence, and recording stops automatically after ~0.7 s of silence. Raw audio is discarded; only normalized embeddings stay on this device.");
-        voicePrompt = app.text(WakeUiModel.voicePrompt(samples), 15, app.WHITE, false);
+        voicePrompt = app.text(WakeUiModel.voicePrompt(samples), 15, app.FG, false);
         voicePrompt.setLineSpacing(app.dp(2), 1f); form.addView(voicePrompt); app.space(form, 8);
         voiceMeter = new ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal);
         voiceMeter.setMax(100); voiceMeter.setProgress(0);
@@ -1046,11 +1045,11 @@ final class WakeUi {
             "Record held-out speech and check cosine similarity against your profile. This uses the same 0.6 s minimum speech rule as live candidate verification. Speaker matching is a convenience filter, not secure authentication; short wake phrases are less reliable than the enrollment sentences.");
         final TextView[] labelButton = new TextView[1];
         labelButton[0] = app.button("Test speaker · " + (voiceOwnerLabel ? "My voice" : "Another speaker"), false, () -> {
-            new AlertDialog.Builder(app).setTitle("Test speaker label")
+            app.sheet(new AlertDialog.Builder(app).setTitle("Test speaker label")
                 .setSingleChoiceItems(new String[]{"My voice", "Another speaker"}, voiceOwnerLabel ? 0 : 1, (d, which) -> {
                     d.dismiss(); voiceOwnerLabel = which == 0;
                     labelButton[0].setText("Test speaker · " + (voiceOwnerLabel ? "My voice" : "Another speaker"));
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton("Cancel", null));
         });
         form.addView(labelButton[0]); app.space(form, 6);
         voiceTestButton = app.button("Record & test", false, () -> {
@@ -1058,7 +1057,7 @@ final class WakeUi {
             requireMicThen("verification", () -> { speaker.recordTestSample(voiceOwnerLabel); refreshVoice(); });
         });
         form.addView(voiceTestButton); app.space(form, 8);
-        voiceResult = app.text("", 12, app.WHITE, false); voiceResult.setLineSpacing(app.dp(2), 1f); form.addView(voiceResult); app.space(form, 6);
+        voiceResult = app.text("", 12, app.FG, false); voiceResult.setLineSpacing(app.dp(2), 1f); form.addView(voiceResult); app.space(form, 6);
         voiceCounts = app.text("", 12, app.MUTED, false); voiceCounts.setLineSpacing(app.dp(2), 1f); form.addView(voiceCounts); app.space(form, 10);
         form.addView(app.text("Delete/reset removes the profile so you can enroll again. Without a finished profile, owner-only wake words are refused while restricted and Anyone wake words run for any voice.",
             12, app.MUTED, false));
@@ -1143,11 +1142,11 @@ final class WakeUi {
                     labels[i] = WakeUiModel.wakePhraseLabel(words.get(i));
                     if (labels[i].equals(missedPhrase)) selected = i;
                 }
-                new AlertDialog.Builder(app).setTitle("Missed trigger route")
+                app.sheet(new AlertDialog.Builder(app).setTitle("Missed trigger route")
                     .setSingleChoiceItems(labels, selected, (d, which) -> {
                         d.dismiss(); missedPhrase = labels[which];
                         missedButton[0].setText("Missed trigger route · " + missedPhrase);
-                    }).setNegativeButton("Cancel", null).show();
+                    }).setNegativeButton("Cancel", null));
             });
             form.addView(missedButton[0]); app.space(form, 6);
         }
@@ -1200,7 +1199,7 @@ final class WakeUi {
             app.expand(head, new View(app));
             head.addView(app.text(time.format(new Date(e.timestamp)), 11, app.MUTED, false));
             card.addView(head); app.space(card, 4);
-            View detail = app.text(WakeUiModel.diagnosticDetail(e), 13, app.WHITE, false);
+            View detail = app.text(WakeUiModel.diagnosticDetail(e), 13, app.FG, false);
             if (detail instanceof TextView) ((TextView) detail).setLineSpacing(app.dp(2), 1f);
             card.addView(detail);
             if (WakeUiModel.showObservationActions(e)) {

@@ -113,6 +113,7 @@ final class SettingsSearch {
             out.add(new Entry(w.phrase, "Wake word" + (p == null ? "" : " · " + p.name), "wake:" + w.id));
         }
         out.add(new Entry("Speech engine", store.speechEngine.isEmpty() ? "System default" : store.speechEngine, "category:voice"));
+        out.add(new Entry("Voice screen", Store.VOICE_WAVES.equals(store.voiceStyle) ? "Waves" : Store.VOICE_HYBRID.equals(store.voiceStyle) ? "Hybrid" : "Hologram", "category:voice"));
         out.add(new Entry("Answering profile", "The phone's default assistant", "category:voice"));
         out.add(new Entry("Listening conditions & permissions", "Microphone, Bluetooth, Wi-Fi, charging", "wake:listening"));
         out.add(new Entry("Voice training", "Speaker profile", "wake:training"));
