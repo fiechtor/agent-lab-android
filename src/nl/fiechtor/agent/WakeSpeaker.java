@@ -55,7 +55,7 @@ final class WakeSpeaker {
     int otherRejected() { synchronized (lock) { return otherRejected; } }
 
     void recordEnrollSample() {
-        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder(app);
         synchronized (lock) {
             if (busy) return;
             WakeStore store = WakeControl.loadStore(app);
@@ -74,7 +74,7 @@ final class WakeSpeaker {
                 if (activeRecorder.cancelled) result = "Recording cancelled.";
                 else if (!activeRecorder.speech) result = "No speech detected — tap Record and speak the prompt.";
                 else {
-                    int ms = AudioFeatures.activeDurationMs(pcm);
+                    int ms = activeRecorder.speechMs;
                     if (ms < MIN_ENROLL_SPEECH_MS) result = "Speech too short (" + ms + " ms). Say the whole prompt and try again.";
                     else if (clipped(pcm)) result = "Too loud or clipped. Hold the phone slightly farther away and try again.";
                     else {
@@ -111,7 +111,7 @@ final class WakeSpeaker {
     }
 
     void recordTestSample(final boolean ownerLabel) {
-        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder();
+        final PersonalizationRecorder activeRecorder = new PersonalizationRecorder(app);
         synchronized (lock) {
             if (busy) return;
             SpeakerProfile profile = WakeControl.loadStore(app).speakerProfile();
@@ -130,7 +130,7 @@ final class WakeSpeaker {
                     SpeakerProfile profile = store.speakerProfile();
                     if (profile == null || !profile.ready()) result = "Voice profile unavailable.";
                     else {
-                        int ms = AudioFeatures.activeDurationMs(pcm);
+                        int ms = activeRecorder.speechMs;
                         boolean accepted = false;
                         float similarity = Float.NaN;
                         String reason;
