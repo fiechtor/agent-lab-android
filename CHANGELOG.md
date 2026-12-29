@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.13.0](https://github.com/fiechtor/agent-lab-android/compare/v0.12.0...v0.13.0) (2026-12-29)
+
+
+### Features
+
+* add settings drafts and search ([7be41e5](https://github.com/fiechtor/agent-lab-android/commit/7be41e51d7265a6d92811cb293d9319c16b2b4af))
+* built-in using-&lt;toolkit&gt; skills and / commands in chat ([da13d4f](https://github.com/fiechtor/agent-lab-android/commit/da13d4f1536f2da603fa02981662d4d8c1b5aa61))
+* built-in using-&lt;toolkit&gt; skills that follow a profile's tools, and / commands in chat ([2990b41](https://github.com/fiechtor/agent-lab-android/commit/2990b41ec1f3c2740dc18c542c6517e133aea3cb))
+* draw the voice screen as a fountain of light ([cccab9e](https://github.com/fiechtor/agent-lab-android/commit/cccab9ec7e304bd2ea6a05d63b5042c927192b9b))
+* equalizer on the full voice screen, with the waves as a choice in Settings ([4c92d84](https://github.com/fiechtor/agent-lab-android/commit/4c92d849a4c8e618ffdea71d82b57051460c9f26))
+* hybrid voice screen with the ribbons through the fountain ([979796e](https://github.com/fiechtor/agent-lab-android/commit/979796ea5ba5e32215e79a97206c50511766f3fb))
+* import skills that an MCP server offers ([f407b93](https://github.com/fiechtor/agent-lab-android/commit/f407b93cc2ea254581d510f85842dd5dd1e6217a))
+* import skills that an MCP server offers ([5731e47](https://github.com/fiechtor/agent-lab-android/commit/5731e47083405a0f981173beaa9723ff09158587))
+* let Agent Lab take the phone's assistant role ([#28](https://github.com/fiechtor/agent-lab-android/issues/28)) ([b2ed37a](https://github.com/fiechtor/agent-lab-android/commit/b2ed37a5aa3294940a6bebdd142d9ca852fd635f))
+* let Agent Lab take the phone's assistant role ([#28](https://github.com/fiechtor/agent-lab-android/issues/28)) ([0d603e1](https://github.com/fiechtor/agent-lab-android/commit/0d603e154b322e377611f2c969392b4f125b28cb))
+* move the wake word router into Agent Lab ([#116](https://github.com/fiechtor/agent-lab-android/issues/116)) ([371f208](https://github.com/fiechtor/agent-lab-android/commit/371f20895a514f414c07ff879f9442ca9d451ca3))
+* name custom providers and keep rules frozen off Ask ([b5e6b4a](https://github.com/fiechtor/agent-lab-android/commit/b5e6b4a4f0c0d72de4f3df93e4a03c7fd946d4d9))
+* open sessions in a side menu over the chat ([46dc29a](https://github.com/fiechtor/agent-lab-android/commit/46dc29aaf0cb6337026d7e1e3940ea6b8bec413d))
+* report blocked web searches and fall back to Mwmbl and Wikipedia ([05081da](https://github.com/fiechtor/agent-lab-android/commit/05081da051adff12a4aec2709adc3bc0c7b87c1d))
+* report blocked web searches and fall back to Mwmbl and Wikipedia ([a330738](https://github.com/fiechtor/agent-lab-android/commit/a3307385df56e3a1db78bafba5c280d830155644))
+* restructure Settings into categories with drafts and search ([f00a2ab](https://github.com/fiechtor/agent-lab-android/commit/f00a2ab1c34401ab2e68f461f44f30f366d0ca96))
+* restructure Settings into categories with search and one save ([8902112](https://github.com/fiechtor/agent-lab-android/commit/890211228191123644cab0f24b499152abfed32d))
+* restyle the app after Wake Router, light and dark ([9125962](https://github.com/fiechtor/agent-lab-android/commit/91259625b5e8937dcf25ef479974dd8fb84fdef9))
+* restyle the app after Wake Router, light and dark following the phone ([ace02ac](https://github.com/fiechtor/agent-lab-android/commit/ace02acc1ca0f275b2d46569bb2cca7e50978c06))
+* restyle the app after Wake Router, light and dark following the phone ([b9d3d1e](https://github.com/fiechtor/agent-lab-android/commit/b9d3d1eeecdeda18dbb82058c86ec7577a16dabc))
+* voice screen buttons side by side and a chat icon at the top ([1f819ea](https://github.com/fiechtor/agent-lab-android/commit/1f819ea5cb468eb9ac05335718e28330c82d1686))
+* waves behind the full voice screen that follow the mic and the spoken reply ([be6ff5a](https://github.com/fiechtor/agent-lab-android/commit/be6ff5a8c63fb01b84466a39e2df16ed356440bf))
+
+
+### Bug Fixes
+
+* address review findings on drafts, navigation and late results ([4856014](https://github.com/fiechtor/agent-lab-android/commit/48560142fc8a4028fd30b0705fdb32c1807b792d))
+* compile the unlisted thinking level warning ([c4e5676](https://github.com/fiechtor/agent-lab-android/commit/c4e5676fe021f49d78bc144a8ca039646298fb17))
+* correct two skill texts and fill the / list once a session's skills arrive ([51c583e](https://github.com/fiechtor/agent-lab-android/commit/51c583e7323da5d0a22cd404d0e66f79826c72b4))
+* drop a waiting wake prompt once the phone locks ([8b8bb6d](https://github.com/fiechtor/agent-lab-android/commit/8b8bb6d63691bc50cf29318007db502e632aa95a))
+* fifth review round ([ce0e1ec](https://github.com/fiechtor/agent-lab-android/commit/ce0e1ec40be4e4d1f3dc8f109390ef1a3659f78e))
+* fourth review round ([e4fa58c](https://github.com/fiechtor/agent-lab-android/commit/e4fa58ca40e4e1c44ec90a031643d3be29545aea))
+* keep a skills-only listing and show changes that cannot be imported ([9b1eebf](https://github.com/fiechtor/agent-lab-android/commit/9b1eebf9c5391d872c78762dd9a4daf9e37a3ae4))
+* keep dialog accents neutral and describe the look ([fa354eb](https://github.com/fiechtor/agent-lab-android/commit/fa354eb6355448bbe04df6e30f5609000648bd62))
+* keep grants the profile editor does not list ([84d198a](https://github.com/fiechtor/agent-lab-android/commit/84d198a3717b68ca77b16765104eff5bb83fae15))
+* keep the assistant sheet above the navigation bar ([#28](https://github.com/fiechtor/agent-lab-android/issues/28)) ([3ef18b8](https://github.com/fiechtor/agent-lab-android/commit/3ef18b849f9b76c4fd785774a509c4f527e58ad4))
+* keep voice mode silent while the phone is locked ([c513895](https://github.com/fiechtor/agent-lab-android/commit/c513895394697ac77d3d7899bc15596cf0c10a3f))
+* leave no record of a wake command that locks before it ends ([9e21867](https://github.com/fiechtor/agent-lab-android/commit/9e21867adfbf5d00f32eaa60d992b400e2263e62))
+* let chat tables fill their frame and separate the rows ([47cca46](https://github.com/fiechtor/agent-lab-android/commit/47cca4665dedfcc5645b348a41576b70dce45330))
+* list a page once when the sources encode its address differently ([e32dd55](https://github.com/fiechtor/agent-lab-android/commit/e32dd557f429144de4f05f2ab4f6b0b6cecc84ae))
+* refuse a locked command when any part of its speech is unverified ([a513013](https://github.com/fiechtor/agent-lab-android/commit/a51301329363a69538bb313ebf0b6d0e87794be0))
+* refuse a waiting confirmation when the phone locks ([6f2a015](https://github.com/fiechtor/agent-lab-android/commit/6f2a015f9204e229e66d8e834a27ae890c583285))
+* refuse at once when the locked fallback cannot check a trained voice ([b2a8123](https://github.com/fiechtor/agent-lab-android/commit/b2a8123055d329476f4c0cf696aaa888947aefa3))
+* second review round ([56c3c1e](https://github.com/fiechtor/agent-lab-android/commit/56c3c1ee18c3ae1f45d9e6aef3d1fab19b969869))
+* seventh review round ([a13f852](https://github.com/fiechtor/agent-lab-android/commit/a13f8528507ad4b6af3ac63e1abd7095861a163b))
+* sixth review round ([b0be115](https://github.com/fiechtor/agent-lab-android/commit/b0be115c46fcd994fc7cfcb87725f1504bf6e276))
+* stop the locked fallback recognizer when listening must pause ([14df2f7](https://github.com/fiechtor/agent-lab-android/commit/14df2f7d3ba6416891e388d650a799c90a7afa3b))
+* third review round ([d2b2ec2](https://github.com/fiechtor/agent-lab-android/commit/d2b2ec24a3dee65276008413f05add383a3435f4))
+
 ## [0.12.0](https://github.com/fiechtor/agent-lab-android/compare/v0.11.0...v0.12.0) (2026-12-27)
 
 
