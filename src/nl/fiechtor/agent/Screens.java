@@ -124,7 +124,9 @@ final class Screens {
         form.addView(modelStatus);
         ui().button(form, "Download speech model (" + SherpaModel.sizeText() + ")",
             () -> app.downloadRecognition(language, modelStatus));
-        ui().danger(form, "Delete speech model", () -> app.deleteSherpaModel(modelStatus));
+        ui().danger(form, "Delete speech model", () -> app.confirm("Delete speech model?",
+            "The downloaded English speech model (" + SherpaModel.sizeText() + ") is removed from the phone. You can download it again here.",
+            () -> app.deleteSherpaModel(modelStatus)));
         app.wakeUi.settingsSection(form);
         assistant(form);
     }

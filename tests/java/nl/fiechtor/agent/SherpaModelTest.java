@@ -75,6 +75,7 @@ public class SherpaModelTest {
     static void wording() {
         equal("English speech is ready on this phone.", SherpaModel.readyMessage(), "ready wording");
         equal("English speech needs a download (71 MB).", SherpaModel.missingMessage(), "missing wording");
+        check(SherpaModel.missingNotice().contains("Settings"), "missing notice says where to download");
         check(SherpaModel.downloadingMessage(0, SherpaModel.TOTAL_BYTES).contains("0%"), "progress starts at zero");
         check(SherpaModel.downloadingMessage(SherpaModel.TOTAL_BYTES, SherpaModel.TOTAL_BYTES).contains("100%"), "progress reaches one hundred");
         check(SherpaModel.downloadingMessage(SherpaModel.TOTAL_BYTES / 2, SherpaModel.TOTAL_BYTES).contains("50%"), "progress is a percentage");

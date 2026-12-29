@@ -577,6 +577,16 @@ final class VoiceController {
         }
         if (status == VoiceIO.Input.MODEL_NEEDS_DOWNLOAD && !fromDownload) {
             modelChecking = false; pendingListen = false; pendingListenFor = null;
+            if (input instanceof SherpaRecognizer) {
+                // Only the Settings Download button may start the 71 MB download.
+                modelDownloading = false;
+                notice = SherpaModel.missingNotice();
+                if (!active) return;
+                if (state == VoiceTurns.State.LISTENING) state = VoiceTurns.State.IDLE;
+                render();
+                host.voiceToast(notice);
+                return;
+            }
             notice = message;
             if (!active) return;
             render();

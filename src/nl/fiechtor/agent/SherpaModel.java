@@ -107,6 +107,10 @@ final class SherpaModel {
         return "English speech needs a download (" + sizeText() + ").";
     }
 
+    static String missingNotice() {
+        return "English speech is not downloaded. Download it in Settings → Voice & wake words.";
+    }
+
     static String downloadingMessage(long done, long total) {
         if (total <= 0) total = TOTAL_BYTES;
         long capped = Math.max(0, Math.min(done, total));
