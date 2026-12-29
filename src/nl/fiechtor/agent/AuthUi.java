@@ -109,7 +109,7 @@ final class AuthUi {
                 () -> flow.startLogin(existing.id, engineId, existing.name, displayName)));
             app.space(box, 8);
             box.addView(app.button("Sign out", false, () -> {
-                new AlertDialog.Builder(app).setTitle("Sign out?")
+                app.sheet(new AlertDialog.Builder(app).setTitle("Sign out?")
                     .setMessage("This removes the stored sign-in for " + displayName + ". The provider stays and its profiles will show needs sign-in.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Sign out", (d, w) -> {
@@ -118,7 +118,7 @@ final class AuthUi {
                             app.modelCache.remove(existing.id);
                             app.onAuthFinished(existing.id, false, true, "Signed out.");
                         } catch (Exception ex) { app.alert("Sign out error", ex.getMessage()); }
-                    }).show();
+                    }));
             }));
             app.space(box, 13);
             return;
@@ -250,12 +250,12 @@ final class AuthUi {
         LinearLayout box = app.column();
         app.pad(box, 22, 12);
         scroll.addView(box);
-        sheetTitle = app.text("Sign in", 19, app.WHITE, true);
+        sheetTitle = app.text("Sign in", 19, app.FG, true);
         box.addView(sheetTitle);
         app.space(box, 4);
         box.addView(app.text("This sign-in flow has not been tried with a real account yet. The credential is stored encrypted with the Android Keystore and is never shown.", 12, app.AMBER, false));
         app.space(box, 10);
-        sheetStatus = app.text("", 14, app.WHITE, false);
+        sheetStatus = app.text("", 14, app.FG, false);
         sheetStatus.setLineSpacing(app.dp(2), 1f);
         box.addView(sheetStatus);
         app.space(box, 8);
@@ -283,13 +283,13 @@ final class AuthUi {
         // Manual-code paste lives in this sheet, never in a modal on top of Open browser.
         sheetManual = app.column();
         sheetManual.setVisibility(View.GONE);
-        sheetManualMessage = app.text("", 13, app.WHITE, false);
+        sheetManualMessage = app.text("", 13, app.FG, false);
         sheetManualMessage.setLineSpacing(app.dp(2), 1f);
         sheetManual.addView(sheetManualMessage);
         app.space(sheetManual, 6);
         sheetManualInput = new EditText(app);
         sheetManualInput.setTextSize(14);
-        sheetManualInput.setTextColor(app.WHITE);
+        sheetManualInput.setTextColor(app.FG);
         sheetManualInput.setHintTextColor(app.MUTED);
         sheetManualInput.setMinLines(2);
         sheetManualInput.setMaxLines(4);
@@ -329,6 +329,7 @@ final class AuthUi {
         sheetProvider = flow.providerId;
         try {
             sheet.show();
+            app.asSheet(sheet);
             sheet.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         } catch (Exception e) { sheet = null; }
     }
@@ -360,7 +361,7 @@ final class AuthUi {
             LinearLayout box = app.column();
             app.pad(box, 22, 12);
             if (!p.message.isEmpty()) {
-                TextView msg = app.text(p.message, 14, app.WHITE, false);
+                TextView msg = app.text(p.message, 14, app.FG, false);
                 msg.setLineSpacing(app.dp(2), 1f);
                 box.addView(msg);
                 app.space(box, 10);
@@ -368,7 +369,7 @@ final class AuthUi {
             final EditText input = new EditText(app);
             input.setSingleLine(true);
             input.setTextSize(15);
-            input.setTextColor(app.WHITE);
+            input.setTextColor(app.FG);
             input.setHintTextColor(app.MUTED);
             input.setHint(p.placeholder);
             input.setBackground(app.shape(app.PANEL, app.LINE, 10));
@@ -401,7 +402,7 @@ final class AuthUi {
         }
         dialog.setOnCancelListener(d -> flow.respondPrompt(p.requestId, null, true));
         promptDialog = dialog;
-        try { dialog.show(); } catch (Exception e) { promptDialog = null; promptRequestId = null; }
+        try { dialog.show(); app.asSheet(dialog); } catch (Exception e) { promptDialog = null; promptRequestId = null; }
     }
 
     private String safeFailure(String providerId, String message) {
@@ -422,7 +423,7 @@ final class AuthUi {
         final String safe = safeFailure(providerId, message);
         LinearLayout box = app.column();
         app.pad(box, 22, 12);
-        TextView msg = app.text(safe, 15, app.WHITE, false);
+        TextView msg = app.text(safe, 15, app.FG, false);
         msg.setLineSpacing(app.dp(2), 1f);
         msg.setTextIsSelectable(true);
         box.addView(msg);
@@ -436,6 +437,7 @@ final class AuthUi {
                 .setPositiveButton("Close", null)
                 .create();
             failureDialog.show();
+            app.asSheet(failureDialog);
         } catch (Exception ignored) { failureDialog = null; }
     }
 

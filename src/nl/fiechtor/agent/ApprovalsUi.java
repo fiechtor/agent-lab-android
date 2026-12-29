@@ -99,18 +99,18 @@ final class ApprovalsUi {
         if (live == null || info == null) { ui().close("tools:approve-skill:"); return; }
         form.removeAllViews();
         form.addView(app.text("Skill", 11, app.MUTED, true));
-        form.addView(app.text(Proposals.visibleText(info.name), 19, app.WHITE, true));
+        form.addView(app.text(Proposals.visibleText(info.name), 19, app.FG, true));
         app.space(form, 4);
         form.addView(app.text(Proposals.visibleText(info.description), 14, app.MUTED, false));
         app.space(form, 14);
         final boolean imported = live.imported();
         if (imported) {
             form.addView(app.heading("From an MCP server"));
-            form.addView(app.text(app.store.skillServer(live), 15, app.WHITE, false));
+            form.addView(app.text(app.store.skillServer(live), 15, app.FG, false));
             form.addView(app.text(Proposals.visibleText(live.uri), 12, app.MUTED, false));
         } else {
             form.addView(app.heading("Builder's reason"));
-            form.addView(app.text(Proposals.visibleText(live.pendingReason), 15, app.WHITE, false));
+            form.addView(app.text(Proposals.visibleText(live.pendingReason), 15, app.FG, false));
         }
         app.space(form, 14);
         form.addView(app.heading("Tools added"));
@@ -123,7 +123,7 @@ final class ApprovalsUi {
         } else {
             for (Skills.FilePreview preview : previews) {
                 String verb = "added".equals(preview.type) ? "Added" : "removed".equals(preview.type) ? "Removed" : "Changed";
-                int color = "added".equals(preview.type) ? app.GREEN : "removed".equals(preview.type) ? app.RED : app.WHITE;
+                int color = "added".equals(preview.type) ? app.GREEN : "removed".equals(preview.type) ? app.RED : app.FG;
                 form.addView(app.text(verb + " · " + Proposals.visibleText(preview.path), 13, color, true));
                 app.space(form, 4);
                 if ("removed".equals(preview.type)) {
@@ -170,7 +170,7 @@ final class ApprovalsUi {
         form.addView(app.text("Reject", 11, app.MUTED, true));
         app.space(form, 4);
         final EditText note = new EditText(app);
-        note.setTextSize(15); note.setTextColor(app.WHITE); note.setHintTextColor(app.MUTED);
+        note.setTextSize(15); note.setTextColor(app.FG); note.setHintTextColor(app.MUTED);
         note.setHint("Optional note to the Builder");
         note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         note.setMinLines(2); note.setMaxLines(5);
@@ -216,7 +216,7 @@ final class ApprovalsUi {
         }
         String shown = Proposals.visibleText(side.text);
         if (shown.isEmpty()) shown = "(empty file)";
-        TextView content = app.text(shown, 12, app.WHITE, false);
+        TextView content = app.text(shown, 12, app.FG, false);
         content.setTypeface(Typeface.MONOSPACE);
         content.setTextIsSelectable(true);
         content.setLineSpacing(app.dp(1), 1f);
@@ -229,7 +229,7 @@ final class ApprovalsUi {
     private void addDetail(LinearLayout card, String label, String value) {
         card.addView(app.text(label, 11, app.MUTED, true));
         app.space(card, 3);
-        TextView detail = app.text(value == null || value.isEmpty() ? "(empty)" : value, 12, app.WHITE, false);
+        TextView detail = app.text(value == null || value.isEmpty() ? "(empty)" : value, 12, app.FG, false);
         detail.setTypeface(Typeface.MONOSPACE);
         detail.setTextIsSelectable(true);
         detail.setLineSpacing(app.dp(1), 1f);
@@ -315,13 +315,13 @@ final class ApprovalsUi {
             form.addView(app.text("That proposal is no longer waiting.", 14, app.MUTED, false));
             return;
         }
-        form.addView(app.text("Builder's proposal", 22, app.WHITE, true));
+        form.addView(app.text("Builder's proposal", 22, app.FG, true));
         app.space(form, 4);
         form.addView(app.text("Tap-only review. Unticking a change drops anything that depends on it. Nothing is applied until you tap Apply.",
             13, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading("Builder's reason"));
-        TextView reason = app.text(Proposals.visibleText(p.reason), 15, app.WHITE, false);
+        TextView reason = app.text(Proposals.visibleText(p.reason), 15, app.FG, false);
         reason.setLineSpacing(app.dp(2), 1f);
         form.addView(reason);
         app.space(form, 16);
@@ -373,7 +373,7 @@ final class ApprovalsUi {
                 CheckBox box = new CheckBox(app);
                 box.setText(Proposals.describe(c, app.store));
                 box.setTextSize(14);
-                box.setTextColor(app.WHITE);
+                box.setTextColor(app.FG);
                 box.setOnCheckedChangeListener((v, checked) -> {
                     if (updating) return;
                     selected[index] = checked;

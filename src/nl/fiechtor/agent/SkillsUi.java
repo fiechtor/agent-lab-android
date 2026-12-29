@@ -51,7 +51,7 @@ final class SkillsUi {
         for (Store.Skill skill : list) {
             LinearLayout c = app.card();
             c.setClickable(false);
-            c.addView(app.text(skill.name, 16, app.WHITE, true));
+            c.addView(app.text(skill.name, 16, app.FG, true));
             app.space(c, 4);
             TextView desc = app.text(McpServers.clean(skill.description), 12, app.MUTED, false);
             desc.setMaxLines(3);

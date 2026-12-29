@@ -99,7 +99,7 @@ final class ExtensionsUi {
         for (Extensions.Setting setting : manifest.settings) {
             container.addView(app.text(setting.label + (setting.required ? " *" : "")
                 + (newSettingKeys != null && !newSettingKeys.contains(setting.key) && setting.required ? " · new, required" : ""),
-                14, app.WHITE, true));
+                14, app.FG, true));
             if (setting.required) app.space(container, 2);
             String current = values == null ? null : values.get(setting.key);
             if (current == null) current = "";
@@ -118,7 +118,7 @@ final class ExtensionsUi {
                     button.setId(View.generateViewId());
                     button.setText(choice);
                     button.setTextSize(14);
-                    button.setTextColor(app.WHITE);
+                    button.setTextColor(app.FG);
                     group.addView(button);
                     if (choice.equals(current)) checkedId = button.getId();
                 }
@@ -129,7 +129,7 @@ final class ExtensionsUi {
                 EditText edit = new EditText(app);
                 edit.setSingleLine(true);
                 edit.setTextSize(15);
-                edit.setTextColor(app.WHITE);
+                edit.setTextColor(app.FG);
                 edit.setHintTextColor(app.MUTED);
                 edit.setText(current);
                 if (Extensions.TYPE_NUMBER.equals(setting.type)) {
@@ -274,7 +274,7 @@ final class ExtensionsUi {
         }
         String shown = Proposals.visibleText(side.text);
         if (shown.isEmpty()) shown = "(empty file)";
-        TextView content = app.text(shown, 12, app.WHITE, false);
+        TextView content = app.text(shown, 12, app.FG, false);
         content.setTypeface(Typeface.MONOSPACE);
         content.setTextIsSelectable(true);
         content.setLineSpacing(app.dp(1), 1f);
@@ -366,13 +366,13 @@ final class ExtensionsUi {
             LinkedHashMap<String,String> storedSettings, Set<String> oldKeys, ExtensionLibrary library) {
         form.removeAllViews();
         form.addView(app.text("Extension", 11, app.MUTED, true));
-        form.addView(app.text(Proposals.visibleText(manifest.name), 19, app.WHITE, true));
+        form.addView(app.text(Proposals.visibleText(manifest.name), 19, app.FG, true));
         app.space(form, 4);
         form.addView(app.text(Proposals.visibleText(manifest.description), 14, app.MUTED, false));
         app.space(form, 14);
         form.addView(app.heading("Builder's reason"));
         Store.Extension live = app.store.findExtension(extensionId);
-        form.addView(app.text(Proposals.visibleText(live == null ? "" : live.pendingReason), 15, app.WHITE, false));
+        form.addView(app.text(Proposals.visibleText(live == null ? "" : live.pendingReason), 15, app.FG, false));
         app.space(form, 14);
         form.addView(app.heading("Tools added"));
         if (addedTools == null || addedTools.isEmpty()) {
@@ -380,7 +380,7 @@ final class ExtensionsUi {
             app.space(form, 8);
         } else {
             for (Extensions.Tool tool : addedTools) {
-                form.addView(app.text(tool.name, 14, app.WHITE, true));
+                form.addView(app.text(tool.name, 14, app.FG, true));
                 app.space(form, 2);
                 form.addView(app.text(McpServers.clean(tool.description), 12, app.MUTED, false));
                 app.space(form, 6);
@@ -396,7 +396,7 @@ final class ExtensionsUi {
                 String verb = "added".equals(preview.type) ? "Added"
                     : "removed".equals(preview.type) ? "Removed" : "Changed";
                 int color = "added".equals(preview.type) ? app.GREEN
-                    : "removed".equals(preview.type) ? app.RED : app.WHITE;
+                    : "removed".equals(preview.type) ? app.RED : app.FG;
                 form.addView(app.text(verb + " · " + Proposals.visibleText(preview.path), 13, color, true));
                 app.space(form, 4);
                 if ("removed".equals(preview.type)) addFileSide(form, "Old", preview.oldText);
@@ -419,7 +419,7 @@ final class ExtensionsUi {
             form.addView(app.text((storedTest.passed ? "Passed" : "Failed") + " · " + app.date(storedTest.time),
                 14, storedTest.passed ? app.GREEN : app.RED, true));
             app.space(form, 4);
-            TextView summary = app.text(Proposals.visibleText(storedTest.summary), 13, app.WHITE, false);
+            TextView summary = app.text(Proposals.visibleText(storedTest.summary), 13, app.FG, false);
             summary.setLineSpacing(app.dp(1), 1f);
             form.addView(summary);
             app.space(form, 4);
@@ -470,7 +470,7 @@ final class ExtensionsUi {
         form.addView(app.text("Reject", 11, app.MUTED, true));
         app.space(form, 4);
         final EditText note = new EditText(app);
-        note.setTextSize(15); note.setTextColor(app.WHITE); note.setHintTextColor(app.MUTED);
+        note.setTextSize(15); note.setTextColor(app.FG); note.setHintTextColor(app.MUTED);
         note.setHint("Optional note to the Builder");
         note.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         note.setMinLines(2); note.setMaxLines(5);
@@ -575,7 +575,7 @@ final class ExtensionsUi {
         form.addView(app.text("Draft · not yet approved. Runs in a separate test process without the provider key.",
             13, app.AMBER, false));
         app.space(form, 12);
-        form.addView(app.text(Proposals.visibleText(request.name), 19, app.WHITE, true));
+        form.addView(app.text(Proposals.visibleText(request.name), 19, app.FG, true));
         app.space(form, 4);
         form.addView(app.text(Proposals.visibleText(request.description), 14, app.MUTED, false));
         app.space(form, 14);
@@ -588,7 +588,7 @@ final class ExtensionsUi {
                 String verb = "added".equals(preview.type) ? "Added"
                     : "removed".equals(preview.type) ? "Removed" : "Changed";
                 int color = "added".equals(preview.type) ? app.GREEN
-                    : "removed".equals(preview.type) ? app.RED : app.WHITE;
+                    : "removed".equals(preview.type) ? app.RED : app.FG;
                 form.addView(app.text(verb + " · " + Proposals.visibleText(preview.path), 13, color, true));
                 app.space(form, 4);
                 if (!"removed".equals(preview.type)) addFileSide(form, "New", preview.newText);
@@ -653,7 +653,7 @@ final class ExtensionsUi {
         ui().open(new SettingsUi.Screen(RESULT, "Test result", form -> {
             form.addView(app.text(passed ? "Test passed" : "Test failed", 22, passed ? app.GREEN : app.RED, true));
             app.space(form, 10);
-            TextView text = app.text(Proposals.visibleText(summary), 15, app.WHITE, false);
+            TextView text = app.text(Proposals.visibleText(summary), 15, app.FG, false);
             text.setTextIsSelectable(true);
             text.setLineSpacing(app.dp(2), 1f);
             text.setBackground(app.shape(app.BG, app.LINE, 10));

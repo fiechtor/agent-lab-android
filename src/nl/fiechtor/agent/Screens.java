@@ -233,7 +233,7 @@ final class Screens {
             LinearLayout card = app.column();
             app.pad(card, 14, 11);
             card.setBackground(app.shape(app.PANEL, app.LINE, 12));
-            card.addView(app.text(item.label.isEmpty() ? "Untitled" : item.label, 16, app.WHITE, true));
+            card.addView(app.text(item.label.isEmpty() ? "Untitled" : item.label, 16, app.FG, true));
             app.space(card, 3);
             card.addView(app.text(kind + " · " + app.date(item.time), 12, app.MUTED, false));
             app.space(card, 8);
@@ -254,7 +254,7 @@ final class Screens {
         ui().item(form, "Agent Lab " + app.version(), "Pi-Bolt · arm64", app.GREEN, null);
         ui().note(form, "Bundled native engine.",
             "Bundled native engine, JSON-RPC, gate-checked tools. No Termux or MCP server required.");
-        ui().warn(form, app.runtimeState(), app.WHITE);
+        ui().warn(form, app.runtimeState(), app.FG);
         ui().button(form, "Third-party licenses", () -> {
             try {
                 String notice = Engine.read(app.getAssets().open("engine/licenses/THIRD_PARTY_NOTICES.md"));
@@ -263,7 +263,7 @@ final class Screens {
                 notice += "\n\ncc-safety-net 2.11.0 (MIT)\n" + Engine.read(app.getAssets().open("ccsn/LICENSE"));
                 notice += "\n\n" + Engine.read(app.getAssets().open("licenses/LIBRARIES.md")) + "\n"
                     + Engine.read(app.getAssets().open("licenses/Apache-2.0"));
-                new AlertDialog.Builder(app).setTitle("Third-party licenses").setMessage(notice).setPositiveButton("Close", null).show();
+                app.sheet(new AlertDialog.Builder(app).setTitle("Third-party licenses").setMessage(notice).setPositiveButton("Close", null));
             } catch (Exception e) { app.toast("License files are included in APK assets."); }
         });
     }

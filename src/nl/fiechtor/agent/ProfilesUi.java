@@ -31,8 +31,8 @@ final class ProfilesUi {
             String sub = provider == null ? "No provider" : provider.needsSignIn() ? provider.label() + " · needs sign-in"
                 : provider.label() + " · " + (p.model == null || p.model.isEmpty() ? "No model" : p.model);
             LinearLayout r = ui().item(form, p.name, sub, app.MUTED, () -> use(p));
-            if (Builder.isBuiltin(p)) mark(r, "BUILT-IN", app.MUTED);
-            if (p.id.equals(app.store.activeProfileId)) mark(r, "ACTIVE", app.GREEN);
+            if (Builder.isBuiltin(p)) mark(r, "Built-in", app.MUTED);
+            if (p.id.equals(app.store.activeProfileId)) mark(r, "Active", app.GREEN);
             r.addView(ui().icon(Icons.PENCIL, "Edit " + p.name, () -> ui().open("profile:" + p.id)));
         }
         ui().button(form, "Add profile", () -> {
@@ -41,9 +41,9 @@ final class ProfilesUi {
         });
     }
     private void mark(LinearLayout row, String text, int color) {
-        TextView t = app.text(text, 11, color, true);
-        app.pad(t, 6, 4);
-        row.addView(t);
+        TextView t = app.pill(text, color);
+        if (color == app.GREEN) app.dot(t, color);
+        app.marginLeft(row, t, 6);
     }
     private void use(Store.Profile p) {
         if (app.deleting) { app.toast("Wait for the deletion to finish"); return; }
@@ -299,7 +299,7 @@ final class ProfilesUi {
                     else part.set("model", "");
                     ui().refresh();
                 });
-            r.setBackground(app.shape(on ? app.SELECTED : app.PANEL, on ? app.GREEN : app.LINE, 12));
+            r.setBackground(app.shape(on ? app.SUB : app.PANEL, on ? app.FG : app.LINE, 11));
             r.setSelected(on);
         }
         String model = part.get("model");
@@ -420,7 +420,7 @@ final class ProfilesUi {
             LinearLayout card = card(form);
             LinearLayout head = app.row();
             LinearLayout title = app.column();
-            title.addView(app.text((expanded ? "▾ " : "▸ ") + area, 16, app.WHITE, true));
+            title.addView(app.text((expanded ? "▾ " : "▸ ") + area, 16, app.FG, true));
             title.addView(app.text(on + " of " + all.size() + " tools"
                 + (rules == 0 ? "" : " · " + SettingsSearch.count(rules, "rule")), 12, app.MUTED, false));
             title.setClickable(true);
@@ -470,26 +470,22 @@ final class ProfilesUi {
         String field = "grant:" + tool, level = part.get(field);
         LinearLayout box = app.column();
         app.pad(box, 0, 8);
-        box.addView(app.text(title, 15, app.WHITE, true));
+        box.addView(app.text(title, 15, app.FG, true));
         if (!description.isEmpty()) {
             TextView d = app.text(description, 12, app.MUTED, false);
             d.setMaxLines(3);
             d.setEllipsize(TextUtils.TruncateAt.END);
             box.addView(d);
         }
-        LinearLayout choices = app.row();
-        choices.setBackground(app.shape(app.BG, app.LINE, 9));
-        app.pad(choices, 2, 2);
+        LinearLayout choices = app.segmented();
         String[] values = {"", Store.GRANT_ASK, Store.GRANT_ALLOW}, labels = {"Off", "Ask", "Allow"};
         for (int i = 0; i < values.length; i++) {
             final String value = values[i];
             boolean selected = value.equals(level);
-            TextView chip = app.text(labels[i], 12, selected ? app.INK : app.MUTED, true);
+            TextView chip = app.text(labels[i], 12, !selected ? app.MUTED : value.isEmpty() ? app.FG
+                : value.equals(Store.GRANT_ASK) ? app.AMBER : app.GREEN, true);
             app.pad(chip, 14, 6);
-            chip.setClickable(true);
-            chip.setSelected(selected);
-            chip.setBackground(app.shape(!selected ? app.BG : value.isEmpty() ? app.MUTED
-                : value.equals(Store.GRANT_ASK) ? app.AMBER : app.GREEN, 0, 7));
+            app.segment(chip, selected);
             chip.setOnClickListener(v -> {
                 boolean added = !value.isEmpty() && part.get(field).isEmpty();
                 Runnable apply = () -> {
@@ -509,7 +505,7 @@ final class ProfilesUi {
         if (!rules.isEmpty()) {
             boolean frozen = Store.rulesFrozen(level);
             TextView count = app.text((open.contains(id) ? "▾ " : "▸ ") + SettingsSearch.count(rules.size(), "rule")
-                + (frozen ? " · frozen" : ""), 12, frozen ? app.MUTED : app.GREEN, true);
+                + (frozen ? " · frozen" : ""), 12, frozen ? app.MUTED : app.FG, true);
             app.pad(count, 10, 8);
             count.setClickable(true);
             count.setOnClickListener(v -> flip(id));
@@ -525,7 +521,7 @@ final class ProfilesUi {
                 LinearLayout r = app.row();
                 app.pad(r, 0, 6);
                 app.expand(r, app.text("↷ " + Grants.ruleSentence(rule) + (gone ? "\nDeleted when you save." : ""), 12,
-                    gone ? app.RED : Store.rulesFrozen(level) ? app.MUTED : app.GREEN, false));
+                    gone ? app.RED : Store.rulesFrozen(level) ? app.MUTED : app.FG, false));
                 app.marginLeft(r, app.button(gone ? "Undo" : "Delete", false, () -> {
                     part.set(delete, gone ? "" : "1");
                     ui().refresh();
@@ -549,7 +545,7 @@ final class ProfilesUi {
             for (McpServers.Tool tool : server.tools) {
                 String name = names.get(tool.name);
                 if (name == null) {
-                    card.addView(app.text(McpServers.clean(tool.name), 15, app.WHITE, true));
+                    card.addView(app.text(McpServers.clean(tool.name), 15, app.FG, true));
                     card.addView(app.text("Cannot be granted: its name clashes with another tool's.", 12, app.AMBER, false));
                 } else toolRow(card, name, McpServers.clean(tool.name), McpServers.clean(tool.description), part, existing);
             }
@@ -587,7 +583,7 @@ final class ProfilesUi {
         LinearLayout card = card(form);
         LinearLayout head = app.row();
         LinearLayout title = app.column();
-        title.addView(app.text((on ? (expanded ? "▾ " : "▸ ") : "") + name, 16, app.WHITE, true));
+        title.addView(app.text((on ? (expanded ? "▾ " : "▸ ") : "") + name, 16, app.FG, true));
         title.addView(app.text(on ? granted + " of " + tools.size() + " tools granted" : summary, 12, app.MUTED, false));
         title.setClickable(true);
         title.setOnClickListener(v -> flip(field));

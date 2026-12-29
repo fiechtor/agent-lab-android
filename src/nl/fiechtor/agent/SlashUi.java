@@ -45,7 +45,7 @@ final class SlashUi {
             for (Slash.Command command : found) {
                 LinearLayout row = app.column();
                 app.pad(row, 14, 9);
-                row.addView(app.text("/" + command.name, 14, app.WHITE, true));
+                row.addView(app.text("/" + command.name, 14, app.FG, true));
                 TextView about = app.text(command.description, 12, app.MUTED, false);
                 about.setMaxLines(2);
                 row.addView(about);

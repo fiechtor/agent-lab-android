@@ -127,7 +127,7 @@ final class McpUi {
         if (existing.tools.isEmpty()) ui().warn(form, "None fetched yet.", app.MUTED);
         for (McpServers.Tool t : existing.tools) {
             app.space(form, 8);
-            form.addView(app.text(McpServers.clean(t.name), 14, app.WHITE, true));
+            form.addView(app.text(McpServers.clean(t.name), 14, app.FG, true));
             if (!t.description.isEmpty()) form.addView(app.text(McpServers.clean(t.description), 12, app.MUTED, false));
         }
         app.space(form, 18);
@@ -153,7 +153,7 @@ final class McpUi {
         else if (last.skills.skills.isEmpty()) form.addView(app.text("This server offers no skills.", 14, app.MUTED, false));
         for (McpSkills.Entry e : last.skills.skills) {
             app.space(form, 12);
-            form.addView(app.text(McpServers.clean(e.name.isEmpty() ? e.uri : e.name), 14, app.WHITE, true));
+            form.addView(app.text(McpServers.clean(e.name.isEmpty() ? e.uri : e.name), 14, app.FG, true));
             if (!e.description.isEmpty()) {
                 TextView description = app.text(McpServers.clean(e.description), 12, app.MUTED, false);
                 description.setMaxLines(4);
@@ -287,9 +287,9 @@ final class McpUi {
         input.setHint("{\"mcpServers\": {\"name\": {\"url\": \"…\", \"headers\": {…}}}}");
         input.setMinLines(6);
         input.setMaxLines(12);
-        new AlertDialog.Builder(app).setTitle("Paste mcpServers JSON").setView(input)
+        app.sheet(new AlertDialog.Builder(app).setTitle("Paste mcpServers JSON").setView(input)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Add", (d, which) -> addPasted(input.getText().toString())).show();
+            .setPositiveButton("Add", (d, which) -> addPasted(input.getText().toString())));
     }
 
     private void addPasted(String text) {

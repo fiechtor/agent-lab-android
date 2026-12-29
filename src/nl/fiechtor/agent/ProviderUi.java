@@ -51,7 +51,7 @@ final class ProviderUi {
         EditText box = new EditText(app);
         box.setSingleLine(true);
         box.setTextSize(15);
-        box.setTextColor(app.WHITE);
+        box.setTextColor(app.FG);
         box.setHintTextColor(app.MUTED);
         box.setHint("Search providers");
         box.setText(search);
