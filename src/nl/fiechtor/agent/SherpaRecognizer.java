@@ -148,7 +148,12 @@ final class SherpaRecognizer implements VoiceIO.Input {
                 }
                 recognizer = rec;
                 if (cancelled) return;
-                s = rec.createStream("");
+                try {
+                    s = rec.createStream("");
+                } catch (Throwable e) {
+                    error(9, "sherpa-onnx speech recognition could not start.");
+                    return;
+                }
                 stream = s;
                 try {
                     m = new MicAudioSource();
@@ -208,6 +213,8 @@ final class SherpaRecognizer implements VoiceIO.Input {
                     }
                 }
                 if (!cancelled) error(9, "Speech recognition stopped.");
+            } catch (Throwable e) {
+                if (!cancelled) error(9, "sherpa-onnx speech recognition failed.");
             } finally {
                 close(m);
             }

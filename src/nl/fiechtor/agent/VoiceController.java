@@ -40,6 +40,7 @@ final class VoiceController {
     private VoiceIO.Input input;
     private final VoiceIO.Output output;
     private String recognitionEngine = Store.RECOGNITION_ANDROID;
+    private int modelGeneration;
 
     private VoiceTurns.View view = VoiceTurns.View.CHAT;
     private VoiceTurns.State state = VoiceTurns.State.IDLE;
@@ -80,9 +81,16 @@ final class VoiceController {
         String next = Store.normalizeRecognitionEngine(engine);
         if (next.equals(recognitionEngine)) return;
         stopListening();
+        if (state == VoiceTurns.State.LISTENING) {
+            SessionRuntime r = host.currentRuntime();
+            if (r != null && r.confirmations.hasPending()) state = VoiceTurns.State.CONFIRMING;
+            else if (r != null && r.asks.hasPending()) state = VoiceTurns.State.ASKING;
+            else state = VoiceTurns.State.IDLE;
+        }
         input.destroy();
         recognitionEngine = next;
         input = SpeechInputs.recognizer(main, next);
+        modelGeneration++;
         modelReadyLanguage = ""; modelChecking = false; modelDownloading = false;
         notice = "";
         if (active) render();
@@ -90,15 +98,18 @@ final class VoiceController {
 
     // The stored model was deleted, so the next listen checks for it again.
     void modelDeleted() {
+        modelGeneration++;
         modelReadyLanguage = ""; modelChecking = false; modelDownloading = false;
         if (active) { notice = ""; render(); }
     }
 
     void downloadModelForSettings(final String language, final VoiceIO.Input.ModelCallback callback) {
         final String lang = Voice.normalizeLanguage(language);
+        final int gen = modelGeneration;
         input.requestModel(lang, new VoiceIO.Input.ModelCallback() {
             public void status(final int state, final String message) {
                 main.runOnUiThread(() -> {
+                    if (gen != modelGeneration) return;
                     if (state == VoiceIO.Input.MODEL_READY) modelReadyLanguage = lang;
                     callback.status(state, message);
                 });
@@ -531,14 +542,28 @@ final class VoiceController {
         notice = "Checking speech recognition…";
         render();
         final String lang = language;
+        final int gen = modelGeneration;
         input.checkModel(lang, new VoiceIO.Input.ModelCallback() {
             public void status(int status, String message) {
-                main.runOnUiThread(() -> onModelStatus(lang, status, message, false));
+                main.runOnUiThread(() -> {
+                    if (gen == modelGeneration) onModelStatus(lang, status, message, false, gen);
+                });
             }
         });
     }
 
-    private void onModelStatus(String language, int status, String message, boolean fromDownload) {
+    private void joinDownload(final String language, final int gen) {
+        input.requestModel(language, new VoiceIO.Input.ModelCallback() {
+            public void status(int st, String msg) {
+                main.runOnUiThread(() -> {
+                    if (gen == modelGeneration) onModelStatus(language, st, msg, true, gen);
+                });
+            }
+        });
+    }
+
+    private void onModelStatus(String language, int status, String message, boolean fromDownload, int gen) {
+        if (gen != modelGeneration) return;
         if (status == VoiceIO.Input.MODEL_READY) {
             modelReadyLanguage = language; modelChecking = false; modelDownloading = false;
             if (!active) return;
@@ -557,11 +582,7 @@ final class VoiceController {
             render();
             if (modelDownloading) return;
             modelDownloading = true;
-            input.requestModel(language, new VoiceIO.Input.ModelCallback() {
-                public void status(int st, String msg) {
-                    main.runOnUiThread(() -> onModelStatus(language, st, msg, true));
-                }
-            });
+            joinDownload(language, gen);
             return;
         }
         if (status == VoiceIO.Input.MODEL_DOWNLOADING) {
@@ -571,7 +592,16 @@ final class VoiceController {
                 // Keep modelDownloading true until success or error.
                 modelDownloading = true;
             } else {
-                modelChecking = false; pendingListen = false; pendingListenFor = null;
+                modelChecking = false;
+                // A sherpa-onnx download started elsewhere can be joined, keeping the pending listen.
+                if (input instanceof SherpaRecognizer) {
+                    if (!modelDownloading) {
+                        modelDownloading = true;
+                        joinDownload(language, gen);
+                    }
+                } else {
+                    pendingListen = false; pendingListenFor = null;
+                }
             }
             render();
             return;
@@ -593,9 +623,11 @@ final class VoiceController {
             callback.status(VoiceIO.Input.MODEL_UNSUPPORTED, noRecognizerNotice());
             return;
         }
+        final int gen = modelGeneration;
         input.checkModel(lang, new VoiceIO.Input.ModelCallback() {
             public void status(final int status, final String message) {
                 main.runOnUiThread(() -> {
+                    if (gen != modelGeneration) return;
                     if (status == VoiceIO.Input.MODEL_READY) {
                         modelReadyLanguage = lang;
                         callback.status(status, message);
@@ -604,6 +636,7 @@ final class VoiceController {
                         input.requestModel(lang, new VoiceIO.Input.ModelCallback() {
                             public void status(final int st, final String msg) {
                                 main.runOnUiThread(() -> {
+                                    if (gen != modelGeneration) return;
                                     if (st == VoiceIO.Input.MODEL_READY) modelReadyLanguage = lang;
                                     callback.status(st, msg);
                                 });
