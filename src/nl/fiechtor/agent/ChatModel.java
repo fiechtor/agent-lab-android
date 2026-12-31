@@ -48,6 +48,7 @@ final class ChatModel {
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
         boolean live, expanded, routed, progress;
+        Map<?,?> route; // what the router did with this owner message
         // A notice can carry its own label and tone (quiet, waiting/amber or trouble/red).
         String label = "";
         int tone = Header.TROUBLE;
@@ -104,7 +105,7 @@ final class ChatModel {
             if (current != null) out.append(current.state == State.PREPARING ? "Preparing " : "Running ").append(line(current));
             else if (showThinking && turn.thinkingNow()) out.append("Thinking…");
             else out.append(calls == 0 ? "Working…" : "Working · " + steps(calls));
-        } else out.append(calls == 0 ? "Thought" : (turn.routed ? "Routed · " : "Worked · ") + steps(calls));
+        } else out.append(calls == 0 ? "Thought" : (turn.routed ? "Router · " : "Worked · ") + steps(calls));
         if (failed > 0) out.append(" · ").append(failed).append(" failed");
         if (refused > 0) out.append(" · ").append(refused).append(" refused");
         if (notRun > 0) out.append(" · ").append(notRun).append(" not run");
@@ -170,10 +171,45 @@ final class ChatModel {
 
     boolean isEmpty() { return items.isEmpty(); }
 
+    private final ArrayList<Map<?,?>> routes = new ArrayList<>();
+
     void owner(String text) {
         settle();
         turn = null;
         items.add(new Item(Item.OWNER, text));
+        attachRoutes();
+    }
+
+    void setRoutes(List<? extends Map<?,?>> saved) {
+        routes.clear();
+        routes.addAll(saved);
+        attachRoutes();
+    }
+
+    void addRoute(Map<?,?> route) {
+        routes.add(route);
+        attachRoutes();
+    }
+
+    // How many messages with these words are already shown: the index the next one will have.
+    int ownerCount(String text) {
+        int n = 0;
+        for (Item item : items) if (item.kind == Item.OWNER && item.text.trim().equals(text.trim())) n++;
+        return n;
+    }
+
+    // A record belongs to the nth message with its words, since the same command is often repeated.
+    private void attachRoutes() {
+        for (Item item : items) item.route = null;
+        for (Map<?,?> route : routes) {
+            String said = string(route.get("utterance")).trim();
+            int nth = route.get("nth") instanceof Number ? ((Number) route.get("nth")).intValue() : 0;
+            for (Item item : items) {
+                if (item.kind != Item.OWNER || !said.equals(item.text.trim()) || nth-- > 0) continue;
+                item.route = route;
+                break;
+            }
+        }
     }
 
     void notice(String text) { items.add(new Item(Item.NOTICE, text)); }
@@ -199,6 +235,7 @@ final class ChatModel {
         Item item = new Item(Item.OWNER, text);
         item.routed = true;
         items.add(item);
+        attachRoutes();
         return item;
     }
 
@@ -543,6 +580,7 @@ final class ChatModel {
             }
         }
         settle();
+        attachRoutes();
         turn = null;
     }
 

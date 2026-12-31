@@ -984,12 +984,12 @@ public class MainActivity extends Activity {
             showChat();
         }
         if(!runtime.ready){toast(runtime.starting?"Engine is starting":"Engine unavailable; open Settings to reconnect");return;}
-        if(runtime.running||runtime.queued)return;
+        if(runtime.running||runtime.queued||runtime.routePlanning())return;
         String t=composer.getText().toString().trim();if(t.isEmpty())return;
         composer.setText("");((InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(),0);
         if(voice!=null)voice.onTypedPrompt();
         if(chatViews!=null)chatViews.follow();
-        boolean waited=sessions.submitPrompt(runtime,t);
+        boolean waited=!sessions.routeSpokenIfEnabled(runtime,t,false)&&sessions.submitPrompt(runtime,t);
         if(waited)toast("3 sessions are running — this prompt waits for a free slot");
         updateStatus();updateControls();updateBanner();
     }
@@ -1517,6 +1517,8 @@ public class MainActivity extends Activity {
                     extra.put("lastUsed",Long.toString(session.lastUsed));
                     quarantine.put(session.file,Quarantine.KIND_SESSION,session.displayTitle(),extra);
                     SessionIndex index=indexFor(profile);index.forget(session.file.getName());saveIndex(profile,index);
+                    File profileDir=sessions.profileDir(profile.id);
+                    if(profileDir!=null)RouteTrace.delete(profileDir,RouteSessions.sessionIdFromName(session.file.getName()));
                 }catch(IOException ex){
                     deleting=false;
                     alert("Delete error",ex.getMessage());

@@ -161,7 +161,27 @@ final class ChatViews {
             root.addView(errors, block(0));
         }
 
+        private TextView routeLine, routeDetails;
+        private Map<?,?> shownRoute;
+
+        // A collapsed Router line under a message the router looked at.
+        private void updateRoute() {
+            if (item.route == null) return;
+            if (routeLine == null) {
+                routeLine = toggle(() -> item.expanded = !item.expanded);
+                routeDetails = plain("", 13, host.MUTED);
+                ((LinearLayout) root).addView(routeLine);
+                ((LinearLayout) root).addView(routeDetails);
+            } else if (shownRoute == item.route && expanded == item.expanded) return;
+            shownRoute = item.route;
+            expanded = item.expanded;
+            routeLine.setText((item.expanded ? "▾ " : "▸ ") + RouteTrace.title(item.route));
+            routeDetails.setText(RouteTrace.details(item.route));
+            routeDetails.setVisibility(item.expanded ? View.VISIBLE : View.GONE);
+        }
+
         void update() {
+            if (item.kind == ChatModel.Item.OWNER) updateRoute();
             if (item.kind != ChatModel.Item.TURN) return;
             if (version == item.version && expanded == item.expanded && thinking == showThinking) return;
             version = item.version;

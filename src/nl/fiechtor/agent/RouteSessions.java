@@ -244,7 +244,7 @@ final class RouteSessions {
         return new CustomEntry(id, Grants.canonical(custom), rid);
     }
 
-    private static String sessionIdFromName(String name) {
+    static String sessionIdFromName(String name) {
         String stem = name.endsWith(".jsonl") ? name.substring(0, name.length() - 6) : name;
         int underscore = stem.lastIndexOf('_');
         return underscore >= 0 && underscore + 1 < stem.length() ? stem.substring(underscore + 1) : stem;

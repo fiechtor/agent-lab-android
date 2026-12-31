@@ -4,7 +4,8 @@ Simple home commands skip the LLM. Measurements: [`prototype/routing/`](../../..
 
 ## Entry and scope
 
-- Spoken commands, including Wake Router's, are routed. Typed messages go to the LLM.
+- Spoken commands, including Wake Router's, are routed. Short one-line typed messages are too
+  (owner's decision in #135); longer ones and `/` commands go to the LLM.
 - A per-profile setting, off by default.
 - Routed: on and off for lights, switches, plugs and fans; scenes; brightness; climate temperature.
 - A decision model picks the command and an extraction model reads numbers, durations and times. Anything unclear or unreadable goes to the LLM. The #71 threshold was 0.8. A value the command needs that is read with confidence below 0.8 also goes to the LLM.

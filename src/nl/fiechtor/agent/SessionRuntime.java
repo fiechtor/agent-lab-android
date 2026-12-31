@@ -60,12 +60,15 @@ final class SessionRuntime {
     private RoutedRequest activeRoute;
 
     private static final class RoutedRequest {
+        LinkedHashMap<String,Object> trace;
+        boolean traced;
         final String utterance, previous;
         final boolean spoken;
         final long generation;
         final WakeGuard.Session guard;
         RoutedRequest(String utterance, String previous, boolean spoken, long generation, WakeGuard.Session guard) {
             this.utterance = utterance; this.previous = previous; this.spoken = spoken; this.generation = generation;
+            trace = RouteTrace.start(utterance, guard != null ? "wake" : spoken ? "spoken" : "typed", System.currentTimeMillis());
             this.guard = guard;
         }
         boolean restricted() { return guard != null && guard.restricted(); }
@@ -124,6 +127,7 @@ final class SessionRuntime {
     private static final class DecisionBox {
         final CountDownLatch latch = new CountDownLatch(1);
         volatile DecisionsClient.Reply reply;
+        volatile long ms = -1;
         void done(DecisionsClient.Reply value) { reply = value; latch.countDown(); }
     }
 
@@ -435,7 +439,7 @@ final class SessionRuntime {
         routeQueue.add(req);
         if (req.restricted()) manager.notifyRuntime(this);
         else {
-            chat.routeNotice("Routing spoken command…");
+            chat.routeNotice(spoken ? "Routing spoken command…" : "Routing…");
             manager.notifyRuntime(this);
         }
         startNextRoute();
@@ -465,6 +469,41 @@ final class SessionRuntime {
             manager.notifyRuntime(this);
         }, WakeGuard.RESTRICTED_START_DEADLINE_MS);
     }
+
+    // What the router did with a message it looked at, or why it did not look.
+    private void traceDone(RoutedRequest req, String outcome, String reason) {
+        if (req.traced) return;
+        req.traced = true;
+        req.trace.put("ms", System.currentTimeMillis() - ((Number) req.trace.get("at")).longValue());
+        saveTrace(req.trace, outcome, reason, req.restricted());
+    }
+
+    void traceSkipped(String utterance, boolean spoken, String reason) {
+        saveTrace(RouteTrace.start(utterance.trim(), spoken ? "spoken" : "typed", System.currentTimeMillis()),
+            RouteTrace.SKIPPED, reason, false);
+    }
+
+    // A locked-phone command keeps no words and nothing in the chat.
+    private void saveTrace(LinkedHashMap<String,Object> trace, String outcome, String reason, boolean restricted) {
+        trace.put("outcome", outcome);
+        if (reason != null) trace.put("reason", reason);
+        if (restricted) trace.put("utterance", "");
+        else trace.put("nth", chat.ownerCount((String) trace.get("utterance")));
+        android.util.Log.i("AgentLabRouting", "Routing outcome=" + outcome + (reason == null ? "" : " reason=" + reason)
+            + (trace.get("ms") == null ? "" : " (" + trace.get("ms") + " ms)"));
+        File dir = manager.profileDir(profileId);
+        if (dir == null || unattached) return;
+        RouteTrace.append(dir, restricted ? "locked" : traceSession(), trace);
+        if (!restricted) chat.addRoute(trace);
+    }
+
+    private String traceSession() {
+        if (sessionId != null && !sessionId.isEmpty()) return sessionId;
+        if (sessionPath == null || sessionPath.isEmpty()) return "";
+        return RouteSessions.sessionIdFromName(new File(sessionPath).getName());
+    }
+
+    boolean routePlanning() { return activeRoute != null || !routeQueue.isEmpty(); }
 
     // Runs one routed request at a time; later spoken commands wait instead of racing the
     // previous one and finishing in any order.
@@ -579,12 +618,17 @@ final class SessionRuntime {
             final String decBase = resolvedDecBase, decKey = resolvedDecKey;
             final String extBase = resolvedExtBase, extKey = resolvedExtKey;
             final long routeDeadline = System.currentTimeMillis() + ROUTE_TOTAL_BUDGET_MS;
+            final long homeStart = System.currentTimeMillis();
             Routing.LiveContextRead read = Routing.readLiveContext(
                 (timeoutMs, totalMs) -> McpClient.callTool(serverUrl, headers, Routing.LIVE_CONTEXT,
                     Collections.<String,Object>emptyMap(), timeoutMs, totalMs),
                 headers.values(), routeDeadline, ROUTE_METADATA_TIMEOUT_MS);
+            req.trace.put("homeMs", System.currentTimeMillis() - homeStart);
             if (!read.ok()) { fallbackFromWorker(req, read.failure); return; }
             Routing.Home home = read.home;
+            req.trace.put("devices", home.devices.size());
+            android.util.Log.i("AgentLabRouting", "Read " + home.devices.size() + " devices in "
+                + req.trace.get("homeMs") + " ms");
             Router router = new Router(home.areas, home.devices,
                 WakeGuard.previousCommand(req.guard, req.previous), req.utterance);
             final Map<String,Object> decisionQuestions = router.decisionQuestions();
@@ -593,29 +637,36 @@ final class SessionRuntime {
             if (remaining <= 0) { fallbackFromWorker(req, "routing_deadline"); return; }
             final int modelTimeout = (int) Math.min((long) ROUTE_MODEL_TIMEOUT_MS, Math.max(1L, remaining));
             final DecisionBox decision = new DecisionBox();
-            Thread decisionThread = new Thread(() -> decision.done(
-                askModel(decBase, decKey, decModel, router.state(), decisionQuestions, modelTimeout)),
+            Thread decisionThread = new Thread(() -> askInto(decision, "decision",
+                decBase, decKey, decModel, router.state(), decisionQuestions, modelTimeout),
                 "route-decision");
             decisionThread.setDaemon(true);
             decisionThread.start();
             final DecisionBox extraction = new DecisionBox();
             if (extBase != null) {
-                Thread extractionThread = new Thread(() -> extraction.done(
-                    askModel(extBase, extKey, extModel, router.state(), extractionQuestions, modelTimeout)),
+                Thread extractionThread = new Thread(() -> askInto(extraction, "extraction",
+                    extBase, extKey, extModel, router.state(), extractionQuestions, modelTimeout),
                     "route-extraction");
                 extractionThread.setDaemon(true);
                 extractionThread.start();
             }
             DecisionsClient.Reply decided = await(decision, routeDeadline);
+            req.trace.put("decision", RouteTrace.call(decModel, decision.ms, decided));
             if (decided == null) { fallbackFromWorker(req, "decision_model_timed_out"); return; }
             if (!decided.ok()) { fallbackFromWorker(req, "decision_model_failed"); return; }
             Router.Outcome outcome = router.sort(decided.answers);
             if (outcome.kind == Router.Outcome.Kind.VALUES) {
                 if (extBase == null) { fallbackFromWorker(req, "extraction_provider_unavailable"); return; }
                 DecisionsClient.Reply values = await(extraction, routeDeadline);
+                req.trace.put("extraction", RouteTrace.call(extModel, extraction.ms, values));
                 if (values == null) { fallbackFromWorker(req, "extraction_model_timed_out"); return; }
                 if (!values.ok()) { fallbackFromWorker(req, "extraction_model_failed"); return; }
                 outcome = router.finish(decided.answers, values.answers, ZonedDateTime.now());
+            } else if (extBase != null) {
+                LinkedHashMap<String,Object> spare = RouteTrace.call(extModel, extraction.ms,
+                    extraction.latch.getCount() == 0 ? extraction.reply : null);
+                spare.put("unused", true);
+                req.trace.put("extraction", spare);
             }
             if (outcome.kind != Router.Outcome.Kind.ACT || outcome.calls.isEmpty()) {
                 fallbackFromWorker(req, outcome.kind == Router.Outcome.Kind.LLM
@@ -627,6 +678,18 @@ final class SessionRuntime {
         } catch (Throwable e) {
             fallbackFromWorker(req, "router_error_" + e.getClass().getSimpleName());
         }
+    }
+
+    private static void askInto(DecisionBox box, String kind, String base, String key, String model,
+            String state, Map<String,Object> questions, int timeoutMs) {
+        long start = System.currentTimeMillis();
+        DecisionsClient.Reply reply = askModel(base, key, model, state, questions, timeoutMs);
+        box.ms = System.currentTimeMillis() - start;
+        // Never the utterance, key or headers: only the model, timing and its answers or error.
+        android.util.Log.i("AgentLabRouting", kind + " model " + model + " after " + box.ms + " ms: "
+            + (reply == null ? "no answer" : reply.ok() ? "HTTP " + reply.status + " "
+                + RouteTrace.answers(reply.answers) : "HTTP " + reply.status + " " + reply.error));
+        box.done(reply);
     }
 
     private static DecisionsClient.Reply askModel(String base, String key, String model, String state,
@@ -737,6 +800,7 @@ final class SessionRuntime {
                 forceConfirm[i] = Store.GRANT_ASK.equals(primaryLevel) || Store.GRANT_ASK.equals(inverseLevel);
             }
         }
+        traceDone(req, anyTimed ? RouteTrace.SCHEDULED : RouteTrace.ACTED, null);
         boolean record = WakeGuard.records(req.guard);
         ChatModel view = record ? chat : new ChatModel(this::redact);
         if (record) {
@@ -809,6 +873,7 @@ final class SessionRuntime {
 
     private void refuseRouted(RoutedRequest req, List<Routing.Prepared> prepared, String reason) {
         if (closed || activeRoute != req) return;
+        traceDone(req, RouteTrace.REFUSED, reason);
         if (req.restricted()) { refuseRestricted(req, WakeGuard.fallback(req.guard, "router_no_action")); return; }
         chat.clearRouteNotice();
         manager.recordTitle(this, req.utterance);
@@ -844,7 +909,7 @@ final class SessionRuntime {
         manager.recordRoutedSession(this, sessionId, req.utterance, (String) payload.get("context"), details);
         sendRouteContext(payload);
         endActiveRoute(req);
-        manager.routedFinished(this, answer, true);
+        manager.routedFinished(this, req.spoken ? answer : "", true);
         continueRouteQueue();
     }
 
@@ -1251,7 +1316,7 @@ final class SessionRuntime {
             manager.restrictedFinished(this, answer, true);
             refreshRestrictedFlag();
         } else {
-            manager.routedFinished(this, answer, true);
+            manager.routedFinished(this, job.request.spoken ? answer : "", true);
         }
         continueRouteQueue();
     }
@@ -1372,18 +1437,13 @@ final class SessionRuntime {
         });
     }
 
-    private void logRouteFallback(String reason) {
-        String safe = reason == null || reason.isEmpty() ? "unknown" : reason;
-        android.util.Log.i("AgentLabRouting", "Routing fell back to the LLM: " + safe);
-    }
-
     private void fallbackOnMain(RoutedRequest req, String reason) {
         if (closed || activeRoute != req) return;
+        traceDone(req, req.restricted() ? RouteTrace.REFUSED : RouteTrace.MODEL, reason);
         if (req.restricted()) {
             refuseRestricted(req, WakeGuard.fallback(req.guard, reason));
             return;
         }
-        logRouteFallback(reason);
         endActiveRoute(req);
         previousRoutedCommand = null;
         String utterance = req.utterance;
@@ -1413,6 +1473,7 @@ final class SessionRuntime {
     // A refused or unrouted restricted command leaves no chat entry, title, context or journal;
     // only short feedback and a diagnostic without the utterance are produced.
     private void refuseRestricted(RoutedRequest req, WakeGuard.Decision decision) {
+        traceDone(req, RouteTrace.REFUSED, "locked_phone_rules");
         if (closed || activeRoute != req) return;
         endActiveRoute(req);
         manager.wakeDecisionFeedback(profileId, req.guard, decision);
@@ -1426,7 +1487,7 @@ final class SessionRuntime {
         if (!routeQueue.isEmpty()) {
             RoutedRequest next = routeQueue.peek();
             if (next == null || !next.restricted()) {
-                if (!chat.hasRouteNotice()) chat.routeNotice("Routing spoken command…");
+                if (!chat.hasRouteNotice()) chat.routeNotice(next == null || next.spoken ? "Routing spoken command…" : "Routing…");
             }
             manager.notifyRuntime(this);
             startNextRoute();
@@ -2243,6 +2304,8 @@ final class SessionRuntime {
         loaded.history(saved, leafId);
         if (loaded.isEmpty()) return;
         chat.history(saved, leafId);
+        File dir = manager.profileDir(profileId);
+        if (dir != null) chat.setRoutes(RouteTrace.session(dir, traceSession()));
         for (String notice : mcpNotices) chat.notice(notice);
         for (String notice : skillNotices) chat.notice(notice);
         for (String notice : extensionNotices) chat.notice(notice);
