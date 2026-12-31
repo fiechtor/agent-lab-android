@@ -50,6 +50,10 @@ public final class RouteTraceTest {
         chat.owner("turn on the light");
         check(chat.items.get(0).route == null && chat.items.get(1).route != null
             && chat.items.get(2).route == null, "one record marks one message");
+        Map<String,Object> again = new LinkedHashMap<>(saved.get(0));
+        again.put("nth", chat.ownerCount("turn on the light") - 1);
+        chat.setRoutes(Collections.singletonList(again));
+        check(chat.items.get(1).route == null && chat.items.get(2).route != null, "a repeated command gets its own record");
 
         for (int i = 0; i < RouteTrace.MAX_PER_SESSION + 3; i++) RouteTrace.append(profile, "s1", t);
         check(RouteTrace.session(profile, "s1").size() == RouteTrace.MAX_PER_SESSION, "capped");

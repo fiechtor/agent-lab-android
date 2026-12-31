@@ -191,17 +191,22 @@ final class ChatModel {
         attachRoutes();
     }
 
-    // Records and messages are both in time order: each record goes to the next message with its words.
+    // How many messages with these words are already shown: the index the next one will have.
+    int ownerCount(String text) {
+        int n = 0;
+        for (Item item : items) if (item.kind == Item.OWNER && item.text.trim().equals(text.trim())) n++;
+        return n;
+    }
+
+    // A record belongs to the nth message with its words, since the same command is often repeated.
     private void attachRoutes() {
         for (Item item : items) item.route = null;
-        int from = 0;
         for (Map<?,?> route : routes) {
             String said = string(route.get("utterance")).trim();
-            for (int i = from; i < items.size(); i++) {
-                Item item = items.get(i);
-                if (item.kind != Item.OWNER || !said.equals(item.text.trim())) continue;
+            int nth = route.get("nth") instanceof Number ? ((Number) route.get("nth")).intValue() : 0;
+            for (Item item : items) {
+                if (item.kind != Item.OWNER || !said.equals(item.text.trim()) || nth-- > 0) continue;
                 item.route = route;
-                from = i + 1;
                 break;
             }
         }

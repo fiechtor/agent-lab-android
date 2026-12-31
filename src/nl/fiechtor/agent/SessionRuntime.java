@@ -488,7 +488,8 @@ final class SessionRuntime {
         trace.put("outcome", outcome);
         if (reason != null) trace.put("reason", reason);
         if (restricted) trace.put("utterance", "");
-        android.util.Log.i("AgentLabRouting", "Routing " + outcome + (reason == null ? "" : ": " + reason)
+        else trace.put("nth", chat.ownerCount((String) trace.get("utterance")));
+        android.util.Log.i("AgentLabRouting", "Routing outcome=" + outcome + (reason == null ? "" : " reason=" + reason)
             + (trace.get("ms") == null ? "" : " (" + trace.get("ms") + " ms)"));
         File dir = manager.profileDir(profileId);
         if (dir == null || unattached) return;
