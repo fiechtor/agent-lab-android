@@ -425,7 +425,7 @@ final class SessionManager {
 
     // ---- opening and configuring sessions ----
 
-    private File profileDir(String profileId) {
+    File profileDir(String profileId) {
         return new File(new File(app.getFilesDir(), "profiles"), Engine.safeId(profileId));
     }
 
@@ -747,7 +747,18 @@ final class SessionManager {
     boolean routeSpokenIfEnabled(SessionRuntime runtime, String text, boolean spoken, WakeGuard.Session guard) {
         if (runtime == null || runtime.closed || !runtime.ready || store == null) return false;
         Store.Profile profile = store.findProfile(runtime.profileId);
-        if (profile == null || !profile.routeSimpleCommands) return false;
+        if (profile == null) return false;
+        boolean typed = !spoken && guard == null;
+        if (typed && text.trim().startsWith("/")) return false;
+        String skip = !profile.routeSimpleCommands ? "routing_disabled"
+            : typed && (text.length() > 200 || text.trim().contains("\n")) ? "long_message" : null;
+        if (skip != null) {
+            // Only worth telling an owner who has set routing up. A locked command is refused elsewhere.
+            if (!(guard != null && guard.restricted()) && store.homeAssistantServer() != null
+                    && store.decisionModel != null && !store.decisionModel.trim().isEmpty())
+                runtime.traceSkipped(text, spoken, skip);
+            return false;
+        }
         runtime.routeSpoken(text, spoken, guard);
         return true;
     }

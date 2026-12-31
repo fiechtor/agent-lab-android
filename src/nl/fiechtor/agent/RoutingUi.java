@@ -16,8 +16,8 @@ final class RoutingUi {
     private SettingsUi ui() { return app.settingsUi; }
 
     void screen(LinearLayout form) {
-        ui().note(form, "Spoken commands can skip the LLM.",
-            "App-wide decision and extraction models on the provider's /decisions endpoint. Spoken commands use them when a profile turns routing on.");
+        ui().note(form, "Simple commands can skip the LLM.",
+            "App-wide decision and extraction models on the provider's /decisions endpoint. Spoken and short typed commands use them when a profile turns routing on.");
         SettingsDraft.Part part = ui().draft().part("routing", "");
         String ha = part.sync("ha", app.store.homeAssistantServerId);
         // A server picked here and then deleted is no longer picked.
@@ -45,6 +45,28 @@ final class RoutingUi {
         model(form, part, false);
         ui().section(form, "Timed commands");
         timedCard(form);
+        ui().section(form, "Router log");
+        ui().note(form, "What the router did and why.",
+            "Each message the router looked at: its outcome, the reason, timings and the models' answers. Also shown under the message in chat. Stored on this phone only.");
+        form.addView(app.button("Show router log", false, this::showLog));
+    }
+
+    private void showLog() {
+        java.io.File profiles = new java.io.File(app.getFilesDir(), "profiles");
+        String report = RouteTrace.report(RouteTrace.recent(profiles, 50));
+        TextView text = app.text(report.isEmpty() ? "Nothing routed yet." : report, 13, app.FG, false);
+        text.setTextIsSelectable(true);
+        app.pad(text, 20, 12);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(app);
+        scroll.addView(text);
+        app.sheet(new android.app.AlertDialog.Builder(app).setTitle("Router log").setView(scroll)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Copy", (dialog, which) -> {
+                ((android.content.ClipboardManager) app.getSystemService(android.content.Context.CLIPBOARD_SERVICE))
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Router log", report));
+                app.toast("Copied");
+            })
+            .setNegativeButton("Clear", (dialog, which) -> RouteTrace.clear(profiles)));
     }
 
     private final class Saver extends SettingsDraft.Saver {

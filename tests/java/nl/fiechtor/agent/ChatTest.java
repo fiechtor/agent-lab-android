@@ -148,7 +148,7 @@ public class ChatTest {
         equal("Running mcp__ha__intent__HassTurnOn · Kitchen light", ChatModel.header(turn, true).text, "routed running header");
         chat.routedCall(turn, call, ChatModel.State.DONE, "Turned on Kitchen light.", "");
         chat.routedAnswer(turn, "Turned on Kitchen light.");
-        equal("Routed · 1 step", ChatModel.header(turn, true).text, "routed done header");
+        equal("Router · 1 step", ChatModel.header(turn, true).text, "routed done header");
         equal("mcp__ha__intent__HassTurnOn:DONE", parts(turn.group()), "routed call in group");
         equal("text:Turned on Kitchen light.", parts(turn.answer()), "routed result is the answer");
         equal("turn on the kitchen light", owner.text, "spoken command shown as owner message");
@@ -177,7 +177,7 @@ public class ChatTest {
         ChatModel.Item restoredOwner = reopened.items.get(2);
         ChatModel.Item restoredTurn = reopened.items.get(3);
         equal("dim the bedroom to 30", restoredOwner.text, "routed command restored");
-        equal("Routed · 1 step", ChatModel.header(restoredTurn, true).text, "routed header restored");
+        equal("Router · 1 step", ChatModel.header(restoredTurn, true).text, "routed header restored");
         equal("mcp__ha__light__HassLightSet:DONE", parts(restoredTurn.group()), "routed calls restored");
         equal("text:Set Bedroom light to 30%.", parts(restoredTurn.answer()), "routed result restored");
         equal("Bedroom light", restoredTurn.parts.get(0).args.get("name"), "arguments restored");
@@ -196,7 +196,7 @@ public class ChatTest {
         equal("Scheduled", timed.items.get(1).label, "timed result has its own label");
         equal("kitchen off at 19:00", timed.items.get(1).text, "timed result notice names the command");
         equal(ChatModel.Header.QUIET, timed.items.get(1).tone, "successful timed result is muted");
-        equal("Routed · 1 step", ChatModel.header(timed.items.get(2), true).text, "timed result turn header");
+        equal("Router · 1 step", ChatModel.header(timed.items.get(2), true).text, "timed result turn header");
         equal("text:Turned off Kitchen light.", parts(timed.items.get(2).answer()), "timed result answer");
         ChatModel timedFailed = model();
         Map<String,Object> failedDetails = map("utterance", "kitchen off at 19:00", "timedResult", true,

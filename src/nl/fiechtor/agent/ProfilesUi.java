@@ -377,8 +377,8 @@ final class ProfilesUi {
     }
 
     private void routing(LinearLayout form, SettingsDraft.Part part) {
-        ui().note(form, "Spoken commands may skip the LLM.",
-            "Spoken commands may skip the LLM and use the app-wide decision and extraction models. Off by default.");
+        ui().note(form, "Simple commands may skip the LLM.",
+            "Spoken commands and short one-line typed messages may skip the LLM and use the app-wide decision and extraction models. Off by default.");
         ui().toggle(form, "Route simple commands", null, part, "routeSimple", null);
         ui().section(form, "Result feedback");
         ui().segments(form, new String[]{Store.ROUTE_SPEAK, Store.ROUTE_CHIME, Store.ROUTE_SILENCE},

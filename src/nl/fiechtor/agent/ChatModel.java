@@ -48,6 +48,7 @@ final class ChatModel {
         final ArrayList<Part> parts = new ArrayList<>();
         final ArrayList<String> errors = new ArrayList<>();
         boolean live, expanded, routed, progress;
+        Map<?,?> route; // what the router did with this owner message
         // A notice can carry its own label and tone (quiet, waiting/amber or trouble/red).
         String label = "";
         int tone = Header.TROUBLE;
@@ -104,7 +105,7 @@ final class ChatModel {
             if (current != null) out.append(current.state == State.PREPARING ? "Preparing " : "Running ").append(line(current));
             else if (showThinking && turn.thinkingNow()) out.append("Thinking…");
             else out.append(calls == 0 ? "Working…" : "Working · " + steps(calls));
-        } else out.append(calls == 0 ? "Thought" : (turn.routed ? "Routed · " : "Worked · ") + steps(calls));
+        } else out.append(calls == 0 ? "Thought" : (turn.routed ? "Router · " : "Worked · ") + steps(calls));
         if (failed > 0) out.append(" · ").append(failed).append(" failed");
         if (refused > 0) out.append(" · ").append(refused).append(" refused");
         if (notRun > 0) out.append(" · ").append(notRun).append(" not run");
@@ -170,10 +171,40 @@ final class ChatModel {
 
     boolean isEmpty() { return items.isEmpty(); }
 
+    private final ArrayList<Map<?,?>> routes = new ArrayList<>();
+
     void owner(String text) {
         settle();
         turn = null;
         items.add(new Item(Item.OWNER, text));
+        attachRoutes();
+    }
+
+    void setRoutes(List<? extends Map<?,?>> saved) {
+        routes.clear();
+        routes.addAll(saved);
+        attachRoutes();
+    }
+
+    void addRoute(Map<?,?> route) {
+        routes.add(route);
+        attachRoutes();
+    }
+
+    // Records and messages are both in time order: each record goes to the next message with its words.
+    private void attachRoutes() {
+        for (Item item : items) item.route = null;
+        int from = 0;
+        for (Map<?,?> route : routes) {
+            String said = string(route.get("utterance")).trim();
+            for (int i = from; i < items.size(); i++) {
+                Item item = items.get(i);
+                if (item.kind != Item.OWNER || !said.equals(item.text.trim())) continue;
+                item.route = route;
+                from = i + 1;
+                break;
+            }
+        }
     }
 
     void notice(String text) { items.add(new Item(Item.NOTICE, text)); }
@@ -199,6 +230,7 @@ final class ChatModel {
         Item item = new Item(Item.OWNER, text);
         item.routed = true;
         items.add(item);
+        attachRoutes();
         return item;
     }
 
@@ -543,6 +575,7 @@ final class ChatModel {
             }
         }
         settle();
+        attachRoutes();
         turn = null;
     }
 
